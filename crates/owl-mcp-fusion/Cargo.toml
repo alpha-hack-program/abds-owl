@@ -1,0 +1,13 @@
+[package]
+name = "owl-mcp-fusion"
+description = "ABDS OWL mcp-fusion: the shared picture: sensor reports, fused tracks and blue force tracking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

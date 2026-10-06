@@ -1,0 +1,13 @@
+[package]
+name = "owl-mcp-j3-ops"
+description = "ABDS OWL mcp-j3-ops: mission, operation graphics, alerts, courses of action and orders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

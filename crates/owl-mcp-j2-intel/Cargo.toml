@@ -1,0 +1,13 @@
+[package]
+name = "owl-mcp-j2-intel"
+description = "ABDS OWL mcp-j2-intel: threat assessment, restricted sources and published assessments."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

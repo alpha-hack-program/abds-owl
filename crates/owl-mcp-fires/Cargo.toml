@@ -1,0 +1,13 @@
+[package]
+name = "owl-mcp-fires"
+description = "ABDS OWL mcp-fires: fire support evaluation, requests and tier-based approvals."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
