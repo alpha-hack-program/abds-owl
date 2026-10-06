@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/owl-core",
+    "crates/owl-mcp-fusion",
+    "crates/owl-mcp-j2-intel",
+    "crates/owl-mcp-j3-ops",
+    "crates/owl-mcp-j4-logistics",
+    "crates/owl-mcp-maneuver",
+    "crates/owl-mcp-fires",
+    "crates/owl-scenario-player",
+    "crates/owl-sentinel-runner",
+    "crates/owl-console",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/alpha-hack-program/abds-owl"
+
+[workspace.dependencies]
+owl-core = { path = "crates/owl-core" }
+
+anyhow = "1.0"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+http = "1"
+rmcp = { version = "3.5", default-features = false, features = [
+    "server",
+    "transport-streamable-http-server",
+] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "rustls-tls",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+hex = "0.4"
+sqlx = { version = "0.9", default-features = false, features = [
+    "macros",
+    "runtime-tokio",
+    "tls-rustls-ring",
+    "postgres",
+    "json",
+    "uuid",
+    "chrono",
+    "migrate",
+] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = "0.7"
+tower-http = { version = "0.7", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
