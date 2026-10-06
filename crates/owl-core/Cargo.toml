@@ -1,0 +1,34 @@
+[package]
+name = "owl-core"
+description = "ABDS OWL shared core: scenario clock, geometry, combat-power model, authorization, releasability, audit and the tool logic of all six MCP servers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["postgres", "mcp"]
+# PgStore: the real deployment backend. Off in pure-math builds.
+postgres = ["dep:sqlx"]
+# The rmcp streamable-HTTP adapter the six server binaries mount.
+mcp = ["dep:rmcp", "dep:http", "dep:axum", "dep:tokio-util"]
+
+[dependencies]
+anyhow.workspace = true
+axum = { workspace = true, optional = true }
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+http = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { workspace = true, optional = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
