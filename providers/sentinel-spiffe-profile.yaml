@@ -1,0 +1,98 @@
+# SENTINEL's credential: a SPIFFE-backed token grant.
+#
+# The shape comes from NVIDIA/openshell v0.1.2
+# examples/spiffe-token-grant-demo/provider-profile.yaml (the `token_grant`
+# dynamic credential, PR #1784). The difference is the token endpoint: the
+# example points at a toy issuer, this points at Keycloak.
+#
+# How it works:
+#   1. The sandbox supervisor fetches a JWT-SVID from the SPIFFE Workload API
+#      socket for this sandbox's own identity.
+#   2. It presents that SVID to Keycloak as an RFC 7523 client assertion for
+#      the owl-sentinel-tf1 client.
+#   3. Keycloak returns an access token carrying the owl-sentinel composite
+#      role and the unit/nation/compartments claims.
+#   4. The supervisor injects it as `Authorization: Bearer ...` on egress to
+#      the endpoints listed below.
+#
+# The agent process never sees the SVID or the access token: the policy in
+# policies/ denies it /run/spiffe/, and the injection happens outside it.
+# That is the point. A SENTINEL with a tampered image fails attestation,
+# never gets an SVID, and so can never raise an alert.
+#
+# STATUS: PREVIEW. Keycloak's SPIFFE client authentication is a preview
+# feature in the Red Hat build of Keycloak 26.6, and OpenShell's own example
+# authenticates against a toy issuer rather than Keycloak, so this exact
+# combination is untested upstream. Run
+#   openshell provider profile lint -f providers/sentinel-spiffe-profile.yaml
+# and read any validation error before trusting the field names below.
+# See docs/SPIFFE.md and UNVERIFIED.md. The fallback is
+# providers/sentinel-client-secret-profile.yaml.
+
+id: owl-sentinel-spiffe
+display_name: OWL SENTINEL (SPIFFE token grant)
+description: >-
+  Workload credential for the SENTINEL sandbox. A JWT-SVID from SPIRE is
+  exchanged at Keycloak for an access token carrying the alert-only
+  owl-sentinel role. No static secret anywhere.
+category: data
+inference_capable: false
+
+credentials:
+  - name: owl_access_token
+    description: Keycloak access token obtained via a SPIFFE JWT client assertion
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    token_grant:
+      token_endpoint: "https://<keycloak-host>/realms/openshell/protocol/openid-connect/token"
+      # Keycloak expects its own token endpoint as the assertion audience.
+      audience: "https://<keycloak-host>/realms/openshell"
+      jwt_svid_audience: "https://<keycloak-host>/realms/openshell"
+      client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-spiffe
+      scopes: [openid]
+      # Shorter than the realm's 900 s access token lifespan, so a token is
+      # always refreshed before a 15 s poll can find it expired.
+      cache_ttl_seconds: 300
+
+# The five servers SENTINEL may reach. mcp-fires is deliberately absent: an
+# alert-only identity has no business near the fires chain, and the realm
+# would refuse it anyway. Two layers saying the same thing on purpose.
+#
+# <namespace> is substituted by scripts/04-provision-sentinel.sh.
+endpoints:
+  - host: "mcp-fusion.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j2-intel.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j3-ops.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j4-logistics.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-maneuver.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/bin/curl
+  - /usr/local/bin/claude
+  - /usr/local/bin/owl-sentinel-runner

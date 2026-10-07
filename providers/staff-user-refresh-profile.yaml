@@ -1,0 +1,82 @@
+# Dana's credential, and Bob's: the upstream per-user pattern, unchanged.
+#
+# From alpha-hack-program/openshell-demos demo/keycloak-oidc
+# providers/user-refresh-profile.yaml (44b1312). Each human is onboarded
+# once through a browser; OpenShell holds their offline refresh token and
+# mints a short-lived access token per request. A sandbox therefore acts as
+# the human who owns it, with exactly that human's roles.
+#
+# This is why "the staff drafts, the commander decides" needs no enforcement
+# in the agent harness. Dana's sandbox carries Dana's token, Dana holds no
+# order-signer role, and so her agent cannot sign an order however it is
+# asked to.
+#
+# Phase 2 will add the RFC 8693 actor claim here, so a server can tell Dana's
+# own session from an agent running under Dana's identity. The audit trail
+# already records `azp` and any `act` claim, so the hook is in place.
+#
+# <keycloak-host> and <namespace> are substituted by
+# scripts/03-onboard-human.sh.
+
+id: owl-user-scoped
+display_name: OWL (per-user OIDC)
+description: Per-user OAuth credential for the six OWL MCP servers, refreshed via the user's own token
+category: data
+inference_capable: false
+
+credentials:
+  - name: owl_access_token
+    description: Short-lived access token scoped to one human
+    env_vars: [OWL_ACCESS_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: oauth2_refresh_token
+      token_url: "https://<keycloak-host>/realms/openshell/protocol/openid-connect/token"
+      scopes: [openid, offline_access]
+      refresh_before_seconds: 300
+
+# All six, unlike SENTINEL's five. What a human may actually do on each is
+# decided by their realm roles, not by this list.
+endpoints:
+  - host: "mcp-fusion.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j2-intel.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j3-ops.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-j4-logistics.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-maneuver.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+  - host: "mcp-fires.<namespace>.svc.cluster.local"
+    port: 8000
+    protocol: rest
+    tls: none
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/bin/curl
+  - /usr/local/bin/claude

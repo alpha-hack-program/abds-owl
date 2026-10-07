@@ -1,0 +1,46 @@
+{{/*
+Register each server with the RHCL MCP Gateway, if the cluster has one.
+Same shape as upstream's chart. Off by default: scene 1 works fine with
+sandboxes reaching the six Services directly, and the gateway is one more
+thing to debug on a demo day.
+*/}}
+{{- if .Values.mcpGateway.enabled }}
+{{- $gw := .Values.mcpGateway -}}
+{{- range .Values.servers }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .name }}-route
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $gw.gatewayName }}
+      namespace: {{ $gw.gatewayNamespace }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /mcp }
+      backendRefs:
+        - name: {{ .name }}
+          port: {{ $gw.gatewayPort }}
+---
+apiVersion: mcp.kuadrant.io/v1alpha1
+kind: MCPServerRegistration
+metadata:
+  name: {{ .name }}
+  namespace: {{ $gw.registrationNamespace }}
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $ | nindent 4 }}
+spec:
+  prefix: {{ .name | replace "-" "_" }}_
+  path: /mcp
+  state: Enabled
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: {{ .name }}-route
+---
+{{- end }}
+{{- end }}

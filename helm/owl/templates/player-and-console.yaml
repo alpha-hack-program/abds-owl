@@ -1,0 +1,171 @@
+{{- if .Values.scenarioPlayer.enabled }}
+{{/*
+The scenario player. Cluster-internal only: there is no Route, and the
+admin API is token-gated. Nothing an agent can reach should be able to move
+the scenario clock.
+*/}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: owl-player-admin
+  labels:
+    {{- include "owl.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Demo-only. scripts/02-deploy-owl.sh generates one per deployment.
+  admin-token: {{ .Values.scenarioPlayer.adminToken | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owl-scenario-player
+  labels:
+    app.kubernetes.io/name: owl-scenario-player
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    # Two players would fight over the clock.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: owl-scenario-player
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: owl-scenario-player
+        {{- include "owl.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: scenario-player
+          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}/owl-scenario-player:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.scenarioPlayer.port }}
+          env:
+            - name: BIND_ADDRESS
+              value: "0.0.0.0:{{ .Values.scenarioPlayer.port }}"
+            - name: DATABASE_URL
+              value: {{ include "owl.databaseUrl" . | quote }}
+            - name: OWL_CLOCK_START
+              value: {{ .Values.scenarioPlayer.clockStart | quote }}
+            - name: OWL_SPEED_FACTOR
+              value: {{ .Values.scenarioPlayer.speedFactor | quote }}
+            - name: OWL_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: owl-player-admin, key: admin-token }
+            - name: NATION
+              value: {{ .Values.nation | quote }}
+            - name: RUST_LOG
+              value: "info"
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 3
+          resources:
+            {{- toYaml .Values.scenarioPlayer.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: owl-scenario-player
+  labels:
+    app.kubernetes.io/name: owl-scenario-player
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: owl-scenario-player
+  ports:
+    - name: http
+      port: {{ .Values.scenarioPlayer.port }}
+      targetPort: {{ .Values.scenarioPlayer.port }}
+{{- end }}
+{{- if .Values.console.enabled }}
+---
+{{/*
+The ops console. The one component with a Route: a commander opens it in a
+browser. It holds no authority of its own -- it logs a human in against
+Keycloak and forwards that human's token.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owl-console
+  labels:
+    app.kubernetes.io/name: owl-console
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: owl-console
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: owl-console
+        {{- include "owl.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: console
+          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}/owl-console:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.console.port }}
+          env:
+            - name: BIND_ADDRESS
+              value: "0.0.0.0:{{ .Values.console.port }}"
+            - name: OWL_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            - name: OWL_OIDC_ISSUER
+              value: {{ .Values.keycloak.issuer | quote }}
+            - name: OWL_OIDC_CLIENT_ID
+              value: {{ .Values.console.clientId | quote }}
+            - name: OWL_OIDC_REDIRECT_URI
+              value: "https://{{ .Values.console.host }}/callback"
+            - name: NATION
+              value: {{ .Values.nation | quote }}
+            - name: RUST_LOG
+              value: "info"
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 3
+          resources:
+            {{- toYaml .Values.console.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: owl-console
+  labels:
+    app.kubernetes.io/name: owl-console
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: owl-console
+  ports:
+    - name: http
+      port: {{ .Values.console.port }}
+      targetPort: {{ .Values.console.port }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: owl-console
+  labels:
+    app.kubernetes.io/name: owl-console
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  {{- if .Values.console.host }}
+  host: {{ .Values.console.host | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: owl-console
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}

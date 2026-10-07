@@ -1,0 +1,188 @@
+{{/*
+One Envoy config per server. Adapted from
+alpha-hack-program/openshell-demos demo/keycloak-oidc (44b1312).
+
+Two filters, in order:
+  1. jwt_authn verifies the bearer token's signature against Keycloak's JWKS
+     and validates `iss`. This is the only place a signature is checked.
+  2. rbac requires the decoded realm_access.roles to contain this server's
+     role -- "may this identity reach this server at all".
+
+Everything finer than that (per-tool roles, unit scope, compartments) is the
+app's job, from the same decoded payload. Envoy validates, the app decodes.
+*/}}
+{{- $keycloak := .Values.keycloak -}}
+{{- $envoy := .Values.envoy -}}
+{{- $keycloakHost := (urlParse $keycloak.issuer).hostname -}}
+{{- range .Values.servers }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .name }}-envoy
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $ | nindent 4 }}
+data:
+  envoy.yaml: |
+    admin:
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 9901 }
+    static_resources:
+      listeners:
+        - name: listener_0
+          address:
+            socket_address: { address: 0.0.0.0, port_value: {{ $.Values.port }} }
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: ingress_http
+                    codec_type: AUTO
+                    access_log:
+                      - name: envoy.access_loggers.stdout
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                          log_format:
+                            json_format:
+                              path: "%REQ(:PATH)%"
+                              response_code: "%RESPONSE_CODE%"
+                              # The audit trail proper lives in Postgres;
+                              # this is enough to tell a 403 at the sidecar
+                              # from a refusal inside the app.
+                              rbac_denied: "%RESPONSE_CODE_DETAILS%"
+                    route_config:
+                      name: local_route
+                      virtual_hosts:
+                        - name: backend
+                          domains: ["*"]
+                          routes:
+                            - match: { prefix: "/" }
+                              route:
+                                cluster: local_app
+                                # The SSE feed on mcp-fusion is long-lived.
+                                timeout: 0s
+                    http_filters:
+                      - name: envoy.filters.http.jwt_authn
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                          providers:
+                            keycloak:
+                              issuer: "{{ $keycloak.issuer }}"
+                              remote_jwks:
+                                http_uri:
+                                  uri: "{{ $keycloak.issuer }}/protocol/openid-connect/certs"
+                                  cluster: keycloak_jwks
+                                  timeout: 5s
+                                cache_duration: 300s
+                              # The app re-reads the same token to get the
+                              # caller's sub, unit and compartments.
+                              forward: true
+                              payload_in_metadata: jwt_payload
+                          rules:
+                            # Liveness must not need a token.
+                            - match: { prefix: "/healthz" }
+                            - match: { prefix: "/readyz" }
+                            - match: { prefix: "/" }
+                              requires: { provider_name: keycloak }
+                      - name: envoy.filters.http.rbac
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                          rules:
+                            action: ALLOW
+                            policies:
+                              health:
+                                permissions:
+                                  - or_rules:
+                                      rules:
+                                        - url_path: { path: { exact: "/healthz" } }
+                                        - url_path: { path: { exact: "/readyz" } }
+                                principals:
+                                  - any: true
+                              role_check:
+                                permissions:
+                                  - any: true
+                                principals:
+                                  - metadata:
+                                      filter: envoy.filters.http.jwt_authn
+                                      path:
+                                        - key: jwt_payload
+                                        - key: realm_access
+                                        - key: roles
+                                      value:
+                                        list_match:
+                                          one_of:
+                                            string_match:
+                                              exact: "{{ .requiredRole }}"
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+{{- if $.Values.mcpGateway.enabled }}
+        # No-auth listener for the RHCL MCP gateway broker, which
+        # authenticates callers itself before routing here.
+        - name: gateway_listener
+          address:
+            socket_address: { address: 0.0.0.0, port_value: {{ $.Values.mcpGateway.gatewayPort }} }
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: gateway_http
+                    codec_type: AUTO
+                    route_config:
+                      name: gateway_route
+                      virtual_hosts:
+                        - name: backend
+                          domains: ["*"]
+                          routes:
+                            - match: { prefix: "/" }
+                              route: { cluster: local_app, timeout: 0s }
+                              request_headers_to_add:
+                                - header:
+                                    key: Accept
+                                    value: "application/json, text/event-stream"
+                                  append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+{{- end }}
+      clusters:
+        - name: local_app
+          type: STATIC
+          connect_timeout: 2s
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http_protocol_options: {}
+          load_assignment:
+            cluster_name: local_app
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address: { address: 127.0.0.1, port_value: {{ $.Values.internalPort }} }
+        - name: keycloak_jwks
+          type: STRICT_DNS
+          connect_timeout: 5s
+          load_assignment:
+            cluster_name: keycloak_jwks
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address: { address: "{{ $keycloakHost }}", port_value: 443 }
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              sni: "{{ $keycloakHost }}"
+              {{- if $envoy.insecureSkipVerifyJwks }}
+              common_tls_context:
+                validation_context:
+                  trust_chain_verification: ACCEPT_UNTRUSTED
+              {{- end }}
+---
+{{- end }}

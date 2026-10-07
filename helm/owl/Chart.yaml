@@ -1,0 +1,23 @@
+apiVersion: v2
+name: owl
+description: >-
+  ABDS OWL scene 1. Six Rust MCP servers, each behind an Envoy sidecar that
+  verifies the caller's Keycloak token and checks the server's realm role,
+  plus the scenario player, the ops console and one shared Postgres.
+
+  The chart structure, the Envoy sidecar pattern and the JWT validation
+  contract come from alpha-hack-program/openshell-demos demo/keycloak-oidc
+  (commit 44b1312). The servers themselves and all their data are new.
+
+  Envoy is the enforcement point for "may this identity reach this server at
+  all". Per-tool roles, unit scope and compartments are enforced in the app,
+  from the decoded token payload -- Envoy validates the signature, the app
+  only decodes.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mcp
+  - openshell
+  - keycloak
+  - demo

@@ -1,0 +1,41 @@
+# SPIRE server for the esp.owl trust domain.
+#
+# PREVIEW. [VERIFY] every key against `helm show values spiffe/spire-server`
+# for your chart version, and against Red Hat's Zero Trust Workload Identity
+# Manager docs, before deploying. See ../docs/SPIFFE.md.
+
+# One trust domain per nation. The federation phase exchanges bundles
+# between esp.owl, pol.owl and so on.
+trustDomain: "esp.owl"
+
+persistence:
+  enabled: true
+
+# Pods are attested by their Kubernetes identity: namespace, service
+# account, and the projected service account token. A tampered image placed
+# in a different namespace or under a different service account does not
+# match the entry in scripts/06-register-spire-entries.sh and gets no SVID.
+nodeAttestor:
+  k8sPsat:
+    enabled: true
+    clusters:
+      - name: owl-cluster
+        # [VERIFY] the issuer your cluster actually advertises:
+        #   oc get --raw /.well-known/openid-configuration | jq -r .issuer
+        serviceAccountAllowList:
+          - "owl:default"
+
+# The OIDC Discovery Provider publishes a JWKS for esp.owl.
+#
+# This is the hedge described in docs/SPIFFE.md: Keycloak's *SPIFFE* client
+# authentication is preview, but client assertions from an ordinary external
+# OIDC issuer are fully supported. Exposing SPIRE through this provider may
+# let the supported path accept JWT-SVIDs. Test both.
+spiffe-oidc-discovery-provider:
+  enabled: true
+  config:
+    domains:
+      - "spire-spiffe-oidc-discovery-provider.spire.svc.cluster.local"
+  tls:
+    spire:
+      enabled: true

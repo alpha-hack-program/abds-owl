@@ -1,0 +1,40 @@
+# Rendered with `helm template`, never `helm install`: this chart produces a
+# policy document for `openshell policy set`, not an in-cluster release.
+#
+#   helm template sentinel policies \
+#     --set openshellNamespace=owl \
+#     --set recipe=sentinel \
+#     --set llmHost=api.anthropic.com \
+#     > /tmp/sentinel-policy.yaml
+#   openshell policy set sentinel-tf1 --policy /tmp/sentinel-policy.yaml \
+#     --workspace owl --wait
+#
+# `policy set` REPLACES the whole sandbox policy, so the rendered document
+# carries everything the sandbox needs. Adapted from
+# alpha-hack-program/openshell-demos demo/keycloak-oidc policies/ (44b1312).
+
+# Namespace the MCP Services live in:
+# <server>.<openshellNamespace>.svc.cluster.local
+openshellNamespace: ""
+
+# Hostname only, no scheme or path, of the LLM endpoint the agent harness
+# talks to.
+llmHost: "api.anthropic.com"
+
+# Which sandbox this is:
+#   sentinel  alert-only workload. Five MCP servers, no mcp-fires, no
+#             internet beyond the LLM, and /run/spiffe denied so the agent
+#             process cannot read its own SVID.
+#   staff     Dana's sandbox. All six MCP servers; her realm roles decide
+#             what she can actually do on each.
+recipe: sentinel
+
+# MCP servers this sandbox may reach. Left empty, the recipe's own default
+# applies: five for sentinel, six for staff. Set it to override, which is
+# how the ddil switch removes mcp-fusion.
+mcpServers: []
+
+# Gateway-routed access instead of the per-server list, if the cluster runs
+# the RHCL MCP Gateway. Mutually exclusive with mcpServers.
+mcpGatewayHost: ""
+mcpGatewayPort: 8080

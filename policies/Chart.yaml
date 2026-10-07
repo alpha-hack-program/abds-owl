@@ -1,0 +1,12 @@
+apiVersion: v2
+name: owl-policies
+description: >-
+  Renders an OpenShell sandbox policy for the SENTINEL or STAFF sandbox.
+  Template-only: `helm template` produces a document for
+  `openshell policy set`, there is no in-cluster release.
+
+  Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+  policies/ (commit 44b1312).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

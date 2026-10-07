@@ -1,0 +1,115 @@
+{{/*
+One Deployment, Service and ServiceAccount per MCP server.
+
+The app container binds 127.0.0.1 only. Upstream found that some images bake
+BIND_ADDRESS=0.0.0.0 into the Containerfile, which would make the app
+reachable on the pod IP and bypass the sidecar's checks entirely; setting it
+here overrides any such default.
+*/}}
+{{- $root := . -}}
+{{- range .Values.servers }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $root | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $root | nindent 4 }}
+  annotations:
+    owl.abds/summary: {{ .summary | quote }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ .name }}
+  ports:
+    - name: http
+      port: {{ $root.Values.port }}
+      targetPort: {{ $root.Values.port }}
+    {{- if $root.Values.mcpGateway.enabled }}
+    - name: gateway
+      port: {{ $root.Values.mcpGateway.gatewayPort }}
+      targetPort: {{ $root.Values.mcpGateway.gatewayPort }}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    {{- include "owl.labels" $root | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .name }}
+  template:
+    metadata:
+      annotations:
+        checksum/envoy-config: {{ include (print $root.Template.BasePath "/configmap-envoy.yaml") $root | sha256sum }}
+      labels:
+        app.kubernetes.io/name: {{ .name }}
+        {{- include "owl.labels" $root | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .name }}
+      containers:
+        # The enforcement point. Everything the Service exposes lands here.
+        - name: envoy
+          image: "{{ $root.Values.envoy.image.repository }}:{{ $root.Values.envoy.image.tag }}"
+          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "{{ $root.Values.envoy.concurrency }}"]
+          ports:
+            - name: http
+              containerPort: {{ $root.Values.port }}
+            {{- if $root.Values.mcpGateway.enabled }}
+            - name: gateway
+              containerPort: {{ $root.Values.mcpGateway.gatewayPort }}
+            {{- end }}
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/envoy
+              readOnly: true
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 3
+          resources:
+            {{- toYaml $root.Values.resources | nindent 12 }}
+        - name: {{ .name }}
+          image: "{{ $root.Values.image.registry }}/{{ $root.Values.image.repository }}/{{ .binary }}:{{ $root.Values.image.tag }}"
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          ports:
+            - name: internal
+              containerPort: {{ $root.Values.internalPort }}
+          env:
+            # Loopback only: Envoy above is the only way in.
+            - name: BIND_ADDRESS
+              value: "127.0.0.1:{{ $root.Values.internalPort }}"
+            - name: DATABASE_URL
+              value: {{ include "owl.databaseUrl" $root | quote }}
+            - name: NATION
+              value: {{ $root.Values.nation | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            # Documents intent. The app enforces its own role checks from the
+            # decoded token; Envoy is what makes that enforceable.
+            - name: MCP_OIDC_ISSUER
+              value: {{ $root.Values.keycloak.issuer | quote }}
+            - name: MCP_REQUIRED_ROLE
+              value: {{ .requiredRole | quote }}
+            - name: RUST_LOG
+              value: "info"
+          resources:
+            {{- toYaml $root.Values.resources | nindent 12 }}
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: {{ .name }}-envoy
+---
+{{- end }}

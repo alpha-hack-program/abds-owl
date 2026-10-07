@@ -1,0 +1,137 @@
+# ABDS OWL scene 1.
+#
+# Carried over from alpha-hack-program/openshell-demos demo/keycloak-oidc
+# (44b1312), with its operational lessons kept rather than re-learned:
+# loopback-only app containers, Envoy as the real enforcement point, one
+# shared Postgres, and `--workspace` on every openshell command in scripts/.
+#
+# No real secret appears in this file. Demo credentials are labelled as such
+# and are all equal to their own username.
+
+nameOverride: ""
+# Namespace the servers resolve each other in. Also the OpenShell namespace.
+namespace: owl
+
+keycloak:
+  # Replaced by scripts/02-deploy-owl.sh from .env.
+  issuer: "https://<keycloak-host>/realms/openshell"
+  # The client whose tokens these servers accept, checked against `azp`.
+  clientId: "openshell-cli"
+
+# The nation this deployment serves. Configuration, not a constant:
+# federation with allies is a later phase and must not need a code change.
+nation: ESP
+
+image:
+  registry: "quay.io"
+  # Replace with your own namespace before pushing.
+  repository: "alpha-hack-program/abds-owl"
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+# The Envoy sidecar: the actual token/role enforcement point.
+#
+# Upstream discovered the hard way that an MCP server image will happily
+# accept any syntactically valid bearer token. OWL's servers do check roles
+# themselves, but they still bind loopback only and sit behind Envoy, because
+# one process deciding both "is this token real" and "what may it do" is a
+# single point of failure for both questions.
+envoy:
+  image:
+    repository: "envoyproxy/envoy"
+    # [VERIFY] pin an exact patch version before anything real.
+    tag: "v1.31-latest"
+  # Without this, Envoy starts one worker per visible CPU and can exhaust the
+  # container's 1024-fd soft limit before it finishes initialising. These
+  # sidecars carry negligible traffic.
+  concurrency: 1
+  # Envoy's TLS connection to Keycloak's JWKS endpoint skips chain
+  # validation. Acceptable for a demo against a self-signed Keycloak; set
+  # false and mount the CA for anything else.
+  insecureSkipVerifyJwks: true
+
+# One Postgres for the whole scene. Each server owns (writes) its own schema
+# and reads the others through the read-only views in migrations/. A later
+# phase can replace a view with a service call authenticated by an
+# X.509-SVID without changing anything above the view layer.
+postgres:
+  image:
+    repository: "registry.redhat.io/rhel9/postgresql-16"
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  database: owl
+  user: owl
+  # Demo-only. A real deployment takes this from a Secret.
+  password: owl-demo-password
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+
+# Port every Service exposes (Envoy listens here; the app does not).
+port: 8000
+# Loopback port the app binds. Unreachable except from Envoy in the same pod.
+internalPort: 8080
+
+servers:
+  - name: mcp-fusion
+    binary: owl-mcp-fusion
+    requiredRole: mcp-fusion-user
+    summary: "The shared picture: sensor reports, fused tracks, blue force tracking."
+  - name: mcp-j2-intel
+    binary: owl-mcp-j2-intel
+    requiredRole: mcp-j2-intel-user
+    summary: "Threat assessment, restricted sources, published assessments."
+  - name: mcp-j3-ops
+    binary: owl-mcp-j3-ops
+    requiredRole: mcp-j3-ops-user
+    summary: "Mission, graphics, alerts, courses of action, orders."
+  - name: mcp-j4-logistics
+    binary: owl-mcp-j4-logistics
+    requiredRole: mcp-j4-logistics-user
+    summary: "Readiness ratings and supply status."
+  - name: mcp-maneuver
+    binary: owl-mcp-maneuver
+    requiredRole: mcp-maneuver-user
+    summary: "Movement, force ratios, course-of-action evaluation."
+  - name: mcp-fires
+    binary: owl-mcp-fires
+    requiredRole: mcp-fires-user
+    summary: "Fire support evaluation, requests and tier-based approvals."
+
+# Replaces upstream's news-generator sidecar. Not an MCP server: nothing an
+# agent can reach should be able to move the clock.
+scenarioPlayer:
+  enabled: true
+  port: 8090
+  # Scenario time the clock starts at, paused.
+  clockStart: "05:12Z"
+  speedFactor: 4
+  # Demo-only placeholder; scripts/02-deploy-owl.sh generates a real one.
+  adminToken: "owl-demo-admin-token"
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+console:
+  enabled: true
+  port: 8070
+  # The OIDC client the console logs humans in with. Public + PKCE: the
+  # console forwards the user's own token and needs no authority of its own.
+  clientId: owl-console
+  # Set by scripts/02-deploy-owl.sh from the cluster's apps domain.
+  host: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+# The RHCL MCP Gateway, if the cluster has one. Same shape as upstream.
+mcpGateway:
+  enabled: false
+  gatewayPort: 8010
+  registrationNamespace: mcp-gateway-system
+  gatewayName: mcp-gateway
+  gatewayNamespace: mcp-gateway-system
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 256Mi }
