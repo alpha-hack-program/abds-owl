@@ -1,4 +1,4 @@
-# Dana's and Bob's sandbox, Codex harness.
+# Amaya's and Bruno's sandbox, Codex harness.
 #
 # Same OpenShift fix and the same reasons as images/staff-sandbox (the
 # Claude Code variant): the stock image's /sandbox is 0770 owned 1001:0

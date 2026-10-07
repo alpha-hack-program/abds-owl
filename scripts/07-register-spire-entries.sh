@@ -11,7 +11,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 need oc
 
-SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-spire}"
+SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-owl-spire}"
 TRUST_DOMAIN="${SPIRE_TRUST_DOMAIN:-esp.owl}"
 SPIFFE_ID="spiffe://${TRUST_DOMAIN}/ns/${OPENSHELL_NAMESPACE}/sandbox/sentinel-tf1"
 SANDBOX_SA="${OWL_SENTINEL_SERVICE_ACCOUNT:-openshell-sandbox}"

@@ -34,7 +34,7 @@ server:
     allowUnauthenticatedUsers: false
   oidc:
     # Substituted by scripts/02-install-openshell.sh from KEYCLOAK_HOST.
-    issuer: "https://<keycloak-host>/realms/openshell"
+    issuer: "https://<keycloak-host>/realms/<realm>"
     audience: "openshell-cli"
     rolesClaim: "realm_access.roles"
     # Platform roles, not operational ones. Holding openshell-admin lets you

@@ -1,4 +1,4 @@
-# Dana's sandbox with the session auditor, Codex harness.
+# Amaya's sandbox with the session auditor, Codex harness.
 #
 # The Codex counterpart to images/staff-audit. One auditor binary serves
 # both harnesses: they send the same hook stdin fields, and the binary

@@ -1,8 +1,8 @@
 {
-  "realm": "openshell",
+  "realm": "owl",
   "enabled": true,
-  "displayName": "ABDS OWL (openshell realm)",
-  "_comment": "Realm name kept as `openshell` so the upstream keycloak-oidc scripts keep working. Every password here equals its username: demo-only, stated in the README, and no real secret appears anywhere in this repository.",
+  "displayName": "ABDS OWL",
+  "_comment": "Realm name is `owl`, NOT `openshell`. The build prompt suggested keeping upstream's name so its scripts keep working, but OWL has its own scripts and none of them need it -- while sharing a realm with the keycloak-oidc banking demo on the same Keycloak would be a hard collision: both define clients openshell-cli and openshell-gateway, and both define users celia and bruno with entirely different meanings (a division commander here, a private banker there). Importing one over the other destroys the first. scripts/01-deploy-keycloak.sh renders this with KEYCLOAK_REALM, so the name is configuration, not a constant. Every password here equals its username: demo-only, stated in the README, and no real secret appears anywhere in this repository.",
   "sslRequired": "external",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
@@ -391,16 +391,16 @@
   ],
   "users": [
     {
-      "username": "dana",
+      "username": "amaya",
       "enabled": true,
-      "firstName": "Dana",
+      "firstName": "Amaya",
       "lastName": "Ortiz",
-      "email": "dana@owl.demo.local",
+      "email": "amaya@owl.demo.local",
       "emailVerified": true,
       "credentials": [
         {
           "type": "password",
-          "value": "dana",
+          "value": "amaya",
           "temporary": false
         }
       ],
@@ -425,16 +425,16 @@
       ]
     },
     {
-      "username": "bob",
+      "username": "bruno",
       "enabled": true,
-      "firstName": "Bob",
+      "firstName": "Bruno",
       "lastName": "Navarro",
-      "email": "bob@owl.demo.local",
+      "email": "bruno@owl.demo.local",
       "emailVerified": true,
       "credentials": [
         {
           "type": "password",
-          "value": "bob",
+          "value": "bruno",
           "temporary": false
         }
       ],
@@ -456,16 +456,16 @@
       ]
     },
     {
-      "username": "alice",
+      "username": "celia",
       "enabled": true,
-      "firstName": "Alice",
+      "firstName": "Celia",
       "lastName": "Ferrer",
-      "email": "alice@owl.demo.local",
+      "email": "celia@owl.demo.local",
       "emailVerified": true,
       "credentials": [
         {
           "type": "password",
-          "value": "alice",
+          "value": "celia",
           "temporary": false
         }
       ],
@@ -487,16 +487,16 @@
       ]
     },
     {
-      "username": "hq",
+      "username": "diego",
       "enabled": true,
-      "firstName": "National",
-      "lastName": "Operational Command",
-      "email": "hq@owl.demo.local",
+      "firstName": "Diego",
+      "lastName": "Salas",
+      "email": "diego@owl.demo.local",
       "emailVerified": true,
       "credentials": [
         {
           "type": "password",
-          "value": "hq",
+          "value": "diego",
           "temporary": false
         }
       ],

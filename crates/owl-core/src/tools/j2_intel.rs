@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn tf1_is_not_uniformly_cleared_for_humint() {
-        // Dana holds HUMINT-RESTRICTED; Bob does not, and he is in TF-1.
+        // Amaya holds HUMINT-RESTRICTED; Bruno does not, and he is in TF-1.
         let c = ids(&["HUMINT-RESTRICTED"]);
         assert!(matches!(
             decide_releasability(seed(), &c, "TF-1"),

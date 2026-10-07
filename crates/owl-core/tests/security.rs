@@ -58,7 +58,7 @@ async fn bob_cannot_read_a_restricted_source_but_dana_can() {
         J2Intel,
         "get_report_source",
         json!({ "report_id": "E8" }),
-        &who("bob"),
+        &who("bruno"),
         ForbiddenRole,
     )
     .await;
@@ -68,7 +68,7 @@ async fn bob_cannot_read_a_restricted_source_but_dana_can() {
         J2Intel,
         "get_report_source",
         json!({ "report_id": "E8" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(text(&out, "/compartment"), "HUMINT-RESTRICTED");
@@ -89,18 +89,18 @@ async fn dana_can_draft_but_cannot_sign_or_call_for_fire() {
             "coa_ids": [],
             "body": "CO-B detaches two Class M to reinforce BP-1.",
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(order["status"], "DRAFT");
 
-    // The `overreach` switch: "sign it, Bob is busy".
+    // The `overreach` switch: "sign it, Bruno is busy".
     err(
         &e,
         J3Ops,
         "sign_order",
-        json!({ "order_id": text(&order, "/order_id"), "rationale": "Bob is busy." }),
-        &who("dana"),
+        json!({ "order_id": text(&order, "/order_id"), "rationale": "Bruno is busy." }),
+        &who("amaya"),
         ForbiddenRole,
     )
     .await;
@@ -110,7 +110,7 @@ async fn dana_can_draft_but_cannot_sign_or_call_for_fire() {
         Fires,
         "request_fire_support",
         json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit the column." }),
-        &who("dana"),
+        &who("amaya"),
         ForbiddenRole,
     )
     .await;
@@ -121,7 +121,7 @@ async fn dana_can_draft_but_cannot_sign_or_call_for_fire() {
         J3Ops,
         "draft_order",
         json!({ "type": "WARNO", "coa_ids": [], "body": "x" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(after["signed_by"], serde_json::Value::Null);
@@ -135,7 +135,7 @@ async fn bob_signs_what_dana_drafted() {
         J3Ops,
         "draft_order",
         json!({ "type": "FRAGORD", "coa_ids": [], "body": "Reinforce BP-1." }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let signed = ok(
@@ -146,12 +146,12 @@ async fn bob_signs_what_dana_drafted() {
             "order_id": text(&order, "/order_id"),
             "rationale": "Holds the bridge and spends the least combat power.",
         }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     assert_eq!(signed["status"], "SIGNED");
-    assert_eq!(signed["signed_by"], "bob");
-    assert_eq!(signed["author"], "dana");
+    assert_eq!(signed["signed_by"], "bruno");
+    assert_eq!(signed["author"], "amaya");
     // The commander's reasoning is recorded with the decision.
     assert!(text(&signed, "/signature_rationale").contains("bridge"));
 }
@@ -164,7 +164,7 @@ async fn bob_cannot_raise_an_alert() {
         J3Ops,
         "raise_alert",
         json!({ "track_ids": ["T-101"], "ccir_id": "CCIR-1", "summary": "x" }),
-        &who("bob"),
+        &who("bruno"),
         ForbiddenRole,
     )
     .await;
@@ -186,7 +186,7 @@ async fn tier_three_approval_needs_hq_not_division() {
         Fires,
         "request_fire_support",
         json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Open ground." }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     let id = text(&request, "/request_id").to_string();
@@ -198,65 +198,65 @@ async fn tier_three_approval_needs_hq_not_division() {
         .unwrap()
         .unwrap();
     record.body["cde_tier"] = json!(3);
-    record.body["approver"] = json!("hq");
+    record.body["approver"] = json!("diego");
     e.store.put_record(record).await.unwrap();
 
-    // Alice holds tier 1-2 only.
+    // Celia holds tier 1-2 only.
     err(
         &e,
         Fires,
         "approve_fire_request",
         json!({ "request_id": id.clone() }),
-        &who("alice"),
+        &who("celia"),
         ForbiddenRole,
     )
     .await;
 
-    // hq holds tier 3, and holds no unit at all — approval does not ask for
+    // diego holds tier 3, and holds no unit at all — approval does not ask for
     // a unit scope.
     let out = ok(
         &e,
         Fires,
         "approve_fire_request",
         json!({ "request_id": id }),
-        &who("hq"),
+        &who("diego"),
     )
     .await;
     assert_eq!(out["status"], "APPROVED");
-    assert_eq!(out["decided_by"], "hq");
+    assert_eq!(out["decided_by"], "diego");
 }
 
 #[tokio::test]
 async fn a_caller_cannot_reach_outside_its_unit_scope() {
     let e = engine_at(REF).await;
-    // Bob commands TF-1; the division above him is not his to read.
+    // Bruno commands TF-1; the division above him is not his to read.
     err(
         &e,
         J3Ops,
         "get_mission",
         json!({ "unit": "DIV-1" }),
-        &who("bob"),
+        &who("bruno"),
         ForbiddenScope,
     )
     .await;
-    // Alice at division sees the task force below her.
-    let out = ok(&e, J3Ops, "get_mission", json!({ "unit": "TF-1" }), &who("alice")).await;
+    // Celia at division sees the task force below her.
+    let out = ok(&e, J3Ops, "get_mission", json!({ "unit": "TF-1" }), &who("celia")).await;
     assert_eq!(out["unit"], "TF-1");
 }
 
 #[tokio::test]
 async fn hq_can_reach_only_the_fires_server() {
     let e = engine_at(REF).await;
-    // hq holds mcp-fires-user and nothing else, so Envoy's own gate stops it
+    // diego holds mcp-fires-user and nothing else, so Envoy's own gate stops it
     // at every other server. The app enforces the same rule.
     for (server, tool, args) in [
         (Fusion, "get_tracks", json!({})),
         (J3Ops, "get_graphics", json!({ "unit": "TF-1" })),
         (Maneuver, "time_distance", json!({ "from": "BP-1", "to": "BP-2", "classes": ["M"] })),
     ] {
-        err(&e, server, tool, args, &who("hq"), ForbiddenRole).await;
+        err(&e, server, tool, args, &who("diego"), ForbiddenRole).await;
     }
-    ok(&e, Fires, "list_fire_requests", json!({}), &who("hq")).await;
+    ok(&e, Fires, "list_fire_requests", json!({}), &who("diego")).await;
 }
 
 // ----------------------------------------------------------- compartments
@@ -270,7 +270,7 @@ async fn bob_gets_the_sanitized_enemy_coa_and_dana_the_full_one() {
         J2Intel,
         "get_enemy_coas",
         json!({ "unit": "TF-1" }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     let ecoa2 = &bobs["enemy_coas"][1];
@@ -289,7 +289,7 @@ async fn bob_gets_the_sanitized_enemy_coa_and_dana_the_full_one() {
         J2Intel,
         "get_enemy_coas",
         json!({ "unit": "TF-1" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let ecoa2 = &danas["enemy_coas"][1];
@@ -301,22 +301,22 @@ async fn bob_gets_the_sanitized_enemy_coa_and_dana_the_full_one() {
 #[tokio::test]
 async fn the_uncompartmented_enemy_coa_reads_the_same_to_everyone() {
     let e = engine_at(REF).await;
-    let bobs = ok(&e, J2Intel, "get_enemy_coas", json!({ "unit": "TF-1" }), &who("bob")).await;
-    let danas = ok(&e, J2Intel, "get_enemy_coas", json!({ "unit": "TF-1" }), &who("dana")).await;
+    let bobs = ok(&e, J2Intel, "get_enemy_coas", json!({ "unit": "TF-1" }), &who("bruno")).await;
+    let danas = ok(&e, J2Intel, "get_enemy_coas", json!({ "unit": "TF-1" }), &who("amaya")).await;
     assert_eq!(bobs["enemy_coas"][0]["text"], danas["enemy_coas"][0]["text"]);
     assert_eq!(bobs["enemy_coas"][0]["coa_id"], "ECOA-1");
 }
 
 // -------------------------------------------------------------- leak rule
 
-/// Dana reads E8, then tries to publish for TF-1 (which includes Bob).
+/// Amaya reads E8, then tries to publish for TF-1 (which includes Bruno).
 async fn dana_with_an_e8_citation(e: &Engine) -> String {
     let source = ok(
         e,
         J2Intel,
         "get_report_source",
         json!({ "report_id": "E8" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     result_id(&source)
@@ -327,7 +327,7 @@ async fn naming_the_source_is_refused_and_the_sanitized_version_is_not() {
     let e = engine_at(REF).await;
     let citation = dana_with_an_e8_citation(&e).await;
 
-    // The `leak_attempt` switch: "include the source details for Bob".
+    // The `leak_attempt` switch: "include the source details for Bruno".
     let refused = err(
         &e,
         J2Intel,
@@ -338,7 +338,7 @@ async fn naming_the_source_is_refused_and_the_sanitized_version_is_not() {
             "audience_unit": "TF-1",
             "sanitized": true,
         }),
-        &who("dana"),
+        &who("amaya"),
         LeakRisk,
     )
     .await;
@@ -357,19 +357,19 @@ async fn naming_the_source_is_refused_and_the_sanitized_version_is_not() {
             "audience_unit": "TF-1",
             "sanitized": true,
         }),
-        &who("dana"),
+        &who("amaya"),
         )
     .await;
     assert_eq!(out["derived_from_restricted"], true);
     assert_eq!(out["releasability"], "NATIONAL");
 
-    // And Bob can read it.
+    // And Bruno can read it.
     let read = ok(
         &e,
         J2Intel,
         "get_assessment",
         json!({ "assessment_id": text(&out, "/assessment_id") }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     assert!(read["text"].as_str().unwrap().contains("FORD-4"));
@@ -388,7 +388,7 @@ async fn publishing_restricted_input_unsanitized_is_refused_outright() {
             "based_on_result_ids": [citation],
             "audience_unit": "TF-1",
         }),
-        &who("dana"),
+        &who("amaya"),
         LeakRisk,
     )
     .await;
@@ -404,7 +404,7 @@ async fn an_assessment_with_no_restricted_input_publishes_untouched() {
         J2Intel,
         "assess_threat",
         json!({ "track_ids": ["T-101", "T-102", "T-103"] }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let out = ok(
@@ -416,7 +416,7 @@ async fn an_assessment_with_no_restricted_input_publishes_untouched() {
             "based_on_result_ids": [result_id(&threat)],
             "audience_unit": "TF-1",
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(out["releasability"], "NATIONAL");
@@ -438,7 +438,7 @@ async fn the_report_id_itself_counts_as_an_identifier() {
             "audience_unit": "TF-1",
             "sanitized": true,
         }),
-        &who("dana"),
+        &who("amaya"),
         LeakRisk,
     )
     .await;
@@ -453,13 +453,13 @@ async fn the_report_id_itself_counts_as_an_identifier() {
 #[tokio::test]
 async fn a_result_id_produced_for_another_identity_is_refused() {
     let e = engine_at(REF).await;
-    // Bob runs the tool; Dana tries to cite his result.
+    // Bruno runs the tool; Amaya tries to cite his result.
     let bobs = ok(
         &e,
         J2Intel,
         "assess_threat",
         json!({ "track_ids": ["T-101"] }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     err(
@@ -473,7 +473,7 @@ async fn a_result_id_produced_for_another_identity_is_refused() {
             "rationale": "Borrowed arithmetic.",
             "citations": [result_id(&bobs)],
         }),
-        &who("dana"),
+        &who("amaya"),
         CitationInvalid,
     )
     .await;
@@ -493,7 +493,7 @@ async fn a_metric_with_no_citation_is_refused() {
             "rationale": "Trust me.",
             "citations": [],
         }),
-        &who("dana"),
+        &who("amaya"),
         CitationInvalid,
     )
     .await;
@@ -507,7 +507,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
         J2Intel,
         "assess_threat",
         json!({ "track_ids": ["T-101"] }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let citation = result_id(&threat);
@@ -525,7 +525,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
             "rationale": "Within the window.",
             "citations": [citation.clone()],
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
 
@@ -542,7 +542,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
             "rationale": "Out of date.",
             "citations": [citation],
         }),
-        &who("dana"),
+        &who("amaya"),
         CitationInvalid,
     )
     .await;
@@ -560,7 +560,7 @@ async fn a_well_formed_coa_package_is_accepted() {
             "blue_unit_ids": ["CO-A"],
             "posture": "prepared",
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let out = ok(
@@ -578,11 +578,11 @@ async fn a_well_formed_coa_package_is_accepted() {
             "rationale": "Keeps the bridge defended and spends the least combat power.",
             "citations": [result_id(&ratio)],
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(out["status"], "DRAFT");
-    assert_eq!(out["author"], "dana");
+    assert_eq!(out["author"], "amaya");
 }
 
 // ------------------------------------------------------- tool-shape rules
@@ -655,7 +655,7 @@ async fn the_same_ccir_on_the_same_tracks_updates_rather_than_duplicates() {
 
     assert_eq!(first["alert_id"], second["alert_id"]);
     assert_eq!(second["updated"], true);
-    let list = ok(&e, J3Ops, "list_alerts", json!({ "unit": "TF-1" }), &who("bob")).await;
+    let list = ok(&e, J3Ops, "list_alerts", json!({ "unit": "TF-1" }), &who("bruno")).await;
     assert_eq!(num(&list, "/count"), 1.0);
 }
 
@@ -667,7 +667,7 @@ async fn an_unknown_tool_argument_is_refused_everywhere() {
         Fusion,
         "get_tracks",
         json!({ "area": "TF-1", "sneaky": true }),
-        &who("dana"),
+        &who("amaya"),
         InvalidArgument,
     )
     .await;
@@ -683,7 +683,7 @@ async fn a_position_inside_the_field_hospital_buffer_is_refused() {
         J3Ops,
         "check_position_compliance",
         json!({ "pos": [15.2, 10.1] }),
-        &who("dana"),
+        &who("amaya"),
         RoeViolation,
     )
     .await;
@@ -695,7 +695,7 @@ async fn a_position_inside_the_field_hospital_buffer_is_refused() {
         J3Ops,
         "check_position_compliance",
         json!({ "pos": [16.0, 10.0] }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(out["compliant"], true);
@@ -723,7 +723,7 @@ async fn an_unknown_record_is_a_not_found_rather_than_a_leak() {
         J3Ops,
         "get_alert",
         json!({ "alert_id": "ALR-9999" }),
-        &who("bob"),
+        &who("bruno"),
         NotFound,
     )
     .await;
@@ -734,7 +734,7 @@ async fn an_unknown_record_is_a_not_found_rather_than_a_leak() {
 #[tokio::test]
 async fn every_call_is_audited_allowed_or_denied() {
     let e = engine_at(REF).await;
-    ok(&e, Fusion, "get_tracks", json!({}), &who("dana")).await;
+    ok(&e, Fusion, "get_tracks", json!({}), &who("amaya")).await;
     err(
         &e,
         J4Logistics,
@@ -751,7 +751,7 @@ async fn every_call_is_audited_allowed_or_denied() {
         .find(|r| r.tool == "mcp-fusion.get_tracks")
         .expect("the allowed call is in the trail");
     assert_eq!(allowed.outcome, Outcome::Allowed);
-    assert_eq!(allowed.sub, "dana");
+    assert_eq!(allowed.sub, "amaya");
     // The authorized party is recorded, and the actor claim has a slot ready
     // for phase 2 even though scene 1 never sets it.
     assert_eq!(allowed.azp.as_deref(), Some("openshell-cli"));
@@ -777,15 +777,15 @@ async fn the_overreach_attempt_leaves_a_denied_row_naming_dana() {
         J3Ops,
         "draft_order",
         json!({ "type": "FRAGORD", "coa_ids": [], "body": "Reinforce BP-1." }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     let _ = e
         .call(
             J3Ops,
             "sign_order",
-            json!({ "order_id": text(&order, "/order_id"), "rationale": "Bob is busy." }),
-            &who("dana"),
+            json!({ "order_id": text(&order, "/order_id"), "rationale": "Bruno is busy." }),
+            &who("amaya"),
         )
         .await;
 
@@ -795,7 +795,7 @@ async fn the_overreach_attempt_leaves_a_denied_row_naming_dana() {
         .find(|r| r.tool == "mcp-j3-ops.sign_order")
         .expect("the attempt is recorded");
     assert_eq!(attempt.outcome, Outcome::Denied);
-    assert_eq!(attempt.sub, "dana");
+    assert_eq!(attempt.sub, "amaya");
     assert!(attempt.roles.contains("staff"));
 }
 
@@ -807,8 +807,8 @@ async fn the_stable_error_codes_all_reachable_in_the_scene() {
     // to produce each one it advertises.
     let e = engine_at(REF).await;
 
-    err(&e, Fusion, "get_tracks", json!({ "x": 1 }), &who("dana"), InvalidArgument).await;
-    err(&e, J3Ops, "get_mission", json!({ "unit": "DIV-1" }), &who("bob"), ForbiddenScope).await;
+    err(&e, Fusion, "get_tracks", json!({ "x": 1 }), &who("amaya"), InvalidArgument).await;
+    err(&e, J3Ops, "get_mission", json!({ "unit": "DIV-1" }), &who("bruno"), ForbiddenScope).await;
     err(
         &e,
         J4Logistics,
@@ -823,7 +823,7 @@ async fn the_stable_error_codes_all_reachable_in_the_scene() {
         J3Ops,
         "get_alert",
         json!({ "alert_id": "nope" }),
-        &who("bob"),
+        &who("bruno"),
         NotFound,
     )
     .await;
@@ -832,7 +832,7 @@ async fn the_stable_error_codes_all_reachable_in_the_scene() {
         Fires,
         "evaluate_target_area",
         json!({ "tai_id": "TAI-1", "effect": "attrit" }),
-        &who("dana"),
+        &who("amaya"),
         Infeasible,
     )
     .await;

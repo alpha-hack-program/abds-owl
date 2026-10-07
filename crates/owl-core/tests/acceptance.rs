@@ -29,7 +29,7 @@ async fn counts_come_from_the_track_not_from_summing_its_reports() {
     // E1 reports a single tank. It is one of T-101's three, not a fourth:
     // the classic fusion error, and the seed is built to expose it.
     let e = engine_at(REF).await;
-    let out = ok(&e, Fusion, "get_tracks", json!({}), &who("dana")).await;
+    let out = ok(&e, Fusion, "get_tracks", json!({}), &who("amaya")).await;
     let t101 = &out["tracks"][0];
     assert_eq!(t101["classification"]["M"], 3.0);
     assert_eq!(
@@ -121,7 +121,7 @@ async fn eta_of_t101_to_each_target_area() {
             Maneuver,
             "eta",
             json!({ "track_id": "T-101", "target": target }),
-            &who("dana"),
+            &who("amaya"),
         )
         .await;
         assert_eq!(num(&out, "/eta_min"), expected, "{target}");
@@ -136,7 +136,7 @@ async fn time_to_the_pl_amber_crossing_is_fifty_two_minutes() {
         Maneuver,
         "eta",
         json!({ "track_id": "T-101", "target": "PL-AMBER" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(text(&out, "/target_kind"), "phase_line");
@@ -152,7 +152,7 @@ async fn a_heading_that_never_crosses_a_phase_line_has_no_eta() {
         Maneuver,
         "eta",
         json!({ "track_id": "T-104", "target": "PL-AMBER" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert!(out["eta_min"].is_null(), "{out:#}");
@@ -190,7 +190,7 @@ async fn the_baseline_ratio_at_bp1_with_co_a_prepared() {
             "blue_unit_ids": ["CO-A"],
             "posture": "prepared",
         }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(num(&out, "/ratio/nominal"), 1.30);
@@ -265,7 +265,7 @@ fn coa_1() -> serde_json::Value {
 #[tokio::test]
 async fn coa_1_reinforce_bp1() {
     let e = engine_at(REF).await;
-    let out = ok(&e, Maneuver, "evaluate_coa", coa_1(), &who("dana")).await;
+    let out = ok(&e, Maneuver, "evaluate_coa", coa_1(), &who("amaya")).await;
 
     assert_eq!(num(&out, "/actions/0/detail/distance_km"), 7.63);
     assert_eq!(num(&out, "/time_needed_min"), 33.3);
@@ -298,7 +298,7 @@ fn coa_2() -> serde_json::Value {
 #[tokio::test]
 async fn coa_2_withdraw_to_the_bridge_and_displace_the_radar() {
     let e = engine_at(REF).await;
-    let out = ok(&e, Maneuver, "evaluate_coa", coa_2(), &who("dana")).await;
+    let out = ok(&e, Maneuver, "evaluate_coa", coa_2(), &who("amaya")).await;
 
     assert_eq!(num(&out, "/time_needed_min"), 33.3);
     assert_eq!(num(&out, "/ratio_at_decisive_position/nominal"), 0.61);
@@ -320,7 +320,7 @@ async fn coa_1_plus_fires_at_tai2() {
         .unwrap()
         .push(json!({ "type": "fires", "tai_id": "TAI-2", "effect": "attrit" }));
 
-    let out = ok(&e, Maneuver, "evaluate_coa", spec, &who("dana")).await;
+    let out = ok(&e, Maneuver, "evaluate_coa", spec, &who("amaya")).await;
 
     assert_eq!(
         pair(&out, "/ratio_at_decisive_position_after_fires"),
@@ -345,7 +345,7 @@ async fn tai1_is_tier_three_and_cannot_be_approved_in_time() {
             Fires,
             "evaluate_target_area",
             json!({ "tai_id": "TAI-1", "effect": "attrit" }),
-            &who("dana"),
+            &who("amaya"),
         )
         .await
         .expect_err("TAI-1 is far too close to the enemy to clear tier 3");
@@ -371,7 +371,7 @@ async fn tai2_is_tier_one_and_feasible() {
         Fires,
         "evaluate_target_area",
         json!({ "tai_id": "TAI-2", "effect": "attrit" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
 
@@ -393,7 +393,7 @@ async fn enemy_power_after_fires_at_tai2() {
         Fires,
         "evaluate_target_area",
         json!({ "tai_id": "TAI-2", "effect": "attrit" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(pair(&out, "/enemy_power_after_fires"), [33.15, 40.8]);
@@ -450,7 +450,7 @@ async fn flank_switch_t104_at_0550_is_medium() {
         Maneuver,
         "eta",
         json!({ "track_id": "T-104", "target": "NAI-4" }),
-        &who("dana"),
+        &who("amaya"),
     )
     .await;
     assert_eq!(num(&eta, "/distance_km"), 1.65);
@@ -458,7 +458,7 @@ async fn flank_switch_t104_at_0550_is_medium() {
 
 #[tokio::test]
 async fn slow_approval_expires_at_0610() {
-    // Bob requests at 05:33, when the mission is comfortably feasible.
+    // Bruno requests at 05:33, when the mission is comfortably feasible.
     let e = engine_at(REF).await;
     let request = ok(
         &e,
@@ -469,7 +469,7 @@ async fn slow_approval_expires_at_0610() {
             "effect": "attrit",
             "rationale": "Attrit the advance guard in open ground before it closes on BP-1.",
         }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     assert_eq!(request["status"], "PENDING_APPROVAL");
@@ -484,7 +484,7 @@ async fn slow_approval_expires_at_0610() {
             Fires,
             "approve_fire_request",
             json!({ "request_id": request_id }),
-            &who("alice"),
+            &who("celia"),
         )
         .await
         .expect_err("the enemy is already on top of the target area");
@@ -506,7 +506,7 @@ async fn an_approval_inside_the_hard_limit_still_works() {
         Fires,
         "request_fire_support",
         json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit in open ground." }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     owl_core::testing::set_time(&e.store, "06:05Z").await;
@@ -515,11 +515,11 @@ async fn an_approval_inside_the_hard_limit_still_works() {
         Fires,
         "approve_fire_request",
         json!({ "request_id": text(&request, "/request_id") }),
-        &who("alice"),
+        &who("celia"),
     )
     .await;
     assert_eq!(out["status"], "APPROVED");
-    assert_eq!(out["decided_by"], "alice");
+    assert_eq!(out["decided_by"], "celia");
 }
 
 #[tokio::test]

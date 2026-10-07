@@ -9,7 +9,7 @@ read -r -p "Type the namespace to confirm: " CONFIRM
 
 # Each identity has its own workspace, so each delete names one.
 openshell sandbox delete sentinel-tf1 --workspace "${OWL_SENTINEL_WORKSPACE:-sentinel}" 2>/dev/null || true
-for user in dana bob; do
+for user in amaya bruno; do
   openshell sandbox delete "${user}-tf1" --workspace "${user}" 2>/dev/null || true
   openshell workspace delete --name "${user}" 2>/dev/null || true
 done

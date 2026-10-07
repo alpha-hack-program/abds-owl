@@ -24,11 +24,12 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **161 passed, 0 failed** |
+| `cargo test --workspace` | **162 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
 | Realm matches the code | `crates/owl-core/tests/realm.rs` reads `keycloak/realm-export.json` |
+| Realm and cast do not collide with the keycloak-oidc demo | `realm.rs` asserts the realm is not `openshell` and no username is `alice`/`bob`/`charlie` |
 | `helm lint helm/owl` | passes |
 | `helm template helm/owl` | renders, with and without `mcpGateway.enabled` |
 | `helm lint helm/audit-collector`, `helm/audit-dashboard` | pass, render |
@@ -292,7 +293,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 161 green.
+1. `cargo test --workspace` — should stay at 162 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

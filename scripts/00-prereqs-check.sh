@@ -31,6 +31,50 @@ printf '    openshell chart %s\n' "${OPENSHELL_CHART_VERSION}"
 [[ "${OPENSHELL_CHART_VERSION}" == v* ]] \
   && warn "OPENSHELL_CHART_VERSION should have no 'v' prefix"
 
+# This cluster is expected to also host alpha-hack-program/openshell-demos'
+# keycloak-oidc demo. Everything below is a place the two could land on top
+# of each other, checked here rather than discovered halfway through a
+# deployment.
+say "Collision check"
+COLLIDE=0
+
+if [[ "${KEYCLOAK_REALM}" == "openshell" ]]; then
+  warn "KEYCLOAK_REALM=openshell is the keycloak-oidc demo's realm. Both define the clients openshell-cli and openshell-gateway, so importing OWL's realm would overwrite it. Use KEYCLOAK_REALM=owl."
+  COLLIDE=1
+fi
+if [[ "${OPENSHELL_NAMESPACE}" == "keycloak-oidc-demo" ]]; then
+  warn "OPENSHELL_NAMESPACE=keycloak-oidc-demo is the other demo's namespace."
+  COLLIDE=1
+fi
+
+# An existing realm of the same name, which the import would 409 on.
+if [[ -n "${KEYCLOAK_ADMIN_USER:-}${KEYCLOAK_ADMIN_TOKEN:-}" ]]; then
+  if TOKEN="$(keycloak_admin_token 2>/dev/null)" && [[ -n "${TOKEN}" ]]; then
+    EXISTING="$(curl -sS ${KEYCLOAK_INSECURE:+-k} -H "Authorization: Bearer ${TOKEN}" \
+      "https://${KEYCLOAK_HOST}/admin/realms" 2>/dev/null \
+      | jq -r '.[].realm' 2>/dev/null | tr '\n' ' ')"
+    printf '    realms on %s: %s\n' "${KEYCLOAK_HOST}" "${EXISTING:-<none>}"
+    if [[ " ${EXISTING} " == *" ${KEYCLOAK_REALM} "* ]]; then
+      warn "realm ${KEYCLOAK_REALM} already exists; step 02's import will 409. Delete it first to pick up changes."
+    fi
+  fi
+fi
+
+# A SPIRE agent is a DaemonSet with a hostPath socket: two installs on one
+# cluster contend for the same node-level resource.
+SPIRE_NS="$(oc get daemonset -A -o jsonpath='{range .items[?(@.metadata.name=="spire-agent")]}{.metadata.namespace}{"\n"}{end}' 2>/dev/null | tr '\n' ' ')"
+if [[ -n "${SPIRE_NS// /}" ]]; then
+  printf '    SPIRE agent already in: %s\n' "${SPIRE_NS}"
+  warn "SENTINEL_AUTH=client-secret skips SPIRE entirely and is the recommended first run."
+fi
+
+# The OWL namespace existing is fine on a re-run; another OpenShell in it is not.
+if oc get statefulset openshell -n "${OPENSHELL_NAMESPACE}" >/dev/null 2>&1; then
+  printf '    an OpenShell gateway is already installed in %s (re-run is fine)\n' "${OPENSHELL_NAMESPACE}"
+fi
+
+[[ "${COLLIDE}" -eq 0 ]] && printf '    no collisions with the keycloak-oidc demo\n'
+
 say "Repository data"
 jq -e . "${OWL_ROOT}/seed/scene1-seed.json" >/dev/null || die "the seed is not valid JSON"
 jq -e . "${OWL_ROOT}/keycloak/realm-export.json" >/dev/null || die "the realm export is not valid JSON"

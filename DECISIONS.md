@@ -45,7 +45,7 @@ Async trait objects would need boxing for no benefit at two implementations.
 
 The in-memory backend exists because the acceptance tests had to be runnable.
 There is no Docker and no Postgres on the machine this was built on, so
-testcontainers was not an option. `MemStore` lets all 161 tests exercise the
+testcontainers was not an option. `MemStore` lets all 162 tests exercise the
 real dispatch path — authorization, result ids, audit rows and all — with no
 database. `PgStore` is the deployment path and is **untested**; see
 `UNVERIFIED.md`.
@@ -216,13 +216,13 @@ MUST get their own workspace. Workspace membership is not scoped to 'your
 own sandboxes' — a 'user'-role member of a workspace can see and act on
 every sandbox in that workspace."*
 
-In OWL that is not a tenancy nicety, it dismantles the entire scene. Dana
-and Bob in one workspace means Dana can `exec` into Bob's sandbox and run as
-Bob — and Bob holds `order-signer` and `fire-requester`. The `overreach`
-switch would have been a lie: `sign_order` would still refuse *Dana's*
-token, while Dana could trivially obtain *Bob's*.
+In OWL that is not a tenancy nicety, it dismantles the entire scene. Amaya
+and Bruno in one workspace means Amaya can `exec` into Bruno's sandbox and run as
+Bruno — and Bruno holds `order-signer` and `fire-requester`. The `overreach`
+switch would have been a lie: `sign_order` would still refuse *Amaya's*
+token, while Amaya could trivially obtain *Bruno's*.
 
-Every identity now gets its own workspace: `dana`, `bob`, `sentinel`.
+Every identity now gets its own workspace: `amaya`, `bruno`, `sentinel`.
 `scripts/lib-owl.sh` documents why at the top, where someone adding a
 fourth identity will see it.
 
@@ -249,8 +249,8 @@ OpenShell's OIDC config maps `userRole` onto a realm role. The first pass
 never defined `openshell-user`, so no human could have reached the gateway
 at all.
 
-It is defined now and granted only to Dana and Bob — the two who get a
-sandbox. Alice and `hq` decide from the console, which authenticates against
+It is defined now and granted only to Amaya and Bruno — the two who get a
+sandbox. Celia and `diego` decide from the console, which authenticates against
 Keycloak directly and never touches OpenShell, so they get no platform
 access. `openshell-admin` holds platform access and nothing operational;
 `tests/realm.rs` asserts it cannot reach any of the six servers.
@@ -296,7 +296,7 @@ auditor's own credentials are `AUDITOR_`-prefixed.
 
 ### 4.1 An approver cannot decide their own fire request
 
-Section 5 grants Alice `commander` + `fires-approver-tier-1-2`. The
+Section 5 grants Celia `commander` + `fires-approver-tier-1-2`. The
 `commander` composite includes `fire-requester`. So as specified, a division
 commander can request a tier-1 fire mission and approve it herself.
 
@@ -304,14 +304,14 @@ The role grants are exactly what the prompt dictates, so they are unchanged.
 The control is server-side instead: `approve_fire_request` and
 `deny_fire_request` refuse a request whose `requested_by` is the caller. The
 realm cannot express this — it is a property of a pair of records, not of a
-role. `tests/realm.rs` asserts both halves: that Alice really does hold both
+role. `tests/realm.rs` asserts both halves: that Celia really does hold both
 roles, and that the server still stops her.
 
 ### 4.2 A sanitized assessment carries no compartment
 
 The leak rule says a sanitized assessment is "readable by the audience". The
 first implementation stored the union of its inputs' compartments on the
-record, which then locked Bob out of the very assessment written for him.
+record, which then locked Bruno out of the very assessment written for him.
 
 A sanitized record now carries `compartments: []` and keeps the provenance in
 `derived_from_compartments`, which does not gate reading.
@@ -372,5 +372,21 @@ keep a server-side session and hand the browser an opaque id.
   debug on a demo day. The chart supports it.
 - **Postgres uses `emptyDir`.** Scene state is replayable from the seed, so
   losing it costs a `POST /reset`, not an outage.
-- **The realm is still called `openshell`**, as the prompt requires, so
-  upstream's scripts keep working.
+- **The realm is called `owl`, not `openshell`** — the one place this
+  build knowingly departs from the prompt. Section 5 says to keep
+  upstream's realm name "so the scripts keep working", but OWL has its own
+  scripts and none of them depend on it, while both realms define the
+  clients `openshell-cli` and `openshell-gateway`. Since the two demos are
+  run against the same Keycloak, importing one realm over the other
+  destroys the first along with every workspace membership and stored
+  refresh token. The name is a variable (`KEYCLOAK_REALM`), rendered into
+  the realm JSON and every provider profile at deploy time, so it is
+  configuration rather than a constant.
+- **The cast is `amaya`, `bruno`, `celia`, `diego`**, not the seed's
+  `dana`, `bob`, `alice`, `hq`. Separate realms already make the two demos
+  technically safe, so this is for the operator: `alice` meaning a private
+  banker in one realm and a division commander in another, on one cluster,
+  is a confusion worth spending a rename to avoid. OWL takes D-E-F-G of the
+  alphabet; the banking demo has A-B-C. `hq` became `diego` as a person,
+  while `"approver": "hq"` stays as the *echelon* in the fires tiers --
+  those were always two different things sharing a spelling.

@@ -43,7 +43,7 @@ server:
   auth:
     allowUnauthenticatedUsers: false
   oidc:
-    issuer: "https://<keycloak-host>/realms/openshell"
+    issuer: "https://<keycloak-host>/realms/<realm>"
     audience: "openshell-cli"
     rolesClaim: "realm_access.roles"
     adminRole: "openshell-admin"

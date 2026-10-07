@@ -8,7 +8,7 @@
 #      on the wrong workspace and the failure is silent.
 #   2. Each human gets their OWN workspace. A 'user'-role member of a
 #      workspace can see and act on every sandbox in it, so sharing one
-#      would let Dana exec into Bob's sandbox and ride his credentials --
+#      would let Amaya exec into Bruno's sandbox and ride his credentials --
 #      which is exactly the separation this demo exists to show.
 
 set -euo pipefail
@@ -26,7 +26,10 @@ fi
 # Variable names follow upstream's keycloak-oidc demo, so an operator who
 # knows that one can read these without translating.
 : "${OPENSHELL_NAMESPACE:=owl}"
-: "${KEYCLOAK_REALM:=openshell}"
+# NOT `openshell`: that is the keycloak-oidc banking demo's realm, and the
+# two are routinely run against the same Keycloak. See the coexistence
+# section in docs/RUN-THE-DEMO.md.
+: "${KEYCLOAK_REALM:=owl}"
 : "${OWL_LLM_HOST:=api.anthropic.com}"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
@@ -176,10 +179,8 @@ split_host_port() {
 create_agent_provider() {
   local workspace="$1"
   local rendered; rendered="$(mktemp)"
-  sed -e "s|<llm-host>|${AGENT_LLM_HOST}|g" \
-      -e "s|<llm-port>|${AGENT_LLM_PORT}|g" \
-      -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
-      "${OWL_ROOT}/providers/${AGENT_PROFILE}" > "${rendered}"
+  render_profile "${OWL_ROOT}/providers/${AGENT_PROFILE}" "${rendered}" \
+    "${AGENT_LLM_HOST}" "${AGENT_LLM_PORT}"
   openshell provider profile import -f "${rendered}" --workspace "${workspace}" || true
   openshell provider create \
     --name owl-llm \
@@ -187,6 +188,25 @@ create_agent_provider() {
     --credential "api_key=${AGENT_API_KEY}" \
     --workspace "${workspace}" || true
   rm -f "${rendered}"
+}
+
+# Substitute every placeholder a provider profile can carry.
+#
+# One helper rather than a sed in each caller: a profile that keeps a
+# literal <realm> or <namespace> is refused by the gateway at best, and at
+# worst points a token endpoint at a realm that does not exist.
+render_profile() {
+  local src="$1" dest="$2" llm_host="${3:-}" llm_port="${4:-}"
+  sed -e "s|<keycloak-host>|${KEYCLOAK_HOST:-}|g" \
+      -e "s|<realm>|${KEYCLOAK_REALM}|g" \
+      -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
+      -e "s|<llm-host>|${llm_host}|g" \
+      -e "s|<llm-port>|${llm_port}|g" \
+      "${src}" > "${dest}"
+  if grep -qE "<(keycloak-host|realm|namespace|llm-host|llm-port)>" "${dest}"; then
+    warn "unsubstituted placeholder left in $(basename "${src}"):"
+    grep -nE "<(keycloak-host|realm|namespace|llm-host|llm-port)>" "${dest}" | sed 's/^/    /' >&2
+  fi
 }
 
 # Render an MCP config for a sandbox.

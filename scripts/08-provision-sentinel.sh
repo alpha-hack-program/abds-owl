@@ -9,7 +9,7 @@
 #
 # SENTINEL gets its own workspace for the same reason the humans do: a
 # workspace member can exec into every sandbox in it. Putting the watch
-# agent in Dana's workspace would let it run as Dana.
+# agent in Amaya's workspace would let it run as Amaya.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 need oc jq curl helm openshell
 require_env KEYCLOAK_HOST
@@ -25,9 +25,7 @@ trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
 case "${MODE}" in
   spiffe)
     say "SPIFFE token grant (PREVIEW -- docs/SPIFFE.md)"
-    sed -e "s|<keycloak-host>|${KEYCLOAK_HOST}|g" \
-        -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
-        "${OWL_ROOT}/providers/sentinel-spiffe-profile.yaml" > "${PROFILE}"
+    render_profile "${OWL_ROOT}/providers/sentinel-spiffe-profile.yaml" "${PROFILE}"
     PROFILE_TYPE=owl-sentinel-spiffe
     ;;
   client-secret)
@@ -35,16 +33,16 @@ case "${MODE}" in
     warn "Client-secret fallback: SENTINEL now holds a static secret."
     say "Importing the fallback client into Keycloak"
     TOKEN="$(keycloak_admin_token)"
-    jq --arg s "${OWL_SENTINEL_CLIENT_SECRET}" '.clients[0].secret = $s' \
+    jq --arg s "${OWL_SENTINEL_CLIENT_SECRET}" --arg r "${KEYCLOAK_REALM}" \
+      '.clients[0].secret = $s | .realm = $r' \
       "${OWL_ROOT}/keycloak/realm-sentinel-client-secret.json" \
       | curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '    partial import: %{http_code}\n' \
           -X POST "https://${KEYCLOAK_HOST}/admin/realms/${KEYCLOAK_REALM}/partialImport" \
           -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
           --data-binary @-
-    sed -e "s|<keycloak-host>|${KEYCLOAK_HOST}|g" \
-        -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
-        -e "s|<OWL_SENTINEL_CLIENT_SECRET>|${OWL_SENTINEL_CLIENT_SECRET}|g" \
-        "${OWL_ROOT}/providers/sentinel-client-secret-profile.yaml" > "${PROFILE}"
+    render_profile "${OWL_ROOT}/providers/sentinel-client-secret-profile.yaml" "${PROFILE}"
+    sed -i.bak "s|<OWL_SENTINEL_CLIENT_SECRET>|${OWL_SENTINEL_CLIENT_SECRET}|g" "${PROFILE}" \
+      && rm -f "${PROFILE}.bak"
     PROFILE_TYPE=owl-sentinel-client-secret
     ;;
   *) die "SENTINEL_AUTH must be spiffe or client-secret, not ${MODE}" ;;

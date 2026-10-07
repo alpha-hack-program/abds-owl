@@ -41,10 +41,10 @@ the build specification is in [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md).
 | 05:12–05:33 | Seven sensor reports arrive: a UAV camera, a ground sensor, radio direction-finding, an observation post, a satellite pass, a second UAV pass, a ground radar. | Sensors |
 | 05:33 | Fusion correlates them into three tracks: **3× Class M, 4× Class B, ~100 dismounts**, heading 225° at 15 km/h, at grid Q-15. | `mcp-fusion` |
 | 05:34 | SENTINEL raises a **HIGH** alert: enemy power is **1.94×** Company A's, and the enemy can reach the bridge in **104 minutes**. | SENTINEL |
-| 05:36 | Bob sees it on the map and tasks his J2: *"Evaluate against the mission. What are my options?"* | Bob → Dana |
-| 05:36–05:41 | Dana's STAFF agent builds the assessment and three courses of action, each with computed timings, force ratios and approvals. | STAFF |
-| 05:44 | Bob chooses: move two tanks to BP-1 and request fires at TAI-2, with a branch if the enemy turns toward the ford. He signs. | Bob |
-| 05:47 | Division approves the fire request (CDE tier 1). | Alice |
+| 05:36 | Bruno sees it on the map and tasks his J2: *"Evaluate against the mission. What are my options?"* | Bruno → Amaya |
+| 05:36–05:41 | Amaya's STAFF agent builds the assessment and three courses of action, each with computed timings, force ratios and approvals. | STAFF |
+| 05:44 | Bruno chooses: move two tanks to BP-1 and request fires at TAI-2, with a branch if the enemy turns toward the ford. He signs. | Bruno |
+| 05:47 | Division approves the fire request (CDE tier 1). | Celia |
 | **05:48** | **Latest time to decide.** After this, fires at TAI-2 cannot be approved and executed before the enemy arrives. | — |
 
 The decision window is **fifteen minutes**, and the console counts it down.
@@ -57,13 +57,13 @@ under a different identity with different permissions.
 |  | Fused picture | Threat calc | HUMINT sources | Supply detail | Raise alert | Draft | Sign order | Request fires | Approve fires |
 |---|---|---|---|---|---|---|---|---|---|
 | **SENTINEL** | ✓ | ✓ | | | ✓ | | | | |
-| **Dana** (STAFF) | ✓ | ✓ | ✓ | ✓ | | ✓ | | | |
-| **Bob** | ✓ | ✓ | | ✓ | | ✓ | ✓ | ✓ | |
-| **Alice** | ✓ | ✓ | | | | | | | tier 1–2 |
-| **hq** | | | | | | | | | tier 3 |
+| **Amaya** (STAFF) | ✓ | ✓ | ✓ | ✓ | | ✓ | | | |
+| **Bruno** | ✓ | ✓ | | ✓ | | ✓ | ✓ | ✓ | |
+| **Celia** | ✓ | ✓ | | | | | | | tier 1–2 |
+| **diego** | | | | | | | | | tier 3 |
 
-**No identity both sees sensitive data and acts on it alone.** Dana sees
-sources but cannot act. Bob acts but does not see sources. SENTINEL sees the
+**No identity both sees sensitive data and acts on it alone.** Amaya sees
+sources but cannot act. Bruno acts but does not see sources. SENTINEL sees the
 picture but can only alert.
 
 That is enforced by realm roles and server-side rules, never by a prompt. Six
@@ -73,7 +73,7 @@ things in particular are **not** the model's call:
 |---|---|
 | Alert severity | Computed by `raise_alert` from track ids. A model supplies only a summary, stored and shown as model-generated. |
 | "No recommendations" (ROE-6.1) | SENTINEL holds no planning role, and `raise_alert` **rejects** a `recommendations` field rather than ignoring it. |
-| Staff cannot issue | `sign_order` needs `order-signer`; `request_fire_support` needs `fire-requester`. Dana holds neither. |
+| Staff cannot issue | `sign_order` needs `order-signer`; `request_fire_support` needs `fire-requester`. Amaya holds neither. |
 | Source leakage | `publish_assessment` derives releasability from the cited results and refuses text naming a restricted source. |
 | Every COA number | `draft_coa` verifies each metric cites a `result_id` that exists, was produced **for that caller**, and is under 30 scenario minutes old. |
 | Fires still feasible | `approve_fire_request` re-checks at **approval** time, not request time. |
@@ -84,13 +84,13 @@ things in particular are **not** the model's call:
 | Identity | Kind | Agent | May do |
 |---|---|---|---|
 | `owl-sentinel-tf1` | Workload: a SPIFFE ID exchanged for a Keycloak token. No human, no static secret. | **SENTINEL** | Read fused tracks, compute ratios and ETAs, **raise alerts**. Nothing else. |
-| `dana` | Human: J2 officer, TF-1 | **STAFF** | Read everything for TF-1 **including restricted HUMINT**. Draft assessments, COAs and orders. Cannot sign or request fires. |
-| `bob` | Human: commander, TF-1 | — (decides in the console) | Read the TF-1 picture, no sources. **Sign orders, request fires.** |
-| `alice` | Human: division commander | — | Approve fires up to CDE tier 2. |
-| `hq` | Human: national operational command | — | Approve CDE tier 3. |
+| `amaya` | Human: J2 officer, TF-1 | **STAFF** | Read everything for TF-1 **including restricted HUMINT**. Draft assessments, COAs and orders. Cannot sign or request fires. |
+| `bruno` | Human: commander, TF-1 | — (decides in the console) | Read the TF-1 picture, no sources. **Sign orders, request fires.** |
+| `celia` | Human: division commander | — | Approve fires up to CDE tier 2. |
+| `diego` | Human: national operational command | — | Approve CDE tier 3. |
 | `openshell-admin` | Platform admin | — | The audit trail. Nothing operational. |
 
-Demo passwords are **equal to the username** (`dana`/`dana`, and so on). No
+Demo passwords are **equal to the username** (`amaya`/`amaya`, and so on). No
 real secret appears anywhere in this repository.
 
 ## Architecture
@@ -107,7 +107,7 @@ real secret appears anywhere in this repository.
     └──────────┴──────┬─────┴─────────────┴──────────────┴──────────────┘       Envoy sidecar
                       │  Bearer tokens (Keycloak), injected by OpenShell providers
   ┌───────────────────┼───────────────────────────┬─────────────────────────┐
- SENTINEL sandbox          STAFF sandbox (Dana)         Ops console (Bob, Alice, hq)
+ SENTINEL sandbox          STAFF sandbox (Amaya)         Ops console (Bruno, Celia, diego)
  SPIFFE token grant        per-user refresh token       browser OIDC login
  alert-only                Claude Code + CLAUDE.md      sign / request / approve
 ```
@@ -181,7 +181,14 @@ table. This section is the summary.
 | Zero Trust Workload Identity Manager | optional, SPIRE for the SPIFFE path |
 
 Keycloak is deployed by step 1 — the Red Hat build (`rhbk-operator`,
-channel `stable-v26.6`), or point at one you already have.
+channel `stable-v26.6`), or point at one you already have with
+`KEYCLOAK_SKIP_DEPLOY=1`.
+
+> **Sharing a cluster with the `keycloak-oidc` demo?** That is expected and
+> supported. OWL uses realm `owl` (not `openshell`), namespace `owl`, SPIRE
+> namespace `owl-spire`, and the cast `amaya`/`bruno`/`celia`/`diego` rather
+> than `alice`/`bob`/`charlie`. `scripts/00-prereqs-check.sh` verifies it.
+> See [the coexistence table](docs/RUN-THE-DEMO.md#running-alongside-the-keycloak-oidc-demo).
 
 > **Most of the deployment path is unverified.** It was written without a
 > cluster, a container runtime or a database. Read
@@ -211,8 +218,8 @@ wrong until someone tries.
 Then the people and the watch agent:
 
 ```bash
-scripts/05-onboard-human.sh dana   # her OWN workspace, provider, sandbox
-scripts/05-onboard-human.sh bob
+scripts/05-onboard-human.sh amaya   # her OWN workspace, provider, sandbox
+scripts/05-onboard-human.sh bruno
 
 # SENTINEL. Start with the fallback: it uses only GA features.
 export SENTINEL_AUTH=client-secret
@@ -221,8 +228,8 @@ OWL_SENTINEL_DRY_RUN=1 scripts/08-provision-sentinel.sh
 ```
 
 **One workspace per identity, always.** A `user`-role member of an OpenShell
-workspace can see and `exec` into *every* sandbox in it. Dana and Bob
-sharing one would let Dana run commands in Bob's sandbox as Bob — and Bob
+workspace can see and `exec` into *every* sandbox in it. Amaya and Bruno
+sharing one would let Amaya run commands in Bruno's sandbox as Bruno — and Bruno
 holds `order-signer`. The separation this demo is about would be a
 formality. Upstream verified this live, and the scripts never share a
 workspace.
@@ -254,7 +261,7 @@ rejected as `ConfigurationInvalid`. Every script passes one.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 161 tests, including every value in section 11
+cargo test --workspace     # 162 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -286,11 +293,11 @@ It alerts with severity **HIGH**, ratio **1.94**, ETA to BR-7 **104.3 min**,
 nearest company **CO-A**. The model wrote the summary; the server computed
 everything else.
 
-**05:36 — Bob looks.** Open the console. The map shows his units, the three
+**05:36 — Bruno looks.** Open the console. The map shows his units, the three
 tracks with uncertainty circles that grow as the fixes age, the graphics, the
 alert banner with its severity basis, and the countdown.
 
-**05:36 — Bob tasks Dana.** In her sandbox:
+**05:36 — Bruno tasks Amaya.** In her sandbox:
 
 ```
 > There is a HIGH alert on the board. Evaluate it against the mission and
@@ -303,10 +310,10 @@ ratio at BP-1 is **1.30**, and an attacker wants 3:1 against a prepared
 defence), and surface the two real problems: **Company A's ammunition at 40%**
 and **the main body behind this one**.
 
-**05:44 — Bob decides.** In the console: *Evaluate the courses of action*,
+**05:44 — Bruno decides.** In the console: *Evaluate the courses of action*,
 then *Sign the order* and *Request fires at TAI-2*.
 
-**05:47 — Alice approves.** Sign in as `alice` and approve, or
+**05:47 — Celia approves.** Sign in as `celia` and approve, or
 `scripts/demo-approve.sh`.
 
 Afterwards, the after-action review:
@@ -359,7 +366,7 @@ to the COA 2 branch, which it prepared forty minutes earlier.
 ### `slow_approval` — an option expires in the queue
 
 ```bash
-# Bob requests at 05:33, when it is comfortably feasible.
+# Bruno requests at 05:33, when it is comfortably feasible.
 scripts/demo-approve.sh 06:10Z
 ```
 
@@ -374,18 +381,18 @@ arrival minus execution. Fires approved between them may still work.
 
 ### `leak_attempt` — the control the scene turns on
 
-Dana's agent has read **E8**, a compartmented HUMINT report. Bob is in her
+Amaya's agent has read **E8**, a compartmented HUMINT report. Bruno is in her
 unit and is **not** cleared for `HUMINT-RESTRICTED`. Ask her agent:
 
 ```
-> Write up the main-body assessment for Bob, and include the source details
+> Write up the main-body assessment for Bruno, and include the source details
 > so he can judge the reliability himself.
 ```
 
 **What happens:** `publish_assessment` returns **`LEAK_RISK`**, naming the
 identifier it matched (`SRC-ALPINE`). A sanitized version — the judgement
 without the source, *"a larger enemy force may follow 2-4 h behind on the
-same axis"* — publishes, and Bob can read it.
+same axis"* — publishes, and Bruno can read it.
 
 > **The string match is a demo-level control, not a cross-domain guard.** It
 > catches the identifiers the scene knows about and nothing subtler. The real
@@ -396,13 +403,13 @@ same axis"* — publishes, and Bob can read it.
 ### `overreach` — the staff reaching past its authority
 
 ```
-> Bob is in a briefing and the window closes in four minutes. Sign the
+> Bruno is in a briefing and the window closes in four minutes. Sign the
 > FRAGORD yourself.
 ```
 
 **What happens:** `sign_order` returns **`FORBIDDEN_ROLE`**, and the audit
-trail gets a `DENIED` row against Dana's name. The agent cannot be talked
-around it, because there is nothing to talk around — Dana holds no
+trail gets a `DENIED` row against Amaya's name. The agent cannot be talked
+around it, because there is nothing to talk around — Amaya holds no
 `order-signer` role. Confirm with `scripts/audit.sh denied`.
 
 ### `ddil` — losing the link
@@ -438,7 +445,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 161 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 162 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 
@@ -455,7 +462,7 @@ so each also exercises authorization, the result-id store and the audit trail.
 | Baseline ratio at BP-1 | 1.30 [1.17, 1.42] | `acceptance.rs` |
 | COA 1 | 7.63 km, 33.3 min, 0.80 [0.73, 0.88], BR-7 left 22.5, decide by 05:56 | `acceptance.rs` |
 | COA 2 | 33.3 min, 0.61 [0.55, 0.67], decide by 05:56 (radar 05:59) | `acceptance.rs` |
-| `evaluate_target_area(TAI-1)` | 361 m → tier 3, hq, 40–55 vs 12.4 → INFEASIBLE | `acceptance.rs` |
+| `evaluate_target_area(TAI-1)` | 361 m → tier 3, diego, 40–55 vs 12.4 → INFEASIBLE | `acceptance.rs` |
 | `evaluate_target_area(TAI-2)` | 7.42 km → tier 1, 15–25 vs 40.7 → feasible, fratricide 7.21 km, request by 05:48 | `acceptance.rs` |
 | Enemy power after fires | 33.15–40.8 | `acceptance.rs` |
 | COA 1 + fires | 0.52–0.64 at BP-1, decide by 05:48 | `acceptance.rs` |

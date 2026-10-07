@@ -45,10 +45,10 @@ credentials:
     auth_style: bearer
     header_name: authorization
     token_grant:
-      token_endpoint: "https://<keycloak-host>/realms/openshell/protocol/openid-connect/token"
+      token_endpoint: "https://<keycloak-host>/realms/<realm>/protocol/openid-connect/token"
       # Keycloak expects its own token endpoint as the assertion audience.
-      audience: "https://<keycloak-host>/realms/openshell"
-      jwt_svid_audience: "https://<keycloak-host>/realms/openshell"
+      audience: "https://<keycloak-host>/realms/<realm>"
+      jwt_svid_audience: "https://<keycloak-host>/realms/<realm>"
       client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-spiffe
       scopes: [openid]
       # Shorter than the realm's 900 s access token lifespan, so a token is

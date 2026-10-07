@@ -49,10 +49,14 @@ else
   warn "no keycloak-initial-admin secret; set KEYCLOAK_ADMIN_USER/PASSWORD in .env yourself"
 fi
 
-say "Rendering the realm"
+say "Rendering the realm as ${KEYCLOAK_REALM}"
 RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
+# The realm NAME is rendered too, not just the console callback: OWL and the
+# keycloak-oidc banking demo are routinely run against the same Keycloak,
+# and both would otherwise want a realm called `openshell`.
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
-    "${OWL_ROOT}/keycloak/realm-export.json" > "${RENDERED}"
+    "${OWL_ROOT}/keycloak/realm-export.json" \
+  | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' > "${RENDERED}"
 jq -e . "${RENDERED}" >/dev/null || die "the rendered realm is not valid JSON"
 printf '    %s\n' "${RENDERED}"
 printf '    console callback: https://%s/callback\n' "${CONSOLE_HOST}"
@@ -67,8 +71,14 @@ KEYCLOAK_REALM=${KEYCLOAK_REALM}
 OWL_CONSOLE_HOST=${CONSOLE_HOST}
 ======================================================================
 
-Every password in this realm equals its username -- dana/dana, bob/bob,
-alice/alice, hq/hq, openshell-admin/openshell-admin. Demo only.
+Realm:  ${KEYCLOAK_REALM}   (NOT `openshell` -- that is the keycloak-oidc
+        banking demo's realm, and both are often run on one Keycloak)
+Cast:   amaya  J2 officer, TF-1        (the STAFF agent)
+        bruno  Commander, TF-1         (signs orders, requests fires)
+        celia  Division commander      (approves CDE tier 1-2)
+        diego  National command        (approves CDE tier 3)
+
+Every password equals its username. Demo only.
 
 Next: scripts/02-install-openshell.sh
 EOF

@@ -2,7 +2,7 @@
 # Re-provision a human's sandbox with the session auditor attached, and
 # deploy the collector and dashboard that receive its signal.
 #
-#   scripts/09-provision-audited-staff.sh dana
+#   scripts/09-provision-audited-staff.sh amaya
 #
 # OWL_AGENT=claude-code (default) or codex. One auditor binary serves
 # both: they send the same hook fields and it picks its transcript parser
@@ -26,7 +26,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 need oc helm jq openshell
 require_env KEYCLOAK_HOST
 
-USER_ID="${1:-dana}"
+USER_ID="${1:-amaya}"
 WORKSPACE="${USER_ID}"
 SANDBOX="${USER_ID}-tf1"
 STYLE="${AUDITOR_PROVIDER_STYLE:-anthropic}"
@@ -98,10 +98,8 @@ MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
 
 say "Registering the ${STYLE} auditor provider profile in workspace ${WORKSPACE}"
-sed -e "s|<llm-host>|${LLM_HOST}|g" \
-    -e "s|<llm-port>|${LLM_PORT}|g" \
-    -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
-    "${OWL_ROOT}/providers/${PROFILE_FILE}" > "${PROFILE}"
+render_profile "${OWL_ROOT}/providers/${PROFILE_FILE}" "${PROFILE}" \
+  "${LLM_HOST}" "${LLM_PORT}"
 openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
 
 openshell provider create \

@@ -39,6 +39,6 @@ for server in mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver m
 done
 
 say "Console: https://${CONSOLE_HOST}"
-printf '    sign in as bob/bob, alice/alice or hq/hq\n'
+printf '    sign in as bruno/bruno, celia/celia or diego/diego\n'
 say "The scenario clock starts PAUSED at 05:12Z. Begin with: scripts/clock.sh start"
-say "Next: scripts/05-onboard-human.sh dana"
+say "Next: scripts/05-onboard-human.sh amaya"

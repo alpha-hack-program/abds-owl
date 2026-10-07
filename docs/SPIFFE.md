@@ -5,8 +5,8 @@
 
 ## The problem
 
-Every other identity in this scene belongs to a person. Dana, Bob, Alice and
-`hq` log into Keycloak through a browser, and OpenShell holds an offline
+Every other identity in this scene belongs to a person. Amaya, Bruno, Celia and
+`diego` log into Keycloak through a browser, and OpenShell holds an offline
 refresh token for each of them. SENTINEL has no person behind it.
 
 Upstream's onboarding assumes a human at a browser. The obvious workaround —
@@ -53,7 +53,7 @@ it `/run/spiffe` and `/run/spire`; the injection happens outside it.
 
 ## What it does not buy
 
-- **A SPIFFE ID is not a user.** It cannot make a workload "act as Bob".
+- **A SPIFFE ID is not a user.** It cannot make a workload "act as Bruno".
   Person-scoped access still comes from Keycloak.
 - **Sandbox-to-sandbox calls stay off.** OpenShell has an open proposal
   (#2143) for SVID-authenticated calls between sandboxes. Even when it lands,
@@ -173,13 +173,13 @@ Not built. The hook is in place: the audit trail records `azp` and any `act`
 claim, and `Claims` carries `act` through.
 
 With an RFC 8693 token exchange using the sandbox's SVID as the actor token,
-a token would say *sub = dana, act = her agent sandbox*. Then `sign_order`
+a token would say *sub = amaya, act = her agent sandbox*. Then `sign_order`
 and `request_fire_support` could require a human's own session with no agent
-actor — and even an agent running under **Bob's** identity could not sign.
+actor — and even an agent running under **Bruno's** identity could not sign.
 
 That turns "the agent drafts, the human decides" from a role split into a
-cryptographic one. Today the separation holds because Dana's roles do not
-include `order-signer`; it would not hold against an agent running as Bob.
+cryptographic one. Today the separation holds because Amaya's roles do not
+include `order-signer`; it would not hold against an agent running as Bruno.
 
 Keycloak's token-exchange support for actor tokens is version-dependent.
 Verify before relying on it.

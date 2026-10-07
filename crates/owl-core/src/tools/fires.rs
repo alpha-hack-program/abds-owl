@@ -454,7 +454,7 @@ async fn decide_fire_request(ctx: &ToolCtx<'_>, approve: bool) -> OwlResult<Tool
     }
 
     // The tier decides who may act. Approvers hold no unit scope requirement:
-    // hq has no unit at all, and division sits above the requesting unit.
+    // diego has no unit at all, and division sits above the requesting unit.
     let tier = record.body["cde_tier"].as_u64().unwrap_or(1) as u8;
     let required = approver_role(tier);
     if !ctx.claims.has_role(required) {

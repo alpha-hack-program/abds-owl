@@ -1,5 +1,5 @@
-# OpenShift-compatible rebuild of the Claude Code sandbox image, for Dana's
-# and Bob's sandboxes.
+# OpenShift-compatible rebuild of the Claude Code sandbox image, for Amaya's
+# and Bruno's sandboxes.
 #
 # This is not cosmetic. OpenShell 0.1.2's Kubernetes driver runs the
 # workspace-init step -- which seeds a sandbox's persistent /sandbox volume

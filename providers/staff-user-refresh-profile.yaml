@@ -1,4 +1,4 @@
-# Dana's credential, and Bob's: the upstream per-user pattern, unchanged.
+# Amaya's credential, and Bruno's: the upstream per-user pattern, unchanged.
 #
 # From alpha-hack-program/openshell-demos demo/keycloak-oidc
 # providers/user-refresh-profile.yaml (44b1312). Each human is onboarded
@@ -7,12 +7,12 @@
 # the human who owns it, with exactly that human's roles.
 #
 # This is why "the staff drafts, the commander decides" needs no enforcement
-# in the agent harness. Dana's sandbox carries Dana's token, Dana holds no
+# in the agent harness. Amaya's sandbox carries Amaya's token, Amaya holds no
 # order-signer role, and so her agent cannot sign an order however it is
 # asked to.
 #
-# Phase 2 will add the RFC 8693 actor claim here, so a server can tell Dana's
-# own session from an agent running under Dana's identity. The audit trail
+# Phase 2 will add the RFC 8693 actor claim here, so a server can tell Amaya's
+# own session from an agent running under Amaya's identity. The audit trail
 # already records `azp` and any `act` claim, so the hook is in place.
 #
 # <keycloak-host> and <namespace> are substituted by
@@ -33,7 +33,7 @@ credentials:
     header_name: authorization
     refresh:
       strategy: oauth2_refresh_token
-      token_url: "https://<keycloak-host>/realms/openshell/protocol/openid-connect/token"
+      token_url: "https://<keycloak-host>/realms/<realm>/protocol/openid-connect/token"
       scopes: [openid, offline_access]
       refresh_before_seconds: 300
 

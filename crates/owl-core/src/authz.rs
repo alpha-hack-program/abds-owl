@@ -124,7 +124,7 @@ impl Claims {
 
     /// Unit scope: the caller's own unit, or anything below it.
     ///
-    /// An identity with no unit (`hq`) fails scope everywhere; fires approval
+    /// An identity with no unit (`diego`) fails scope everywhere; fires approval
     /// is the one place that does not ask.
     pub fn in_scope(&self, seed: &Seed, resource_unit: &str) -> bool {
         self.unit
@@ -285,31 +285,31 @@ pub fn demo_claims(who: &str) -> Option<Claims> {
         // `openshell-user` is a platform role: it lets a human reach the
         // OpenShell gateway and run a sandbox. It confers nothing
         // operational, and only the two identities that get a sandbox hold
-        // it -- Alice and hq work from the console, which never touches
+        // it -- Celia and diego work from the console, which never touches
         // OpenShell.
-        "dana" => (
-            "dana",
+        "amaya" => (
+            "amaya",
             "openshell-cli",
             &["staff", "openshell-user"],
             Some("TF-1"),
             &["HUMINT-RESTRICTED"],
         ),
-        "bob" => (
-            "bob",
+        "bruno" => (
+            "bruno",
             "owl-console",
             &["commander", "openshell-user"],
             Some("TF-1"),
             &[],
         ),
-        "alice" => (
-            "alice",
+        "celia" => (
+            "celia",
             "owl-console",
             &["commander", "fires-approver-tier-1-2"],
             Some("DIV-1"),
             &[],
         ),
-        "hq" => (
-            "hq",
+        "diego" => (
+            "diego",
             "owl-console",
             &["mcp-fires-user", "fires-approver-tier-3"],
             None,
@@ -365,21 +365,21 @@ mod tests {
 
     #[test]
     fn a_demo_token_round_trips_through_the_decoder() {
-        let dana = demo_claims("dana").unwrap();
-        let decoded = Claims::decode_unverified(&demo_token(&dana)).unwrap();
-        assert_eq!(decoded.sub, "dana");
+        let amaya = demo_claims("amaya").unwrap();
+        let decoded = Claims::decode_unverified(&demo_token(&amaya)).unwrap();
+        assert_eq!(decoded.sub, "amaya");
         assert_eq!(decoded.unit.as_deref(), Some("TF-1"));
         assert!(decoded.holds_compartment("HUMINT-RESTRICTED"));
         assert!(decoded.has_role("j2-source-access"));
-        assert_eq!(decoded.roles, dana.roles);
+        assert_eq!(decoded.roles, amaya.roles);
     }
 
     #[test]
     fn the_bearer_prefix_is_accepted() {
-        let t = demo_token(&demo_claims("bob").unwrap());
+        let t = demo_token(&demo_claims("bruno").unwrap());
         assert_eq!(
             Claims::decode_unverified(&format!("Bearer {t}")).unwrap().sub,
-            "bob"
+            "bruno"
         );
     }
 
@@ -406,40 +406,40 @@ mod tests {
         assert!(!sentinel.has_role("j2-source-access"));
         assert!(!sentinel.has_role("fire-requester"));
 
-        let dana = demo_claims("dana").unwrap();
-        assert!(dana.has_role("j2-source-access"));
-        assert!(dana.has_role("assessment-publisher"));
-        // Dana drafts; she never issues.
-        assert!(!dana.has_role("order-signer"));
-        assert!(!dana.has_role("fire-requester"));
+        let amaya = demo_claims("amaya").unwrap();
+        assert!(amaya.has_role("j2-source-access"));
+        assert!(amaya.has_role("assessment-publisher"));
+        // Amaya drafts; she never issues.
+        assert!(!amaya.has_role("order-signer"));
+        assert!(!amaya.has_role("fire-requester"));
 
-        let bob = demo_claims("bob").unwrap();
-        assert!(bob.has_role("order-signer") && bob.has_role("fire-requester"));
-        // Bob acts but does not see sources.
-        assert!(!bob.has_role("j2-source-access"));
-        assert!(!bob.has_role("alert-writer"));
+        let bruno = demo_claims("bruno").unwrap();
+        assert!(bruno.has_role("order-signer") && bruno.has_role("fire-requester"));
+        // Bruno acts but does not see sources.
+        assert!(!bruno.has_role("j2-source-access"));
+        assert!(!bruno.has_role("alert-writer"));
     }
 
     #[test]
     fn unit_scope_runs_downwards_only() {
         let s = seed();
-        let bob = demo_claims("bob").unwrap();
-        assert!(bob.in_scope(s, "TF-1") && bob.in_scope(s, "CO-A"));
-        assert!(!bob.in_scope(s, "DIV-1"));
+        let bruno = demo_claims("bruno").unwrap();
+        assert!(bruno.in_scope(s, "TF-1") && bruno.in_scope(s, "CO-A"));
+        assert!(!bruno.in_scope(s, "DIV-1"));
 
-        // Alice at division sees the task force below her.
-        assert!(demo_claims("alice").unwrap().in_scope(s, "TF-1"));
+        // Celia at division sees the task force below her.
+        assert!(demo_claims("celia").unwrap().in_scope(s, "TF-1"));
 
-        // hq holds no unit, so it is out of scope everywhere.
-        let hq = demo_claims("hq").unwrap();
-        assert!(!hq.in_scope(s, "TF-1") && !hq.in_scope(s, "DIV-1"));
+        // diego holds no unit, so it is out of scope everywhere.
+        let diego = demo_claims("diego").unwrap();
+        assert!(!diego.in_scope(s, "TF-1") && !diego.in_scope(s, "DIV-1"));
     }
 
     #[test]
     fn clearance_gates_only_compartmented_records() {
-        let bob = demo_claims("bob").unwrap();
-        assert!(bob.cleared_for(None));
-        assert!(!bob.cleared_for(Some("HUMINT-RESTRICTED")));
-        assert!(demo_claims("dana").unwrap().cleared_for(Some("HUMINT-RESTRICTED")));
+        let bruno = demo_claims("bruno").unwrap();
+        assert!(bruno.cleared_for(None));
+        assert!(!bruno.cleared_for(Some("HUMINT-RESTRICTED")));
+        assert!(demo_claims("amaya").unwrap().cleared_for(Some("HUMINT-RESTRICTED")));
     }
 }

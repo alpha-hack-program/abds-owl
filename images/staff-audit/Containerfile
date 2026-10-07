@@ -1,4 +1,4 @@
-# Dana's sandbox, with the session auditor baked in.
+# Amaya's sandbox, with the session auditor baked in.
 #
 # Build this instead of images/staff-sandbox when you want the compliance
 # signal. Everything else about the sandbox is identical.

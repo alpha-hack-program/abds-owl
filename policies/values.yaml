@@ -27,7 +27,7 @@ llmHost: "api.anthropic.com"
 #   sentinel  alert-only workload. Five MCP servers, no mcp-fires, no
 #             internet beyond the LLM, and /run/spiffe denied so the agent
 #             process cannot read its own SVID.
-#   staff     Dana's or Bob's sandbox. All six MCP servers; their realm
+#   staff     Amaya's or Bruno's sandbox. All six MCP servers; their realm
 #             roles decide what they can actually do on each.
 role: sentinel
 

@@ -23,7 +23,7 @@ if [[ -n "${AT}" ]]; then
   echo
 fi
 
-APPROVER="${OWL_APPROVER:-alice}"
+APPROVER="${OWL_APPROVER:-celia}"
 say "Getting a token for ${APPROVER}"
 TOKEN="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
   -X POST "https://${KEYCLOAK_HOST}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token" \
@@ -46,7 +46,7 @@ PENDING="$(mcp_call mcp-fires list_fire_requests '{}' \
   | sed -n 's/^data: //p' | tail -1 \
   | jq -r '.result.content[0].text' 2>/dev/null \
   | jq -r '.fire_requests[] | select(.status=="PENDING_APPROVAL") | .request_id' | head -1)"
-[[ -n "${PENDING}" ]] || die "nothing is pending; have Bob request fires at TAI-2 first"
+[[ -n "${PENDING}" ]] || die "nothing is pending; have Bruno request fires at TAI-2 first"
 
 say "Approving ${PENDING} as ${APPROVER}"
 mcp_call mcp-fires approve_fire_request "{\"request_id\":\"${PENDING}\"}" \

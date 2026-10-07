@@ -2,7 +2,7 @@
 # Onboard one human: their OWN workspace, a provider holding their refresh
 # token, and a sandbox with the STAFF instructions.
 #
-#   scripts/05-onboard-human.sh dana [<refresh-token>]
+#   scripts/05-onboard-human.sh amaya [<refresh-token>]
 #
 # OWL_AGENT=claude-code (default) or codex picks the harness. Both are
 # supported; which one to keep is a judgement for a real cluster.
@@ -10,8 +10,8 @@
 # WHY A WORKSPACE PER PERSON. Workspace membership is not scoped to "your
 # own sandboxes": a 'user'-role member of a workspace can see and act on
 # EVERY sandbox in it, which means exec into it and use its credentials.
-# Putting Dana and Bob in one workspace would let Dana run commands in Bob's
-# sandbox as Bob -- and Bob holds order-signer. The entire "staff drafts,
+# Putting Amaya and Bruno in one workspace would let Amaya run commands in Bruno's
+# sandbox as Bruno -- and Bruno holds order-signer. The entire "staff drafts,
 # commander decides" separation would be a formality. Upstream verified this
 # live; see its scripts/03-onboard-user.sh.
 #
@@ -23,7 +23,7 @@ need oc jq curl openshell
 require_env KEYCLOAK_HOST
 
 USER_ID="${1:-}"
-[[ -n "${USER_ID}" ]] || die "usage: $0 <username> [refresh-token]   (dana, bob)"
+[[ -n "${USER_ID}" ]] || die "usage: $0 <username> [refresh-token]   (amaya, bruno)"
 WORKSPACE="${USER_ID}"
 REFRESH_TOKEN="${2:-}"
 
@@ -51,9 +51,7 @@ openshell workspace member add --workspace "${WORKSPACE}" \
 
 say "Registering the provider profile"
 PROFILE="$(mktemp)"; trap 'rm -f "${PROFILE}"' EXIT
-sed -e "s|<keycloak-host>|${KEYCLOAK_HOST}|g" \
-    -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
-    "${OWL_ROOT}/providers/staff-user-refresh-profile.yaml" > "${PROFILE}"
+render_profile "${OWL_ROOT}/providers/staff-user-refresh-profile.yaml" "${PROFILE}"
 openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
 
 say "Creating the provider and storing ${USER_ID}'s refresh token"

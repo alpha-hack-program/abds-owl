@@ -35,7 +35,7 @@ pub struct Oidc {
 impl Oidc {
     pub fn from_env() -> anyhow::Result<Self> {
         let issuer = std::env::var("OWL_OIDC_ISSUER")
-            .unwrap_or_else(|_| "https://keycloak/realms/openshell".to_string());
+            .unwrap_or_else(|_| "https://keycloak/realms/owl".to_string());
         let secure_cookies = std::env::var("OWL_INSECURE_COOKIES").is_err();
         if !secure_cookies {
             tracing::warn!("OWL_INSECURE_COOKIES is set: session cookies are not Secure");
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn cookies_are_http_only_and_secure_by_default() {
         let oidc = Oidc {
-            issuer: "https://kc/realms/openshell".into(),
+            issuer: "https://kc/realms/owl".into(),
             client_id: "owl-console".into(),
             client_secret: None,
             redirect_uri: "https://console/callback".into(),
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn the_authorize_url_carries_pkce_and_state() {
         let oidc = Oidc {
-            issuer: "https://kc/realms/openshell".into(),
+            issuer: "https://kc/realms/owl".into(),
             client_id: "owl-console".into(),
             client_secret: None,
             redirect_uri: "https://console/callback".into(),

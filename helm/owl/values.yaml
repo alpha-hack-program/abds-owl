@@ -14,7 +14,7 @@ namespace: owl
 
 keycloak:
   # Replaced by scripts/02-deploy-owl.sh from .env.
-  issuer: "https://<keycloak-host>/realms/openshell"
+  issuer: "https://<keycloak-host>/realms/<realm>"
   # The client whose tokens these servers accept, checked against `azp`.
   clientId: "openshell-cli"
 

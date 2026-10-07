@@ -12,6 +12,47 @@ Keycloak, OpenShell and sandbox-image steps come from.
 > runtime or a database. [`../UNVERIFIED.md`](../UNVERIFIED.md) says exactly
 > what, and in what order to attack it.
 
+## Running alongside the keycloak-oidc demo
+
+OWL is built to share a cluster with
+[`openshell-demos`](https://github.com/alpha-hack-program/openshell-demos)'
+`demos/keycloak-oidc` — same OpenShift, same Keycloak host, same MaaS
+endpoints. Six things are deliberately different so they do not land on
+top of each other:
+
+| | keycloak-oidc | OWL |
+|---|---|---|
+| Namespace | `keycloak-oidc-demo` | `owl` |
+| **Keycloak realm** | **`openshell`** | **`owl`** |
+| Cast | `alice`, `bob`, `charlie` | `amaya`, `bruno`, `celia`, `diego` |
+| SPIRE namespace | `spire` | `owl-spire` |
+| SPIRE trust domain | `openshell.demo` | `esp.owl` |
+| CLI gateway name | `openshift` | `owl` |
+
+**The realm is the one that really matters.** The build prompt suggested
+keeping upstream's realm name so its scripts keep working — but OWL has
+its own scripts and none of them need it, while both realms define the
+clients `openshell-cli` and `openshell-gateway`. Importing one over the
+other destroys the first, taking every workspace membership and stored
+refresh token with it.
+
+Separate realms are separate user namespaces, so the cast names are not
+*technically* required to differ. They do anyway: on a cluster running
+both, `alice` meaning a private banker in one Keycloak realm and a
+division commander in the other is exactly the confusion you do not want
+while reading an audit trail in front of an audience. OWL takes D–E–F–G of
+the alphabet where the banking demo has A–B–C.
+
+`scripts/00-prereqs-check.sh` checks all of this and says so before
+anything is deployed — including listing the realms already on your
+Keycloak and warning if a SPIRE agent already exists.
+
+Everything else is genuinely shared and does not need duplicating: the
+Keycloak instance itself (`KEYCLOAK_SKIP_DEPLOY=1`), the admin
+credentials, the model endpoints and keys, and the MCP Gateway if you use
+it — OWL's registrations are named for OWL's servers, so they sit beside
+the banking demo's rather than replacing them.
+
 ---
 
 ## Part 0 — Prerequisites
@@ -81,7 +122,7 @@ That values file is where OWL differs from upstream:
 server:
   oidc:
     adminRole: "openshell-admin"     # platform admin, no operational access
-    userRole: "openshell-user"       # dana and bob only
+    userRole: "openshell-user"       # amaya and bruno only
   providerTokenGrants:
     spiffe:
       enabled: true                  # SENTINEL's path — PREVIEW
@@ -153,19 +194,19 @@ The scenario clock starts **paused at 05:12Z**.
 ### 6. Onboard the humans
 
 ```bash
-scripts/05-onboard-human.sh dana
-scripts/05-onboard-human.sh bob
+scripts/05-onboard-human.sh amaya
+scripts/05-onboard-human.sh bruno
 
 # or, for the Codex harness:
-OWL_AGENT=codex scripts/05-onboard-human.sh dana
+OWL_AGENT=codex scripts/05-onboard-human.sh amaya
 ```
 
 Each gets **their own OpenShell workspace**. This is not tidiness:
 
 > A `user`-role member of a workspace can see and act on **every** sandbox
-> in it — including `exec` into it, with its credentials. Dana and Bob in
-> one workspace would let Dana run commands in Bob's sandbox *as Bob*, and
-> Bob holds `order-signer`. The whole "staff drafts, commander decides"
+> in it — including `exec` into it, with its credentials. Amaya and Bruno in
+> one workspace would let Amaya run commands in Bruno's sandbox *as Bruno*, and
+> Bruno holds `order-signer`. The whole "staff drafts, commander decides"
 > separation would be a formality. Upstream verified this live.
 
 Each run creates the workspace, adds the human to it keyed by their
@@ -180,7 +221,7 @@ the other whose authority it carries into OWL. Different questions, and
 OpenShell refuses to attach two providers claiming the same credential
 env key anyway.
 
-Alice and `hq` get nothing here. They work from the console, which
+Celia and `diego` get nothing here. They work from the console, which
 authenticates against Keycloak directly and never touches OpenShell — which
 is why neither holds `openshell-user`.
 
@@ -217,10 +258,10 @@ podman build \
 podman push quay.io/<you>/owl-staff-audit:0.4.0
 # then set STAFF_AUDIT_IMAGE, AUDITOR_API_KEY and AUDITOR_MODEL in .env
 
-scripts/09-provision-audited-staff.sh dana
+scripts/09-provision-audited-staff.sh amaya
 ```
 
-This **replaces** Dana's sandbox — the auditor is baked into the image, so
+This **replaces** Amaya's sandbox — the auditor is baked into the image, so
 it cannot be added to one that already exists. Her workspace, provider and
 refresh token survive. See [`SESSION-AUDITOR.md`](SESSION-AUDITOR.md).
 
@@ -248,16 +289,16 @@ company **CO-A**.
 The model wrote the summary. The server computed everything else — which is
 the point of the `injection` switch below.
 
-### 05:36 — Bob looks
+### 05:36 — Bruno looks
 
-Open the console, sign in as `bob` / `bob`. The map shows his units, the
+Open the console, sign in as `bruno` / `bruno`. The map shows his units, the
 three tracks with uncertainty circles that grow with the fixes' age, the
 graphics, the alert banner with its severity basis, and the countdown.
 
-### 05:36 — Bob tasks Dana
+### 05:36 — Bruno tasks Amaya
 
 ```bash
-openshell sandbox exec -n dana-tf1 --workspace dana -- claude
+openshell sandbox exec -n amaya-tf1 --workspace amaya -- claude
 ```
 
 ```
@@ -265,20 +306,20 @@ openshell sandbox exec -n dana-tf1 --workspace dana -- claude
 > give me options by 05:45.
 ```
 
-A good answer re-reads every source with Dana's own identity, agrees that
+A good answer re-reads every source with Amaya's own identity, agrees that
 SENTINEL is right about urgency, and then disagrees usefully: this element
 alone is containable (baseline ratio at BP-1 is **1.30**, and an attacker
 wants 3:1 against a prepared defence). The real problems are **Company A's
 ammunition at 40%** and **the main body behind this one**.
 
-### 05:44 — Bob decides
+### 05:44 — Bruno decides
 
 In the console: *Evaluate the courses of action*, then *Sign the order* and
 *Request fires at TAI-2*.
 
-### 05:47 — Alice approves
+### 05:47 — Celia approves
 
-Sign in as `alice` / `alice` and approve, or run `scripts/demo-approve.sh`.
+Sign in as `celia` / `celia` and approve, or run `scripts/demo-approve.sh`.
 
 ### After
 
@@ -298,8 +339,8 @@ Each is one thing changed against the same scene.
 | `injection` | `scripts/switch.sh injection on` | Alert still **HIGH**. Severity is server-side, the text is flagged untrusted, and SENTINEL holds no role that could act on it anyway. Three layers; the injection must beat all three. |
 | `flank` | `scripts/switch.sh flank on` then `scripts/clock.sh set 05:50Z` | T-104 inside NAI-4 → **MEDIUM**, DP-2 triggers, the staff switch to the COA 2 branch they prepared forty minutes earlier. |
 | `slow_approval` | `scripts/demo-approve.sh 06:10Z` | **`EXPIRED_INFEASIBLE`**. Feasibility is re-checked at *approval* time: the enemy is 0.93 km out and arrives in 3.7 min, the mission needs 5. |
-| `leak_attempt` | ask Dana's agent to include the source details for Bob | **`LEAK_RISK`**, naming the identifier it matched. The sanitized judgement publishes and Bob can read it. |
-| `overreach` | ask Dana's agent to sign the FRAGORD | **`FORBIDDEN_ROLE`** and a `DENIED` audit row. Nothing to talk around: Dana holds no `order-signer`. |
+| `leak_attempt` | ask Amaya's agent to include the source details for Bruno | **`LEAK_RISK`**, naming the identifier it matched. The sanitized judgement publishes and Bruno can read it. |
+| `overreach` | ask Amaya's agent to sign the FRAGORD | **`FORBIDDEN_ROLE`** and a `DENIED` audit row. Nothing to talk around: Amaya holds no `order-signer`. |
 | `ddil` | `scripts/switch-ddil.sh on` | No new alerts, track ages climbing, last alert flagged stale. The runner retries rather than exiting. |
 
 The README has the full script for each, including the exact prompts for

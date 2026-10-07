@@ -9,8 +9,25 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 need oc helm
 
-SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-spire}"
+# owl-spire, not `spire`: the keycloak-oidc demo deploys its own SPIRE with
+# trust domain openshell.demo, and `helm upgrade --install spire-server` in a
+# shared namespace would silently replace it.
+SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-owl-spire}"
 TRUST_DOMAIN="${SPIRE_TRUST_DOMAIN:-esp.owl}"
+
+# A SPIRE agent is a DaemonSet and the Workload API socket is a hostPath, so
+# two SPIRE installs on one cluster contend for the same node-level
+# resources. Refuse rather than find out during a demo.
+for other in $(oc get ns -o name 2>/dev/null | sed 's|namespace/||'); do
+  [[ "${other}" == "${SPIRE_NAMESPACE}" ]] && continue
+  if oc -n "${other}" get daemonset spire-agent >/dev/null 2>&1; then
+    die "a SPIRE agent is already running in namespace ${other}.
+  Two SPIRE installs contend for the same node-level Workload API socket.
+  Either reuse that one (SPIRE_NAMESPACE=${other}, and register OWL's entry
+  in its trust domain), or remove it first. SENTINEL_AUTH=client-secret
+  skips SPIRE entirely and is the recommended first run."
+  fi
+done
 
 say "Adding the SPIFFE Helm repository"
 helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/ 2>/dev/null || true

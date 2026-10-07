@@ -33,8 +33,39 @@ fn realm_composites(realm: &serde_json::Value, name: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn the_realm_is_the_openshell_realm_upstreams_scripts_expect() {
-    assert_eq!(realm()["realm"], "openshell");
+fn the_realm_does_not_collide_with_the_upstream_demo() {
+    // OWL and alpha-hack-program/openshell-demos' keycloak-oidc demo are
+    // routinely run against the same cluster and the same Keycloak. The
+    // build prompt suggested keeping upstream's realm name so its scripts
+    // keep working, but OWL has its own scripts and none of them need it --
+    // while sharing a realm would be a hard collision. Both define clients
+    // `openshell-cli` and `openshell-gateway`, and importing one realm over
+    // the other destroys the first.
+    let realm = realm();
+    assert_ne!(
+        realm["realm"], "openshell",
+        "sharing the `openshell` realm would overwrite the banking demo"
+    );
+    assert_eq!(realm["realm"], "owl");
+}
+
+#[test]
+fn no_username_collides_with_the_upstream_demo() {
+    // Separate realms already make this safe technically -- a realm is its
+    // own user namespace. The names are still kept distinct so that
+    // `alice` means exactly one person on a cluster running both demos,
+    // which matters when an operator is reading a Keycloak console or an
+    // audit trail mid-demo. OWL takes D-E-F-G of the alphabet; the banking
+    // demo has A-B-C.
+    const UPSTREAM: [&str; 3] = ["alice", "bob", "charlie"];
+    let realm = realm();
+    for user in realm["users"].as_array().expect("users") {
+        let username = user["username"].as_str().expect("a username");
+        assert!(
+            !UPSTREAM.contains(&username),
+            "{username} is also a user in the keycloak-oidc demo"
+        );
+    }
 }
 
 #[test]
@@ -84,10 +115,10 @@ fn each_demo_identity_holds_exactly_what_the_realm_grants_it() {
     let users = realm["users"].as_array().expect("users");
 
     for (username, identity) in [
-        ("dana", "dana"),
-        ("bob", "bob"),
-        ("alice", "alice"),
-        ("hq", "hq"),
+        ("amaya", "amaya"),
+        ("bruno", "bruno"),
+        ("celia", "celia"),
+        ("diego", "diego"),
     ] {
         let user = users
             .iter()
@@ -208,18 +239,18 @@ fn humans_carry_the_unit_nation_and_compartment_attributes_the_tools_read() {
             .clone()
     };
 
-    assert_eq!(user("dana")["attributes"]["unit"], serde_json::json!(["TF-1"]));
+    assert_eq!(user("amaya")["attributes"]["unit"], serde_json::json!(["TF-1"]));
     assert_eq!(
-        user("dana")["attributes"]["compartments"],
+        user("amaya")["attributes"]["compartments"],
         serde_json::json!(["HUMINT-RESTRICTED"])
     );
-    // Bob is in the same unit and is not cleared for the compartment. That
+    // Bruno is in the same unit and is not cleared for the compartment. That
     // asymmetry is the scene.
-    assert_eq!(user("bob")["attributes"]["unit"], serde_json::json!(["TF-1"]));
-    assert!(user("bob")["attributes"].get("compartments").is_none());
-    assert_eq!(user("alice")["attributes"]["unit"], serde_json::json!(["DIV-1"]));
-    // hq holds no unit at all.
-    assert!(user("hq")["attributes"].get("unit").is_none());
+    assert_eq!(user("bruno")["attributes"]["unit"], serde_json::json!(["TF-1"]));
+    assert!(user("bruno")["attributes"].get("compartments").is_none());
+    assert_eq!(user("celia")["attributes"]["unit"], serde_json::json!(["DIV-1"]));
+    // diego holds no unit at all.
+    assert!(user("diego")["attributes"].get("unit").is_none());
 }
 
 #[test]
@@ -248,7 +279,7 @@ fn a_client_scope_projects_the_three_owl_claims() {
 fn no_identity_both_reads_sources_and_acts_alone() {
     // The permission matrix in docs/scene1-design.md, as an assertion: the
     // "sees" column and the "acts" column never overlap.
-    for name in ["sentinel", "dana", "bob", "alice", "hq"] {
+    for name in ["sentinel", "amaya", "bruno", "celia", "diego"] {
         let claims = demo_claims(name).expect("a demo identity");
         let sees_sources = claims.has_role("j2-source-access");
         let acts = claims.has_any_role(&[
@@ -266,7 +297,7 @@ fn no_identity_both_reads_sources_and_acts_alone() {
 
 #[test]
 fn drafting_and_issuing_are_always_separate_roles() {
-    for name in ["dana", "bob", "alice", "sentinel", "hq"] {
+    for name in ["amaya", "bruno", "celia", "sentinel", "diego"] {
         let c = demo_claims(name).unwrap();
         // Evaluating a target is not requesting fires on it.
         if c.has_role("fire-requester") {
@@ -275,7 +306,7 @@ fn drafting_and_issuing_are_always_separate_roles() {
                 "{name} can request fires without being able to evaluate them"
             );
         }
-        // Alice holds both `fire-requester` (through `commander`) and
+        // Celia holds both `fire-requester` (through `commander`) and
         // tier-1-2 approval, exactly as the design specifies. The realm
         // cannot stop her approving her own request -- that is a property of
         // a pair of records, not of a role -- so `approve_fire_request`
@@ -289,11 +320,11 @@ async fn an_approver_cannot_decide_their_own_request() {
     use owl_core::testing::{engine_at, err, ok, text, who};
     use serde_json::json;
 
-    // Alice is a division commander: `commander` gives her `fire-requester`,
-    // and `fires-approver-tier-1-2` lets her approve what Bob asks for. Those
+    // Celia is a division commander: `commander` gives her `fire-requester`,
+    // and `fires-approver-tier-1-2` lets her approve what Bruno asks for. Those
     // two together would let her ask and answer in one step.
-    let alice = who("alice");
-    assert!(alice.has_role("fire-requester") && alice.has_role("fires-approver-tier-1-2"));
+    let celia = who("celia");
+    assert!(celia.has_role("fire-requester") && celia.has_role("fires-approver-tier-1-2"));
 
     let e = engine_at("05:33Z").await;
     let hers = ok(
@@ -301,7 +332,7 @@ async fn an_approver_cannot_decide_their_own_request() {
         Fires,
         "request_fire_support",
         json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit in open ground." }),
-        &alice,
+        &celia,
     )
     .await;
     err(
@@ -309,18 +340,18 @@ async fn an_approver_cannot_decide_their_own_request() {
         Fires,
         "approve_fire_request",
         json!({ "request_id": text(&hers, "/request_id") }),
-        &alice,
+        &celia,
         owl_core::ErrorCode::ForbiddenRole,
     )
     .await;
 
-    // The same request from Bob is hers to approve.
+    // The same request from Bruno is hers to approve.
     let bobs = ok(
         &e,
         Fires,
         "request_fire_support",
         json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit in open ground." }),
-        &who("bob"),
+        &who("bruno"),
     )
     .await;
     let approved = ok(
@@ -328,7 +359,7 @@ async fn an_approver_cannot_decide_their_own_request() {
         Fires,
         "approve_fire_request",
         json!({ "request_id": text(&bobs, "/request_id") }),
-        &alice,
+        &celia,
     )
     .await;
     assert_eq!(approved["status"], "APPROVED");
@@ -372,14 +403,14 @@ fn platform_roles_confer_no_operational_authority() {
 
 #[test]
 fn only_the_two_sandbox_identities_can_reach_openshell() {
-    // Alice and hq decide from the console, which authenticates them
+    // Celia and diego decide from the console, which authenticates them
     // directly against Keycloak and never touches the OpenShell gateway.
     // Neither needs a sandbox, so neither gets platform access.
     for (name, expected) in [
-        ("dana", true),
-        ("bob", true),
-        ("alice", false),
-        ("hq", false),
+        ("amaya", true),
+        ("bruno", true),
+        ("celia", false),
+        ("diego", false),
     ] {
         assert_eq!(
             demo_claims(name).unwrap().has_role("openshell-user"),
