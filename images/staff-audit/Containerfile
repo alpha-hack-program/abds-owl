@@ -1,0 +1,57 @@
+# Dana's sandbox, with the session auditor baked in.
+#
+# Build this instead of images/staff-sandbox when you want the compliance
+# signal. Everything else about the sandbox is identical.
+#
+# Baking is load-bearing, not a convenience. /usr/local/bin and /etc are
+# both read_only under OpenShell's default filesystem policy, enforced by
+# Landlock -- so once the sandbox exists, nothing inside it can replace
+# either the binary or the managed hook config that registers it. Doing it
+# at build time is the only way to get them somewhere tamper-resistant.
+#
+# Build from the repository root, so the auditor can be compiled here:
+#
+#   podman build \
+#     --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318 \
+#     -t quay.io/<you>/owl-staff-audit:0.4.0 \
+#     -f images/staff-audit/Containerfile .
+#
+# The OTLP endpoint is COMPILED IN, not read from the environment at run
+# time: an endpoint that could be redirected could also be removed, and
+# denial of the audit signal is the easiest attack on an audit system. It
+# must be the collector Service's fully qualified name, and it must match
+# the endpoint authorised in providers/session-auditor-*-profile.yaml
+# character for character -- the supervisor's policy DNS will not resolve a
+# short name, and refuses an FQDN that is not explicitly allowed. Getting
+# it wrong fails silently: curl cannot connect, the hook swallows it and
+# still exits 0, and the only symptom is metrics that never arrive.
+#
+# Rebuild this image if OPENSHELL_NAMESPACE changes.
+
+FROM registry.access.redhat.com/ubi9/rust-toolset:latest AS builder
+ARG OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318
+WORKDIR /build
+USER 0
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY seed/ seed/
+COPY migrations/ migrations/
+COPY keycloak/ keycloak/
+RUN OWL_OTLP_ENDPOINT="${OWL_OTLP_ENDPOINT}" \
+    cargo build --release --locked --bin owl-session-auditor
+
+# Built on the OWL staff sandbox image, which carries the chmod OpenShift
+# needs to seed a sandbox workspace at all. Build and push that first.
+FROM quay.io/aipcc/agentic-ci/claude-sandbox:0.4.0
+
+USER root
+COPY --from=builder --chmod=755 \
+     /build/target/release/owl-session-auditor /usr/local/bin/owl-session-auditor
+COPY images/staff-audit/managed-settings.json /etc/claude-code/managed-settings.json
+RUN chmod -R a+rX /sandbox /etc/claude-code
+USER sandbox
+
+# Deliberately no CMD or ENTRYPOINT. OpenShell's supervisor replaces an
+# image's USER/ENTRYPOINT/CMD with its own at sandbox startup, so anything
+# declared here is silently ignored. The auditor is not a server: Claude
+# Code invokes it per hook, and it exits.

@@ -1,0 +1,36 @@
+{
+  "_comment": [
+    "Claude Code's MANAGED settings. Baked into the image at /etc, which",
+    "OpenShell's default filesystem policy marks read_only and Landlock",
+    "enforces -- so neither `sandbox exec` nor `sandbox upload` can replace",
+    "it once the sandbox exists.",
+    "",
+    "allowManagedHooksOnly pins the hook list to this file, and",
+    "disableAllHooks:false is not among the keys a lower-precedence",
+    "user/project/--settings value can override. Together they make the",
+    "auditor non-disableable by the sandbox's own occupant, which is the",
+    "entire reason it is worth running at all."
+  ],
+  "allowManagedHooksOnly": true,
+  "disableAllHooks": false,
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "/usr/local/bin/owl-session-auditor" }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "/usr/local/bin/owl-session-auditor" }]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "/usr/local/bin/owl-session-auditor" }]
+      }
+    ]
+  }
+}

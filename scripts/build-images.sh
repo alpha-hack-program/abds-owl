@@ -23,6 +23,11 @@ BINARIES=(
   owl-scenario-player owl-sentinel-runner owl-console
 )
 
+# owl-session-auditor is deliberately absent: it is not a service. It is
+# baked into a SANDBOX image, because /usr/local/bin is read-only inside a
+# running sandbox and build time is the only chance to put it somewhere
+# tamper-resistant. See images/staff-audit/Containerfile.
+
 for binary in "${BINARIES[@]}"; do
   image="${REGISTRY}/${REPOSITORY}/${binary}:${TAG}"
   say "Building ${image}"
@@ -34,4 +39,5 @@ for binary in "${BINARIES[@]}"; do
 done
 
 say "Done. ${#BINARIES[@]} images at ${REGISTRY}/${REPOSITORY}/*:${TAG}"
+say "The sandbox images are separate -- see images/*/Containerfile and docs/RUN-THE-DEMO.md step 4."
 [[ "${1:-}" == "--push" ]] || warn "Not pushed. Re-run with --push when you are ready."

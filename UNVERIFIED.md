@@ -24,17 +24,18 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **149 passed, 0 failed** |
+| `cargo test --workspace` | **158 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
 | Realm matches the code | `crates/owl-core/tests/realm.rs` reads `keycloak/realm-export.json` |
 | `helm lint helm/owl` | passes |
 | `helm template helm/owl` | renders, with and without `mcpGateway.enabled` |
+| `helm lint helm/audit-collector`, `helm/audit-dashboard` | pass, render |
 | `helm lint policies` | passes (one expected warning: it renders a policy document, not a k8s manifest) |
 | `helm template policies` | renders for `sentinel`, `staff`, and the `ddil` variant |
 | `jq -e .` on both realm files and the seed | valid JSON |
-| `bash -n` on all 17 scripts | all parse |
+| `bash -n` on all 18 scripts | all parse |
 
 The acceptance tests go through `Engine::call`, not through the arithmetic
 directly, so each one also exercises role checks, the result-id store and the
@@ -216,7 +217,48 @@ before publishing.**
 
 ---
 
-### 11. The Keycloak CR
+### 11. The session auditor
+
+Compiles and its own tests pass, but it has never run as a hook. Expect to
+debug, roughly in this order:
+
+- **Whether the metrics arrive at all.** Four things must agree character
+  for character: the endpoint compiled into the binary
+  (`OWL_OTLP_ENDPOINT` at build time), the Service the OpenTelemetry
+  Operator generates (`owl-audit-collector`, from the fixed collector name
+  `owl-audit`), the endpoint authorised in
+  `providers/session-auditor-*-profile.yaml`, and the namespace. Upstream
+  warns this fails **silently**: curl cannot connect, the hook swallows the
+  error and still exits 0, and the only symptom is a metric that never
+  appears. Check `/tmp/owl-session-auditor.log` inside the sandbox first.
+- **The `--env` requirement.** A provider's `config` values do not
+  auto-inject on this OpenShell version, so `AUDITOR_*_MODEL` and
+  `AUDITOR_LLM_BASE_URL` must be passed at `sandbox exec`. Also silent:
+  heartbeats arrive, the verdict does not.
+- **Whether `allowManagedHooksOnly` behaves as upstream describes** on the
+  Claude Code version in the base image. The tamper-resistance claim rests
+  on it entirely.
+- **Whether the transcript schema still matches.** `flatten_transcript`
+  parses Claude Code's JSONL as of upstream's 2026-08-31 confirmation. A
+  format change would silently produce empty transcripts, which the code
+  skips rather than classifies.
+- **The classification quality.** The prompt is OWL's and has never been
+  run against a real transcript. Expect to iterate on it; it is
+  `crates/owl-session-auditor/prompt.txt` and a rebuild away.
+- **The dashboard**, which is upstream's published image
+  (`quay.io/atarazana/audit-dashboard:0.1.13`) built from a different
+  repository. It is generic over the metric names OWL emits, but that was
+  read from its chart and its upstream README, not verified by running it.
+  `thanosQuerierUrl` is marked `[VERIFY]` in the values file.
+- **The OpenTelemetry Operator and user-workload monitoring** both have to
+  be present. `scripts/09` checks for the collector CRD and fails loudly
+  if it is missing; it does not check the monitoring config.
+
+The Codex transcript parser upstream carries was **dropped**: OWL's
+sandboxes run Claude Code only, and a second parser nothing exercises is a
+second thing to be quietly wrong.
+
+### 12. The Keycloak CR
 
 `keycloak/keycloak-instance.yaml` follows upstream's README step 1b, but
 has never been applied. It uses in-memory H2 storage, which upstream warns
@@ -227,7 +269,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 149 green.
+1. `cargo test --workspace` — should stay at 158 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:
@@ -238,4 +280,6 @@ an unattended demo, not a theoretical one, and the file says so inline.
    OpenShell, the gateway, per-user workspaces, sandboxes, the MCP servers,
    the console and every switch except the SPIFFE half of SENTINEL.
 6. Turn off the dry run and let the model write a real alert.
-7. Then, and only then, try SPIFFE.
+7. Add the session auditor (`scripts/09`) and confirm a heartbeat reaches
+   the dashboard before worrying about whether the verdict is any good.
+8. Then, and only then, try SPIFFE.

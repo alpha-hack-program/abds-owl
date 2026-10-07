@@ -10,6 +10,7 @@ members = [
     "crates/owl-mcp-fires",
     "crates/owl-scenario-player",
     "crates/owl-sentinel-runner",
+    "crates/owl-session-auditor",
     "crates/owl-console",
 ]
 

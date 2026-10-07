@@ -1,0 +1,16 @@
+apiVersion: v2
+name: owl-audit-collector
+description: >-
+  OpenTelemetry collector for ABDS OWL's session-auditor signal, plus a
+  ServiceMonitor so user-workload monitoring scrapes it and a PrometheusRule
+  that fires in OpenShift's own console when an agent's compliance risk
+  crosses the threshold.
+
+  Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+  audit-collector (commit 44b1312).
+
+  Needs the Red Hat build of OpenTelemetry Operator, and
+  enableUserWorkload: true on the cluster monitoring config.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

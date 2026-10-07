@@ -1,0 +1,34 @@
+# Render a ServiceMonitor so openshift-user-workload-monitoring scrapes the
+# collector's Prometheus exporter. Turn off to wire scraping up yourself.
+serviceMonitor:
+  enabled: true
+  interval: 15s
+
+# A PrometheusRule on session_compliance_risk_score, which fires visibly in
+# OpenShift's own console (Observe -> Alerting) with no extra cluster
+# configuration.
+#
+# riskThreshold 2 is "blocked_attempt or worse" -- see the score scheme in
+# crates/owl-session-auditor/prompt.txt. Two is deliberate rather than
+# three: a blocked attempt means a control did its job, which is a success
+# for the system and still something a human should know happened.
+#
+# Routing the alert anywhere beyond the console needs a namespace-scoped
+# AlertmanagerConfig, which additionally needs enableUserAlertmanagerConfig
+# on the CLUSTER-WIDE monitoring config. That is a platform-admin decision
+# affecting every namespace, so this chart cannot and does not enable it.
+alerting:
+  enabled: true
+  riskThreshold: 2
+  severity: warning
+  forDuration: 0m
+  # Hold the alert visibly firing for at least this long even after the
+  # score drops or the metric goes stale. See the template's own comment.
+  keepFiringFor: 15m
+
+# Forward traces to a TempoMonolithic instance, if one is deployed. Off by
+# default: the metrics path is what the scene needs, and a collector
+# pointed at a Tempo that is not there logs an export error every tick.
+tempo:
+  enabled: false
+  endpoint: http://tempo-audit:4318

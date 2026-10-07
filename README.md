@@ -77,6 +77,7 @@ things in particular are **not** the model's call:
 | Source leakage | `publish_assessment` derives releasability from the cited results and refuses text naming a restricted source. |
 | Every COA number | `draft_coa` verifies each metric cites a `result_id` that exists, was produced **for that caller**, and is under 30 scenario minutes old. |
 | Fires still feasible | `approve_fire_request` re-checks at **approval** time, not request time. |
+| An agent that exceeds its authority | The [session auditor](docs/SESSION-AUDITOR.md) scores every turn from inside the sandbox, through a hook its occupant cannot disable. |
 
 ## The cast
 
@@ -132,6 +133,7 @@ crates/
                          nine lines each — they pick a ServerId and serve
   owl-scenario-player/   the clock, the seed release loop, the switch API
   owl-sentinel-runner/   the CCIR pre-filter that wakes the model
+  owl-session-auditor/   the tamper-resistant hook that scores a session
   owl-console/           the commander's map and decision buttons
 migrations/              one schema per server, cross-reads through views
 seed/scene1-seed.json    the single source of truth for every value
@@ -147,7 +149,7 @@ policies/                sandbox network policies (the ddil switch edits one)
 providers/               OpenShell credential profiles: per-user, and SENTINEL's two
 images/                  sandbox base image rebuilds (required on OpenShift)
 spire/                   SPIRE values for the esp.owl trust domain (preview)
-scripts/                 00-08 deploy, then clock/switch/audit to drive the scene
+scripts/                 00-09 deploy, then clock/switch/audit to drive the scene
 agents/                  the SENTINEL prompt and the STAFF CLAUDE.md
 ```
 
@@ -251,7 +253,7 @@ rejected as `ConfigurationInvalid`. Every script passes one.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 149 tests, including every value in section 11
+cargo test --workspace     # 158 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -435,7 +437,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 149 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 158 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

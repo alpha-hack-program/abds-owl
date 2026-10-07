@@ -1,0 +1,92 @@
+# The session auditor's own credential, Anthropic wire format.
+#
+# Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+# providers/session-auditor-anthropic-profile.yaml (44b1312).
+#
+# Scoped entirely to the auditor binary, never to claude. That matters:
+# without it, the sandbox's occupant could reach the OTLP collector, or the
+# classification endpoint, with a plain curl and impersonate the auditor --
+# pushing a clean score for a session that was anything but.
+#
+# <llm-host>, <llm-port> and <namespace> are substituted by
+# scripts/09-provision-audited-staff.sh.
+
+id: owl-session-auditor-anthropic
+display_name: OWL session auditor (Anthropic-compatible classifier)
+description: >-
+  Credentials and configuration for the OWL session auditor hook when its
+  classification call targets an Anthropic-Messages-API-compatible backend,
+  plus the OTLP push target. See session-auditor-openai-profile.yaml for
+  the Chat-Completions variant -- same purpose, different wire format.
+category: inference
+inference_capable: false
+
+credentials:
+  - name: api_key
+    description: LLM API key for the classification call, injected as AUDITOR_ANTHROPIC_API_KEY
+    env_vars: [AUDITOR_ANTHROPIC_API_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
+
+# AUDITOR_-prefixed rather than ANTHROPIC_*, and not by accident: a sandbox
+# attaches both the agent's own LLM provider and this one, and the gateway
+# refuses to attach two providers that declare the same credential env key
+# ("provided by both provider X and provider Y; use provider-specific env
+# names"). Distinct names also let the classifier run on a different model
+# from the assistant it is classifying, which is worth having anyway.
+#
+# NOTE: on this OpenShell version `config` values do NOT auto-inject as
+# environment variables -- confirmed upstream against two separate
+# providers. They are documentation here; base_url and model must still be
+# passed with `--env` when starting the agent. The provisioning script does
+# that. The OTLP endpoint is not configurable at all: it is compiled into
+# the binary.
+config:
+  - name: base_url
+    description: "Anthropic-compatible base URL for the classification call. Defaults to https://api.anthropic.com."
+    env_vars: [AUDITOR_LLM_BASE_URL]
+    required: false
+  - name: model
+    description: Model used for the classification call
+    env_vars: [AUDITOR_ANTHROPIC_MODEL]
+    required: false
+  - name: api_style
+    description: "Fixed at 'anthropic' for this profile; it is also the binary's default."
+    env_vars: [AUDITOR_API_STYLE]
+    required: false
+
+endpoints:
+  # The classification backend. Substituted from AUDITOR_LLM_BASE_URL, or
+  # ANTHROPIC_BASE_URL when that is unset. Upstream hardcoded a vendor host
+  # here once and every classification call was silently network-policy
+  # denied the moment the endpoint moved: heartbeats kept arriving, because
+  # those never call it, so the only symptom was a risk score that never
+  # appeared.
+  - host: "<llm-host>"
+    port: <llm-port>
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+  # Must match, character for character, the endpoint compiled into the
+  # auditor binary. It has to be the FQDN: the supervisor's policy DNS does
+  # not resolve short names, and the FQDN it does resolve is refused unless
+  # authorised here by that exact string. Upstream verified all three
+  # cases -- a bare Service name gives "Could not resolve host", the FQDN
+  # without this entry gives "Permission denied", and with it the collector
+  # answers 200.
+  - host: "owl-audit-collector.<namespace>.svc.cluster.local"
+    port: 4318
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/local/bin/owl-session-auditor
+  # The auditor opens neither socket itself: it shells out to curl for both
+  # the classification call and the OTLP push. The supervisor attributes
+  # egress to the process that actually connects, and 0.1.2 enforces that
+  # strictly (require_binary_identity), so listing only the auditor denies
+  # every one of its requests -- silently, because curl fails, the hook
+  # swallows the error and still exits 0.
+  - /usr/bin/curl

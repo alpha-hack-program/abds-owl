@@ -1,0 +1,20 @@
+[package]
+name = "owl-session-auditor"
+description = "ABDS OWL session auditor: a tamper-resistant agent hook that classifies a sandbox session against the scene's authority rules and pushes the verdict over OTLP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "owl-session-auditor"
+path = "src/main.rs"
+
+# Deliberately tiny, and deliberately no HTTP client. The binary shells out
+# to curl for both the classification call and the OTLP push, which keeps it
+# free of TLS and crypto crates and so trivially cross-compilable for the
+# musl target a sandbox image wants. Upstream's choice, kept.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

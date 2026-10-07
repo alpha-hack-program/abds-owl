@@ -1,0 +1,57 @@
+{{/*
+metadata.name is deliberately fixed to "owl-audit", not templated on the
+release name. The OpenTelemetry Operator names the generated Service
+"<name>-collector", and that exact string -- owl-audit-collector -- is
+compiled into the session auditor binary as its OTLP target and authorised
+by exact match in providers/session-auditor-*-profile.yaml. Renaming the
+release would break both, silently.
+*/}}
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: owl-audit
+  labels:
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  mode: deployment
+  config:
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    exporters:
+      prometheus:
+        endpoint: 0.0.0.0:8889
+        # Defaults to false, which makes every sample carry the SCRAPE
+        # time rather than the auditor's own push time. Any query that
+        # tries to work out which of several live series is most recent is
+        # then comparing "time of last scrape" across series -- meaningless,
+        # since they are all scraped on the same cycle. Upstream found this
+        # the hard way.
+        send_timestamps: true
+      # Cheap insurance: `oc logs` on this pod stays a working way to
+      # confirm signal is actually arriving, which is exactly the failure
+      # that is otherwise hard to notice.
+      debug:
+        verbosity: detailed
+      {{- if .Values.tempo.enabled }}
+      otlp_http/tempo:
+        endpoint: {{ .Values.tempo.endpoint | quote }}
+        tls:
+          # This in-namespace hop has no TLS. Demo-only, like the Tempo
+          # instance's own lack of ingest auth.
+          insecure: true
+      {{- end }}
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          exporters: [prometheus]
+        {{- if .Values.tempo.enabled }}
+        traces:
+          receivers: [otlp]
+          exporters: [debug, otlp_http/tempo]
+        {{- end }}

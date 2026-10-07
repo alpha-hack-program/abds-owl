@@ -1,0 +1,70 @@
+# Upstream's published image, not one this repository builds.
+#
+# The app is generic: it reads `session_compliance_risk_score`,
+# `agent_session_started` and `agent_turn_heartbeat` out of Thanos, which
+# is exactly what crates/owl-session-auditor pushes, and everything
+# OWL-specific below is configuration. Forking it to rename a few labels
+# would mean maintaining a second copy of a Rust web app for no behavioural
+# difference.
+#
+# The trade-off, stated plainly: this is a third-party image built from a
+# different repository, and OWL does not control its release cadence. It is
+# pinned to an exact tag for that reason. The source is upstream's
+# util/audit-dashboard if you would rather build it yourself.
+image:
+  repository: quay.io/atarazana/audit-dashboard
+  tag: 0.1.13
+  pullPolicy: IfNotPresent
+
+# Empty lets OpenShift generate a hostname. This app has no OAuth callback
+# to pre-register, so nothing forces a fixed URL.
+route:
+  host: ""
+
+# Thanos-querier is the tenancy-aware front door to user-workload
+# monitoring: it enforces namespace-scoped RBAC through this chart's own
+# ServiceAccount (see templates/clusterrolebinding.yaml) rather than
+# trusting a namespace label in the query. [VERIFY] against your cluster.
+prometheus:
+  thanosQuerierUrl: https://thanos-querier.openshift-monitoring.svc:9091
+
+# Only used when traces are enabled on the collector, which they are not by
+# default. Leave as is unless a TempoMonolithic is deployed.
+tempo:
+  url: http://tempo-audit:3200
+
+refreshIntervalSecs: 5
+heartbeatStaleSecs: 90
+maxEvents: 50
+
+# Only relevant for sandboxes provisioned through the RHCL MCP Gateway,
+# which OWL does not use by default. Such a sandbox reaches every server
+# through one broker entry, so the agent reports a single tool namespace
+# and the graph would draw one `gateway` node instead of an edge per
+# server. The gateway stamps the backend onto the tool name, so listing the
+# prefixes recovers the real edges.
+#
+# These must match each MCPServerRegistration.spec.prefix exactly, which
+# helm/owl/templates/mcpserverregistration.yaml derives from the server
+# name. Harmless to leave set for direct-access sandboxes: their tool names
+# never carry these prefixes.
+mcpGateway:
+  toolPrefixes:
+    - mcp_fusion_
+    - mcp_j2_intel_
+    - mcp_j3_ops_
+    - mcp_j4_logistics_
+    - mcp_maneuver_
+    - mcp_fires_
+  serverKeys:
+    - gateway
+
+# A sandbox or server node is never removed from the graph once seen, only
+# dimmed when its heartbeat goes stale. This is what makes that survive a
+# pod restart instead of resetting to an empty graph.
+persistence:
+  enabled: true
+  size: 256Mi
+  storageClassName: ""
+
+resources: {}

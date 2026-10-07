@@ -1,0 +1,158 @@
+{{/*
+The dashboard holds no credential at all. Its only authority is the
+ClusterRoleBinding below, granting its own ServiceAccount read access to
+Thanos-querier; Kubernetes projects that token into the pod itself.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: owl-audit-dashboard
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+---
+{{/*
+A ClusterRoleBinding rather than a namespaced one because
+cluster-monitoring-view is a ClusterRole and Thanos-querier's own RBAC
+check is cluster-scoped -- even though the queries this ServiceAccount
+issues are themselves namespace-filtered in the app's PromQL.
+
+Binding the built-in role is sufficient on its own: no extra RoleBinding,
+annotation or namespace-scoped grant. Upstream notes that the first-run
+failure here is usually TLS, not RBAC, so do not assume a 403 means this
+binding is wrong.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: owl-audit-dashboard-{{ .Release.Namespace }}-monitoring-view
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-monitoring-view
+subjects:
+  - kind: ServiceAccount
+    name: owl-audit-dashboard
+    namespace: {{ .Release.Namespace }}
+---
+{{- if .Values.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: owl-audit-dashboard-data
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owl-audit-dashboard
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: owl-audit-dashboard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: owl-audit-dashboard
+        app.kubernetes.io/part-of: abds-owl
+    spec:
+      serviceAccountName: owl-audit-dashboard
+      containers:
+        - name: dashboard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # The app filters its PromQL to this namespace.
+            - name: OPENSHELL_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: THANOS_QUERIER_URL
+              value: {{ .Values.prometheus.thanosQuerierUrl | quote }}
+            - name: TEMPO_URL
+              value: {{ .Values.tempo.url | quote }}
+            - name: REFRESH_INTERVAL_SECS
+              value: {{ .Values.refreshIntervalSecs | quote }}
+            - name: HEARTBEAT_STALE_SECS
+              value: {{ .Values.heartbeatStaleSecs | quote }}
+            - name: MAX_EVENTS
+              value: {{ .Values.maxEvents | quote }}
+            {{- with .Values.mcpGateway.toolPrefixes }}
+            - name: MCP_GATEWAY_TOOL_PREFIXES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.mcpGateway.serverKeys }}
+            - name: MCP_GATEWAY_SERVER_KEYS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if .Values.persistence.enabled }}
+            - name: STATE_FILE_PATH
+              value: /data/graph-state.json
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- end }}
+      {{- if .Values.persistence.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: owl-audit-dashboard-data
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: owl-audit-dashboard
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  selector:
+    app.kubernetes.io/name: owl-audit-dashboard
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: owl-audit-dashboard
+  labels:
+    app.kubernetes.io/name: owl-audit-dashboard
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  {{- with .Values.route.host }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: owl-audit-dashboard
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

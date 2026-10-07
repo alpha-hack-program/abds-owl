@@ -1,0 +1,13 @@
+apiVersion: v2
+name: owl-audit-dashboard
+description: >-
+  The live compliance graph for ABDS OWL: which agent sandboxes are alive,
+  which MCP servers they are touching, and each one's current risk score.
+
+  Reuses the audit-dashboard image published by
+  alpha-hack-program/openshell-demos (source in its util/audit-dashboard).
+  It is generic over the metric names the session auditor emits, so OWL
+  configures it rather than forking it. See values.yaml on the trade-off.
+type: application
+version: 0.1.0
+appVersion: "0.1.13"

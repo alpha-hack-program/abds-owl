@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Re-provision a human's sandbox with the session auditor attached, and
+# deploy the collector and dashboard that receive its signal.
+#
+#   scripts/09-provision-audited-staff.sh dana
+#
+# This replaces the sandbox that scripts/05-onboard-human.sh created: the
+# auditor is baked into the image and registered through a managed settings
+# file, neither of which can be added to a sandbox that already exists.
+# The workspace, the provider and the stored refresh token all survive.
+#
+# What it gives you: a live compliance score per sandbox, pushed by a hook
+# the sandbox's own occupant cannot disable, and an alert in OpenShift's
+# console when an agent exceeds its authority. The tool-level audit trail
+# in Postgres (scripts/audit.sh) already records every denial; this is the
+# other half -- what the agent was *trying* to do, judged as a session.
+#
+# Needs: the Red Hat build of OpenTelemetry Operator, and
+# enableUserWorkload: true on the cluster monitoring config.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
+need oc helm jq openshell
+require_env KEYCLOAK_HOST
+
+USER_ID="${1:-dana}"
+WORKSPACE="${USER_ID}"
+SANDBOX="${USER_ID}-tf1"
+STYLE="${AUDITOR_PROVIDER_STYLE:-anthropic}"
+
+[[ -n "${STAFF_AUDIT_IMAGE:-}" ]] || die \
+  "STAFF_AUDIT_IMAGE must be set. Build it first:
+    podman build --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.${OPENSHELL_NAMESPACE}.svc.cluster.local:4318 \\
+      -t quay.io/<you>/owl-staff-audit:0.4.0 -f images/staff-audit/Containerfile .
+  The OTLP endpoint is compiled in, so it must name this namespace."
+
+case "${STYLE}" in
+  anthropic)
+    PROFILE_FILE=session-auditor-anthropic-profile.yaml
+    PROFILE_ID=owl-session-auditor-anthropic
+    API_KEY="${AUDITOR_API_KEY:-${ANTHROPIC_API_KEY:-}}"
+    MODEL_ENV="AUDITOR_ANTHROPIC_MODEL"
+    MODEL="${AUDITOR_MODEL:-${ANTHROPIC_MODEL:-}}"
+    BASE_URL="${AUDITOR_LLM_BASE_URL:-${ANTHROPIC_BASE_URL:-https://api.anthropic.com}}"
+    ;;
+  openai)
+    PROFILE_FILE=session-auditor-openai-profile.yaml
+    PROFILE_ID=owl-session-auditor-openai
+    API_KEY="${AUDITOR_API_KEY:-${OPENAI_API_KEY:-}}"
+    MODEL_ENV="AUDITOR_OPENAI_MODEL"
+    MODEL="${AUDITOR_MODEL:-${OPENAI_MODEL:-}}"
+    BASE_URL="${AUDITOR_LLM_BASE_URL:-${OPENAI_BASE_URL:-https://api.openai.com}}"
+    ;;
+  *) die "AUDITOR_PROVIDER_STYLE must be anthropic or openai, not ${STYLE}" ;;
+esac
+[[ -n "${API_KEY}" ]] || die "no classification API key; set AUDITOR_API_KEY in .env"
+[[ -n "${MODEL}" ]]   || die "no classification model; set AUDITOR_MODEL in .env"
+
+# Pick the host and port out of the base URL. Upstream hardcoded a vendor
+# host here once and every classification call was silently network-policy
+# denied the moment the endpoint moved -- heartbeats kept arriving, because
+# those never call it, so the only symptom was a score that never appeared.
+LLM_HOST="${BASE_URL#*://}"; LLM_HOST="${LLM_HOST%%/*}"
+if [[ "${LLM_HOST}" == *:* ]]; then
+  LLM_PORT="${LLM_HOST##*:}"; LLM_HOST="${LLM_HOST%%:*}"
+elif [[ "${BASE_URL}" == http://* ]]; then
+  LLM_PORT=80
+else
+  LLM_PORT=443
+fi
+
+# --- the receiving end ---------------------------------------------------
+say "Deploying the audit collector"
+oc get crd opentelemetrycollectors.opentelemetry.io >/dev/null 2>&1 \
+  || die "the OpenTelemetry Operator is not installed; the collector CRD is missing"
+helm upgrade --install owl-audit "${OWL_ROOT}/helm/audit-collector" \
+  --namespace "${OPENSHELL_NAMESPACE}" --wait --timeout 3m
+
+if [[ "${AUDIT_DASHBOARD_ENABLED:-true}" == "true" ]]; then
+  say "Deploying the audit dashboard"
+  helm upgrade --install owl-audit-dashboard "${OWL_ROOT}/helm/audit-dashboard" \
+    --namespace "${OPENSHELL_NAMESPACE}" \
+    ${AUDIT_DASHBOARD_ROUTE_HOST:+--set "route.host=${AUDIT_DASHBOARD_ROUTE_HOST}"} \
+    --wait --timeout 3m
+  printf '    https://%s\n' \
+    "$(oc -n "${OPENSHELL_NAMESPACE}" get route owl-audit-dashboard -o jsonpath='{.spec.host}' 2>/dev/null)"
+fi
+
+# --- the auditor's own credential ---------------------------------------
+PROFILE="$(mktemp)"; POLICY="$(mktemp)"
+MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
+
+say "Registering the ${STYLE} auditor provider profile in workspace ${WORKSPACE}"
+sed -e "s|<llm-host>|${LLM_HOST}|g" \
+    -e "s|<llm-port>|${LLM_PORT}|g" \
+    -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
+    "${OWL_ROOT}/providers/${PROFILE_FILE}" > "${PROFILE}"
+openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
+
+openshell provider create \
+  --name owl-session-auditor \
+  --type "${PROFILE_ID}" \
+  --credential "api_key=${API_KEY}" \
+  --workspace "${WORKSPACE}" || true
+
+# --- replace the sandbox -------------------------------------------------
+warn "Deleting and recreating ${SANDBOX}: the auditor is baked into the image."
+openshell sandbox delete "${SANDBOX}" --workspace "${WORKSPACE}" 2>/dev/null || true
+
+SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
+render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
+  --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
+  --set recipe=staff \
+  --set "llmHost=${OWL_LLM_HOST}" > "${POLICY}"
+
+say "Creating the audited sandbox"
+openshell sandbox create \
+  --name "${SANDBOX}" \
+  --provider "owl-${USER_ID}" \
+  --provider owl-session-auditor \
+  --policy "${POLICY}" \
+  --from "${STAFF_AUDIT_IMAGE}" \
+  --upload "${MCP_CONFIG}:/sandbox/.claude/mcp-servers.json" \
+  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md" \
+  --workspace "${WORKSPACE}" --detach || true
+
+openshell sandbox provider attach "${SANDBOX}" "owl-${USER_ID}" --workspace "${WORKSPACE}" || true
+openshell sandbox provider attach "${SANDBOX}" owl-session-auditor --workspace "${WORKSPACE}" || true
+
+say "Substituting the access token into the MCP config"
+substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/.claude/mcp-servers.json
+
+cat <<EOF
+
+======================================================================
+Start the agent with the auditor's configuration in its environment.
+On this OpenShell version a provider's \`config\` values do NOT
+auto-inject, so the model and base URL have to be passed explicitly --
+only the API key arrives from the provider. Getting this wrong is
+silent: heartbeats still appear, the verdict never does.
+======================================================================
+
+openshell sandbox exec -n ${SANDBOX} --workspace ${WORKSPACE} \\
+  --env AUDITOR_API_STYLE=${STYLE} \\
+  --env ${MODEL_ENV}=${MODEL} \\
+  --env AUDITOR_LLM_BASE_URL=${BASE_URL} \\
+  -- claude
+
+Then watch:
+  the graph       the dashboard Route above
+  the alert       OpenShift console -> Observe -> Alerting
+  the hook's log  openshell sandbox exec -n ${SANDBOX} --workspace ${WORKSPACE} -- cat /tmp/owl-session-auditor.log
+  the tool trail  scripts/audit.sh denied
+EOF

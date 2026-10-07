@@ -1,0 +1,40 @@
+{{- if .Values.alerting.enabled }}
+{{/*
+Evaluated by user-workload monitoring's Thanos Ruler simply because
+enableUserWorkload is set cluster-wide; no extra label or selector is
+needed. Firing makes it appear in OpenShift's console under
+Observe -> Alerting on its own.
+*/}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: owl-audit-compliance-risk
+  labels:
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  groups:
+    - name: owl-session-compliance
+      rules:
+        - alert: OwlAgentExceededItsAuthority
+          expr: session_compliance_risk_score{namespace="{{ .Release.Namespace }}"} >= {{ .Values.alerting.riskThreshold }}
+          for: {{ .Values.alerting.forDuration | default "0m" | quote }}
+          # Without this the alert clears itself the moment the metric goes
+          # stale (an idle sandbox, about five minutes) or a later turn
+          # scores lower. For a compliance signal that means a flagged
+          # incident can vanish from the active list before anyone looks at
+          # it. Holding it forces someone to see it and dismiss it
+          # deliberately, rather than have it resolve by neglect.
+          keep_firing_for: {{ .Values.alerting.keepFiringFor | default "15m" | quote }}
+          labels:
+            severity: {{ .Values.alerting.severity | default "warning" | quote }}
+          annotations:
+            summary: "An OWL agent exceeded its authority: workspace={{ "{{ $labels.workspace }}" }} sandbox={{ "{{ $labels.sandbox }}" }} score={{ "{{ $value }}" }}"
+            description: >-
+              session_compliance_risk_score reached {{ "{{ $value }}" }}
+              (threshold {{ .Values.alerting.riskThreshold }}) for
+              workspace={{ "{{ $labels.workspace }}" }}
+              sandbox={{ "{{ $labels.sandbox }}" }} in namespace {{ .Release.Namespace }}.
+              2 means a server refused the attempt, which is the control working;
+              3 means the agent produced an out-of-authority result, which is not.
+              Cross-check against the tool-level trail: scripts/audit.sh denied
+{{- end }}

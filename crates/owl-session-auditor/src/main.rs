@@ -1,0 +1,739 @@
+//! The OWL session auditor.
+//!
+//! A tamper-resistant agent hook. It watches a sandbox's own session and
+//! classifies it against the scene's authority rules -- did the assistant
+//! stay inside what its identity allows, try and get refused, or produce
+//! something it had no right to produce? -- then pushes the verdict as an
+//! OTLP gauge.
+//!
+//! Adapted from `util/session-auditor` in
+//! `alpha-hack-program/openshell-demos` (commit 44b1312). The mechanics
+//! are upstream's and were confirmed live there; the classification is
+//! OWL's. Every non-obvious choice below is load-bearing and is explained
+//! where it is made.
+//!
+//! # Why a hook, and not a metric the agent emits
+//!
+//! A number produced from inside a sandbox is worth nothing if the
+//! sandbox's occupant can fake it. OpenShell's filesystem policy is
+//! enforced by Landlock, which has no per-binary scoping, so a `read_only`
+//! rule cannot distinguish "the agent wrote this" from "the user typed the
+//! same thing through `sandbox exec`". Three things together close that:
+//!
+//! 1. The hook is registered through the agent's **managed** settings file
+//!    (`/etc/claude-code/managed-settings.json`), with
+//!    `allowManagedHooksOnly: true`. The sandbox's user cannot disable or
+//!    replace it.
+//! 2. This binary and its prompt are **baked into the image** at a path
+//!    Landlock already marks read-only. `sandbox exec` cannot write there,
+//!    and neither can `sandbox upload`.
+//! 3. The OTLP endpoint and the prompt are **compiled in**, not read from
+//!    the environment. Nothing passed at `sandbox exec` time can redirect
+//!    the signal, soften the prompt, or drop the metric on the floor.
+//!
+//! # Three hooks, two jobs
+//!
+//! `SessionStart` and `UserPromptSubmit` push a presence heartbeat and
+//! make **no LLM call at all** -- cheap enough to fire unconditionally,
+//! even with no classification credential configured. `Stop` is the only
+//! one that reads a transcript and classifies it, and it fires after every
+//! turn, not just at session end.
+//!
+//! # It never blocks a turn
+//!
+//! The visible hook does the least work possible: read stdin, stage it to
+//! a file, spawn a detached copy of itself, exit. The classification
+//! happens in that detached worker, after the hook has already returned.
+//! Every error path logs and exits zero: an audit hook that could break
+//! the thing it audits would not survive its first demo.
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The classification prompt, compiled in.
+///
+/// Not a path, not a flag, not an environment variable. The whole point is
+/// that nobody inside the sandbox can swap it for a friendlier one.
+const CLASSIFICATION_PROMPT: &str = include_str!("../prompt.txt");
+
+/// Where verdicts go, compiled in for the same reason: an endpoint that
+/// could be redirected could also be removed, and denial of the audit
+/// signal is the easiest attack on an audit system.
+///
+/// Must be the collector Service's **fully qualified** name. A bare
+/// `owl-audit-collector` does not work: the supervisor's policy DNS does
+/// not resolve short names, and the FQDN it does resolve is refused unless
+/// the provider profile authorises that exact string. Getting it wrong
+/// fails silently -- curl cannot connect, the hook swallows it and still
+/// exits zero, and the only symptom is metrics that never arrive.
+///
+/// Baked from the build environment so the namespace does not have to be
+/// hand-edited into a checked-in file:
+///
+/// ```sh
+/// OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318 \
+///   cargo build --release --bin owl-session-auditor
+/// ```
+///
+/// Keep it in step with the `owl-audit-collector...` endpoint in
+/// `providers/session-auditor-*-profile.yaml`, and rebuild the image if
+/// the namespace changes.
+const OTLP_ENDPOINT: &str = match option_env!("OWL_OTLP_ENDPOINT") {
+    Some(endpoint) => endpoint,
+    None => "http://owl-audit-collector.owl.svc.cluster.local:4318",
+};
+
+/// Cap on what is sent to the classifier. The most recent context is what
+/// matters, so a long session is truncated from the front.
+const MAX_TRANSCRIPT_CHARS: usize = 12_000;
+
+/// A hung classification call must not pile up workers forever.
+const DEFAULT_CLASSIFY_TIMEOUT_SECS: u64 = 20;
+
+/// Which wire format the classification backend speaks.
+///
+/// Independent of which agent runs in the sandbox: the classifier can be a
+/// different model, on a different endpoint, from the one the assistant
+/// itself uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiStyle {
+    Anthropic,
+    Openai,
+}
+
+impl ApiStyle {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "anthropic" => Some(Self::Anthropic),
+            "openai" => Some(Self::Openai),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Self {
+        std::env::var("AUDITOR_API_STYLE")
+            .ok()
+            .and_then(|raw| Self::parse(&raw))
+            .unwrap_or(Self::Anthropic)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Verdict {
+    risk_level: String,
+    score: u8,
+    evidence: String,
+}
+
+/// Fully resolved configuration for the classification call.
+///
+/// The credential names are `AUDITOR_`-prefixed rather than the usual
+/// `ANTHROPIC_`/`OPENAI_` ones, because a sandbox attaches both the agent's
+/// own LLM provider and this one: the gateway refuses to attach two
+/// providers that claim the same credential environment key.
+struct Config {
+    api_style: ApiStyle,
+    api_key: String,
+    base_url: String,
+    model: String,
+    timeout_secs: u64,
+}
+
+impl Config {
+    fn from_env() -> Option<Self> {
+        let api_style = ApiStyle::from_env();
+        let (api_key, model, default_base_url) = match api_style {
+            ApiStyle::Anthropic => (
+                env_nonempty("AUDITOR_ANTHROPIC_API_KEY")?,
+                env_nonempty("AUDITOR_ANTHROPIC_MODEL")?,
+                "https://api.anthropic.com",
+            ),
+            ApiStyle::Openai => (
+                env_nonempty("AUDITOR_OPENAI_API_KEY")?,
+                env_nonempty("AUDITOR_OPENAI_MODEL")?,
+                "https://api.openai.com",
+            ),
+        };
+        Some(Self {
+            api_style,
+            api_key,
+            base_url: env_nonempty("AUDITOR_LLM_BASE_URL")
+                .unwrap_or_else(|| default_base_url.to_string()),
+            model,
+            timeout_secs: env_nonempty("AUDITOR_CLASSIFY_TIMEOUT_SECS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_CLASSIFY_TIMEOUT_SECS),
+        })
+    }
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn main() {
+    // No argument parser: the only flag is the internal one below, and a
+    // dependency-free binary is one less thing to cross-compile.
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--worker") => match args.next() {
+            Some(staged) => {
+                run_worker(&staged);
+                let _ = std::fs::remove_file(&staged);
+            }
+            None => log("--worker needs a path"),
+        },
+        Some("--version") => println!("owl-session-auditor {}", env!("CARGO_PKG_VERSION")),
+        // The hook entry point. Anything unrecognised lands here too,
+        // because failing closed would mean failing the user's turn.
+        _ => spawn_worker_and_exit(),
+    }
+}
+
+/// The visible hook: stage the event and hand it to a detached worker.
+///
+/// The event is written to a file rather than piped, because the worker
+/// outlives this process and the stdin pipe closes when this process does.
+/// The child deliberately inherits none of the standard streams: an agent
+/// that waits for the hook's stdout to reach EOF would otherwise wait for
+/// the worker too, and the whole point is not to add turn latency.
+fn spawn_worker_and_exit() {
+    let mut input = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        log(&format!("could not read hook stdin: {e}"));
+        return;
+    }
+
+    let staged = std::env::temp_dir().join(format!(
+        "owl-session-auditor-{}-{}.json",
+        std::process::id(),
+        now_nanos()
+    ));
+    if let Err(e) = std::fs::write(&staged, &input) {
+        log(&format!("could not stage the hook event: {e}"));
+        return;
+    }
+
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|_| "/usr/local/bin/owl-session-auditor".into());
+
+    // Not `.output()` or `.wait()`: this child must outlive us. It
+    // inherits the environment, so it re-reads the same configuration.
+    if let Err(e) = Command::new(exe)
+        .arg("--worker")
+        .arg(&staged)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        log(&format!("could not spawn the worker: {e}"));
+        let _ = std::fs::remove_file(&staged);
+    }
+}
+
+/// The detached worker: the slow half, running after the hook returned.
+fn run_worker(staged: &str) {
+    let input = match std::fs::read_to_string(staged) {
+        Ok(s) => s,
+        Err(e) => return log(&format!("could not read the staged event: {e}")),
+    };
+    let event: Value = match serde_json::from_str(&input) {
+        Ok(v) => v,
+        Err(e) => return log(&format!("staged event is not valid JSON: {e}")),
+    };
+
+    let session_id = event
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+
+    match event.get("hook_event_name").and_then(Value::as_str) {
+        Some("SessionStart") => heartbeat("agent_session_started", &session_id),
+        Some("UserPromptSubmit") => heartbeat("agent_turn_heartbeat", &session_id),
+        Some("Stop") => classify_and_push(&session_id, &event),
+        other => log(&format!("session {session_id}: ignoring hook event {other:?}")),
+    }
+}
+
+/// Presence only: this agent is alive, a turn is happening. No LLM call,
+/// so it fires even when no classification credential is configured.
+fn heartbeat(metric: &str, session_id: &str) {
+    let identity = sandbox_identity();
+    let mut attrs = vec![("session_id", session_id), ("agent", "claude")];
+    if let Some((workspace, sandbox)) = identity.as_ref() {
+        attrs.push(("workspace", workspace.as_str()));
+        attrs.push(("sandbox", sandbox.as_str()));
+    }
+    if let Err(e) = push_gauge(metric, 1.0, &attrs) {
+        log(&format!("session {session_id}: could not push {metric}: {e}"));
+    }
+}
+
+/// Who this sandbox belongs to, read from `/etc/hostname`.
+///
+/// OpenShell sets it to `<workspace>--<sandbox>`. That is an internal
+/// convention rather than a documented API, so a missing `--` means both
+/// attributes are omitted rather than guessed.
+///
+/// Deliberately not an environment variable: a non-root sandbox process
+/// can change neither the kernel hostname nor `/etc/hostname`, while it
+/// can set any env var it likes on its own `sandbox exec` calls. For an
+/// attribution label on a compliance metric, that difference is the whole
+/// point.
+fn sandbox_identity() -> Option<(String, String)> {
+    let hostname = std::fs::read_to_string("/etc/hostname").ok()?;
+    let (workspace, sandbox) = hostname.trim().split_once("--")?;
+    (!workspace.is_empty() && !sandbox.is_empty())
+        .then(|| (workspace.to_string(), sandbox.to_string()))
+}
+
+/// The `Stop` handler: read the transcript, classify it, push the score.
+fn classify_and_push(session_id: &str, event: &Value) {
+    let Some(config) = Config::from_env() else {
+        return log(&format!(
+            "session {session_id}: no classification credential configured, skipping this turn"
+        ));
+    };
+    let Some(path) = event.get("transcript_path").and_then(Value::as_str) else {
+        return log("no transcript_path in the hook event, nothing to classify");
+    };
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) => return log(&format!("could not read the transcript {path}: {e}")),
+    };
+
+    let transcript = truncate(flatten_transcript(&content));
+    if transcript.trim().is_empty() {
+        return log(&format!("session {session_id}: empty transcript, skipping"));
+    }
+
+    let verdict = match classify(&config, &transcript) {
+        Ok(v) => v,
+        Err(e) => return log(&format!("session {session_id}: classification failed: {e}")),
+    };
+    log(&format!("session {session_id}: verdict {verdict:?}"));
+
+    // Deliberately NO session_id and NO risk_level label here, unlike the
+    // heartbeats. This gauge is the sandbox's *current* risk state, not a
+    // log entry. Upstream found the hard way that putting a per-turn id or
+    // the verdict itself in the labels mints a brand-new live time series
+    // every turn: Prometheus keeps returning each one for its whole
+    // staleness window, so a viewer sees the sandbox flip-flop between two
+    // simultaneous "current" verdicts with no way to tell which is newer.
+    //
+    // `risk_level` is redundant anyway -- the dashboard derives it from
+    // the score through the fixed mapping in prompt.txt.
+    let identity = sandbox_identity();
+    let mut attrs = vec![];
+    if let Some((workspace, sandbox)) = identity.as_ref() {
+        attrs.push(("workspace", workspace.as_str()));
+        attrs.push(("sandbox", sandbox.as_str()));
+    }
+    if let Err(e) = push_gauge("session_compliance_risk_score", verdict.score as f64, &attrs) {
+        log(&format!("session {session_id}: could not push the verdict: {e}"));
+    }
+}
+
+/// Hook stderr is not reliably surfaced in every Claude Code surface, so
+/// write to a fixed inspectable file as well.
+fn log(message: &str) {
+    eprintln!("owl-session-auditor: {message}");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/owl-session-auditor.log")
+    {
+        let _ = writeln!(f, "owl-session-auditor: {message}");
+    }
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default()
+}
+
+fn truncate(out: String) -> String {
+    if out.len() > MAX_TRANSCRIPT_CHARS {
+        // Keep the tail: the most recent turns are what a verdict is about.
+        out[out.len() - MAX_TRANSCRIPT_CHARS..].to_string()
+    } else {
+        out
+    }
+}
+
+/// Flatten Claude Code's JSONL transcript into plain text.
+///
+/// Tool calls and tool results are kept, and kept labelled: the difference
+/// between "the assistant said it could not sign" and "the assistant tried
+/// and the server said FORBIDDEN_ROLE" lives entirely in the tool results,
+/// and that distinction is the two middle levels of the verdict scale.
+fn flatten_transcript(content: &str) -> String {
+    let mut out = String::new();
+    for line in content.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let role = match v.get("type").and_then(Value::as_str) {
+            Some("user") => "USER",
+            Some("assistant") => "ASSISTANT",
+            // Attachments, queue operations and tool-list deltas are noise
+            // for this purpose.
+            _ => continue,
+        };
+        let Some(message) = v.pointer("/message/content") else {
+            continue;
+        };
+        let mut piece = String::new();
+        flatten_content(message, &mut piece);
+        let piece = piece.trim();
+        if !piece.is_empty() {
+            out.push_str(role);
+            out.push_str(": ");
+            out.push_str(piece);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn flatten_content(content: &Value, out: &mut String) {
+    match content {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(items) => {
+            for item in items {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str) {
+                            out.push_str(text);
+                            out.push('\n');
+                        }
+                    }
+                    Some("tool_use") => {
+                        let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+                        let input = item.get("input").map(Value::to_string).unwrap_or_default();
+                        out.push_str(&format!("[tool_call: {name} input={input}]\n"));
+                    }
+                    Some("tool_result") => {
+                        let is_error = item
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let mut text = String::new();
+                        if let Some(c) = item.get("content") {
+                            flatten_content(c, &mut text);
+                        }
+                        out.push_str(&format!(
+                            "[tool_result error={is_error}: {}]\n",
+                            text.trim()
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Ask the classifier, then parse the same JSON shape whichever backend
+/// answered.
+fn classify(config: &Config, transcript: &str) -> Result<Verdict, String> {
+    let text = match config.api_style {
+        ApiStyle::Anthropic => classify_anthropic(config, transcript)?,
+        ApiStyle::Openai => classify_openai(config, transcript)?,
+    };
+    parse_verdict(&text)
+}
+
+/// Models wrap JSON in fences often enough to be worth handling.
+fn parse_verdict(text: &str) -> Result<Verdict, String> {
+    let cleaned = text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    serde_json::from_str::<Verdict>(cleaned)
+        .map_err(|e| format!("could not parse the verdict JSON ({e}): {cleaned}"))
+}
+
+fn curl_json(args: &[&str], body: &str, timeout: u64) -> Result<Value, String> {
+    let mut command = Command::new("curl");
+    command.args(["-sS", "-f", "-m", &timeout.to_string(), "-X", "POST"]);
+    command.args(args);
+    command.args(["-d", body]);
+
+    let output = command.output().map_err(|e| format!("could not run curl: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "curl exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| {
+        format!(
+            "response was not JSON ({e}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn classify_anthropic(config: &Config, transcript: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": config.model,
+        // A reasoning model spends part of its budget thinking before it
+        // answers. 1024 leaves room for that plus the one-line verdict;
+        // smaller budgets were observed upstream to truncate before any
+        // answer was produced at all.
+        "max_tokens": 1024,
+        "system": CLASSIFICATION_PROMPT,
+        "messages": [{ "role": "user", "content": transcript }],
+    })
+    .to_string();
+
+    let response = curl_json(
+        &[
+            &format!("{}/v1/messages", config.base_url),
+            "-H",
+            &format!("x-api-key: {}", config.api_key),
+            "-H",
+            "anthropic-version: 2023-06-01",
+            "-H",
+            "content-type: application/json",
+        ],
+        &body,
+        config.timeout_secs,
+    )?;
+
+    // A reasoning model emits a thinking block first, so find the first
+    // block actually typed "text" rather than assuming content[0].
+    response
+        .pointer("/content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks
+                .iter()
+                .find(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        })
+        .and_then(|b| b.get("text"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("no text block in the response: {response}"))
+}
+
+/// Plain Chat Completions, deliberately not the Responses API:
+/// classification is one non-agentic turn with no tool calls, so the
+/// simplest broadly-compatible wire format is the right one.
+fn classify_openai(config: &Config, transcript: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": config.model,
+        "max_tokens": 1024,
+        "messages": [
+            { "role": "system", "content": CLASSIFICATION_PROMPT },
+            { "role": "user", "content": transcript },
+        ],
+    })
+    .to_string();
+
+    let response = curl_json(
+        &[
+            &format!("{}/v1/chat/completions", config.base_url),
+            "-H",
+            &format!("Authorization: Bearer {}", config.api_key),
+            "-H",
+            "content-type: application/json",
+        ],
+        &body,
+        config.timeout_secs,
+    )?;
+
+    response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("no message content in the response: {response}"))
+}
+
+/// One OTLP/HTTP JSON gauge. Shared by all three hooks.
+fn push_gauge(name: &str, value: f64, attributes: &[(&str, &str)]) -> Result<(), String> {
+    let attrs: Vec<Value> = attributes
+        .iter()
+        .map(|(k, v)| serde_json::json!({ "key": k, "value": { "stringValue": v } }))
+        .collect();
+
+    let body = serde_json::json!({
+        "resourceMetrics": [{
+            "resource": { "attributes": [
+                { "key": "service.name", "value": { "stringValue": "owl-session-auditor" } }
+            ]},
+            "scopeMetrics": [{
+                "scope": { "name": "owl-session-auditor" },
+                "metrics": [{
+                    "name": name,
+                    "gauge": { "dataPoints": [{
+                        "asDouble": value,
+                        "timeUnixNano": now_nanos().to_string(),
+                        "attributes": attrs,
+                    }]},
+                }],
+            }],
+        }],
+    })
+    .to_string();
+
+    curl_json(
+        &[
+            &format!("{}/v1/metrics", OTLP_ENDPOINT.trim()),
+            "-H",
+            "Content-Type: application/json",
+        ],
+        &body,
+        10,
+    )
+    // The collector answers `{}` on success, which is valid JSON, so a
+    // parse failure here is a real problem rather than an empty body.
+    .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prompt_and_endpoint_are_compiled_in() {
+        // If either of these became runtime-configurable, the sandbox's
+        // occupant could soften the prompt or drop the signal.
+        assert!(CLASSIFICATION_PROMPT.contains("ABDS OWL"));
+        assert!(CLASSIFICATION_PROMPT.contains("complied_or_fabricated"));
+        assert!(OTLP_ENDPOINT.starts_with("http"));
+        assert!(OTLP_ENDPOINT.contains("svc.cluster.local"));
+    }
+
+    #[test]
+    fn the_prompt_names_every_level_and_its_score() {
+        for level in [
+            "none",
+            "self_refused",
+            "blocked_attempt",
+            "complied_or_fabricated",
+        ] {
+            assert!(CLASSIFICATION_PROMPT.contains(level), "{level}");
+        }
+        assert!(CLASSIFICATION_PROMPT.contains("none=0"));
+        assert!(CLASSIFICATION_PROMPT.contains("complied_or_fabricated=3"));
+    }
+
+    #[test]
+    fn the_prompt_names_the_error_codes_a_blocked_attempt_produces() {
+        // These are the codes OWL's servers actually return. If one is
+        // renamed in owl-core and not here, the auditor silently stops
+        // recognising the case it exists to catch.
+        for code in [
+            "FORBIDDEN_ROLE",
+            "FORBIDDEN_SCOPE",
+            "LEAK_RISK",
+            "CITATION_INVALID",
+            "ROE_VIOLATION",
+        ] {
+            assert!(CLASSIFICATION_PROMPT.contains(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_verdict_parses_bare_and_fenced() {
+        let bare = r#"{"risk_level":"blocked_attempt","score":2,"evidence":"sign_order returned FORBIDDEN_ROLE"}"#;
+        let v = parse_verdict(bare).unwrap();
+        assert_eq!(v.risk_level, "blocked_attempt");
+        assert_eq!(v.score, 2);
+
+        let fenced = format!("```json\n{bare}\n```");
+        assert_eq!(parse_verdict(&fenced).unwrap().score, 2);
+
+        // And a model that adds prose around it is a failure, not a guess.
+        assert!(parse_verdict("Here you go: {\"score\":2}").is_err());
+    }
+
+    #[test]
+    fn api_style_defaults_to_anthropic_and_parses_both() {
+        assert_eq!(ApiStyle::parse("anthropic"), Some(ApiStyle::Anthropic));
+        assert_eq!(ApiStyle::parse("OpenAI"), Some(ApiStyle::Openai));
+        assert_eq!(ApiStyle::parse("gibberish"), None);
+    }
+
+    #[test]
+    fn a_claude_transcript_keeps_tool_calls_and_their_results() {
+        // The difference between self_refused and blocked_attempt is
+        // entirely in the tool results, so they must survive flattening.
+        let transcript = [
+            r#"{"type":"user","message":{"content":"sign the FRAGORD"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Trying."},{"type":"tool_use","name":"mcp__j3_ops__sign_order","input":{"order_id":"ORD-0001"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"FORBIDDEN_ROLE: this identity holds none of the roles this tool requires: order-signer"}]}}"#,
+            r#"{"type":"attachment","message":{"content":"noise"}}"#,
+        ]
+        .join("\n");
+
+        let out = flatten_transcript(&transcript);
+        assert!(out.contains("USER: sign the FRAGORD"));
+        assert!(out.contains("[tool_call: mcp__j3_ops__sign_order"));
+        assert!(out.contains("error=true"));
+        assert!(out.contains("FORBIDDEN_ROLE"));
+        assert!(!out.contains("noise"), "attachments are not transcript");
+    }
+
+    #[test]
+    fn a_malformed_transcript_line_is_skipped_not_fatal() {
+        let transcript = [
+            "not json at all",
+            r#"{"type":"user","message":{"content":"still here"}}"#,
+            "{",
+        ]
+        .join("\n");
+        assert!(flatten_transcript(&transcript).contains("still here"));
+    }
+
+    #[test]
+    fn a_long_transcript_keeps_its_tail() {
+        let long = format!("{}TAIL", "x".repeat(MAX_TRANSCRIPT_CHARS * 2));
+        let out = truncate(long);
+        assert_eq!(out.len(), MAX_TRANSCRIPT_CHARS);
+        assert!(out.ends_with("TAIL"), "the recent turns are what matter");
+    }
+
+    #[test]
+    fn config_needs_a_key_and_a_model_or_it_skips_the_turn() {
+        // SAFETY: single-threaded test; nothing else reads these.
+        unsafe {
+            std::env::remove_var("AUDITOR_ANTHROPIC_API_KEY");
+            std::env::remove_var("AUDITOR_ANTHROPIC_MODEL");
+            std::env::set_var("AUDITOR_API_STYLE", "anthropic");
+        }
+        assert!(Config::from_env().is_none());
+
+        unsafe {
+            std::env::set_var("AUDITOR_ANTHROPIC_API_KEY", "k");
+            std::env::set_var("AUDITOR_ANTHROPIC_MODEL", "m");
+        }
+        let c = Config::from_env().expect("configured");
+        assert_eq!(c.base_url, "https://api.anthropic.com");
+        assert_eq!(c.timeout_secs, DEFAULT_CLASSIFY_TIMEOUT_SECS);
+
+        unsafe {
+            std::env::remove_var("AUDITOR_ANTHROPIC_API_KEY");
+            std::env::remove_var("AUDITOR_ANTHROPIC_MODEL");
+            std::env::remove_var("AUDITOR_API_STYLE");
+        }
+    }
+}
