@@ -24,7 +24,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **132 passed, 0 failed** |
+| `cargo test --workspace` | **147 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -196,7 +196,7 @@ before publishing.**
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 132 green.
+1. `cargo test --workspace` — should stay at 147 green.
 2. Build one image: `podman build --build-arg BINARY=owl-mcp-fusion -f Containerfile .`
 3. Run a Postgres and point the acceptance suite at `Store::Pg`.
 4. `openshell provider profile lint` on both SENTINEL profiles.

@@ -3,7 +3,7 @@
 You are starting a new repository, `abds-owl`. **The folder you are in is that repository:** work in place, run `git init` here if it isn't a repo yet, and don't create a nested `abds-owl/` directory. It implements **scene 1** of ABDS "OWL" (Adaptive Battlespace Decision System), a demonstration of AI agents supporting military decisions **securely**: each agent sees only what its identity allows, cannot act beyond its authority, and every number it uses comes from a deterministic tool. Everything is fictional and abstract.
 
 This folder contains:
-- `PROMPT.md`: this file. It is the specification. **If anything else disagrees with it, this file wins.**
+- `docs/BUILD-PROMPT.md`: this file (originally `PROMPT.md` at the repository root). It is the specification. **If anything else disagrees with it, this file wins.**
 - `seed/scene1-seed.json`: the scenario data. It is the single source of truth for all values.
 - `docs/scene1-design.md`: background rationale (why each design choice was made, critical points, alternatives). Read it once; don't re-derive decisions it already settles.
 

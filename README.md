@@ -203,7 +203,7 @@ For the SPIFFE path, run `scripts/05-deploy-spire.sh` and
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 132 tests, including every value in section 11
+cargo test --workspace     # 147 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -387,7 +387,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 132 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 147 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 
