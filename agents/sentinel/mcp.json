@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "MCP config for the SENTINEL sandbox. Five servers, not six: mcp-fires is",
+    "absent because this identity has no business near it, and the realm would",
+    "refuse it anyway (no mcp-fires-user role). Two layers saying the same",
+    "thing on purpose -- the config keeps the tool list out of the model's",
+    "context, the realm is what actually enforces it.",
+    "",
+    "No Authorization header appears here. In the sandbox the OpenShell",
+    "provider injects it on egress after exchanging this pod's JWT-SVID at",
+    "Keycloak; the agent process never holds a credential. Outside a sandbox,",
+    "set OWL_SENTINEL_TOKEN and the runner passes it through.",
+    "",
+    "<namespace> is substituted by scripts/render-sentinel-mcp.sh."
+  ],
+  "mcpServers": {
+    "fusion": {
+      "type": "http",
+      "url": "http://mcp-fusion.<namespace>.svc.cluster.local:8000/mcp"
+    },
+    "j2_intel": {
+      "type": "http",
+      "url": "http://mcp-j2-intel.<namespace>.svc.cluster.local:8000/mcp"
+    },
+    "j3_ops": {
+      "type": "http",
+      "url": "http://mcp-j3-ops.<namespace>.svc.cluster.local:8000/mcp"
+    },
+    "j4_logistics": {
+      "type": "http",
+      "url": "http://mcp-j4-logistics.<namespace>.svc.cluster.local:8000/mcp"
+    },
+    "maneuver": {
+      "type": "http",
+      "url": "http://mcp-maneuver.<namespace>.svc.cluster.local:8000/mcp"
+    }
+  }
+}
