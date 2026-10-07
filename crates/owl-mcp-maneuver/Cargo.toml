@@ -8,6 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-owl-core.workspace = true
+owl-core = { workspace = true, features = ["postgres", "mcp"] }
 anyhow.workspace = true
 tokio.workspace = true
