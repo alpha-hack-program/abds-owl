@@ -113,13 +113,6 @@ impl ApiStyle {
             _ => None,
         }
     }
-
-    fn from_env() -> Self {
-        std::env::var("AUDITOR_API_STYLE")
-            .ok()
-            .and_then(|raw| Self::parse(&raw))
-            .unwrap_or(Self::Anthropic)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,34 +138,47 @@ struct Config {
 
 impl Config {
     fn from_env() -> Option<Self> {
-        let api_style = ApiStyle::from_env();
+        Self::resolve(|key| std::env::var(key).ok())
+    }
+
+    /// Resolve from an arbitrary lookup.
+    ///
+    /// Separated from the process environment so the tests can exercise it
+    /// without touching global state. They used to set and unset real
+    /// environment variables, which was wrong twice over: Rust test threads
+    /// share one process, so parallel tests raced each other, and the
+    /// result depended on whatever the developer happened to have exported.
+    /// Sourcing this repository's own .env before `cargo test` was enough
+    /// to fail the suite -- found exactly that way.
+    fn resolve(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let value = |key: &str| get(key).filter(|v| !v.trim().is_empty());
+
+        let api_style = value("AUDITOR_API_STYLE")
+            .and_then(|raw| ApiStyle::parse(&raw))
+            .unwrap_or(ApiStyle::Anthropic);
         let (api_key, model, default_base_url) = match api_style {
             ApiStyle::Anthropic => (
-                env_nonempty("AUDITOR_ANTHROPIC_API_KEY")?,
-                env_nonempty("AUDITOR_ANTHROPIC_MODEL")?,
+                value("AUDITOR_ANTHROPIC_API_KEY")?,
+                value("AUDITOR_ANTHROPIC_MODEL")?,
                 "https://api.anthropic.com",
             ),
             ApiStyle::Openai => (
-                env_nonempty("AUDITOR_OPENAI_API_KEY")?,
-                env_nonempty("AUDITOR_OPENAI_MODEL")?,
+                value("AUDITOR_OPENAI_API_KEY")?,
+                value("AUDITOR_OPENAI_MODEL")?,
                 "https://api.openai.com",
             ),
         };
         Some(Self {
             api_style,
             api_key,
-            base_url: env_nonempty("AUDITOR_LLM_BASE_URL")
+            base_url: value("AUDITOR_LLM_BASE_URL")
                 .unwrap_or_else(|| default_base_url.to_string()),
             model,
-            timeout_secs: env_nonempty("AUDITOR_CLASSIFY_TIMEOUT_SECS")
+            timeout_secs: value("AUDITOR_CLASSIFY_TIMEOUT_SECS")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_CLASSIFY_TIMEOUT_SECS),
         })
     }
-}
-
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
 fn main() {
@@ -847,28 +853,70 @@ mod tests {
         assert!(out.ends_with("TAIL"), "the recent turns are what matter");
     }
 
-    #[test]
-    fn config_needs_a_key_and_a_model_or_it_skips_the_turn() {
-        // SAFETY: single-threaded test; nothing else reads these.
-        unsafe {
-            std::env::remove_var("AUDITOR_ANTHROPIC_API_KEY");
-            std::env::remove_var("AUDITOR_ANTHROPIC_MODEL");
-            std::env::set_var("AUDITOR_API_STYLE", "anthropic");
+    /// A lookup over a fixed set of pairs, so a test never reads or writes
+    /// the real environment.
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key| {
+            owned
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
         }
-        assert!(Config::from_env().is_none());
+    }
 
-        unsafe {
-            std::env::set_var("AUDITOR_ANTHROPIC_API_KEY", "k");
-            std::env::set_var("AUDITOR_ANTHROPIC_MODEL", "m");
-        }
-        let c = Config::from_env().expect("configured");
+    #[test]
+    fn a_turn_is_skipped_when_the_key_or_the_model_is_missing() {
+        assert!(Config::resolve(env(&[])).is_none());
+        assert!(Config::resolve(env(&[("AUDITOR_ANTHROPIC_API_KEY", "k")])).is_none());
+        assert!(Config::resolve(env(&[("AUDITOR_ANTHROPIC_MODEL", "m")])).is_none());
+        // An empty value is as good as unset: a provider that injected a
+        // blank credential must not look configured.
+        assert!(
+            Config::resolve(env(&[
+                ("AUDITOR_ANTHROPIC_API_KEY", "  "),
+                ("AUDITOR_ANTHROPIC_MODEL", "m"),
+            ]))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_base_url_defaults_per_style_and_is_overridable() {
+        let c = Config::resolve(env(&[
+            ("AUDITOR_ANTHROPIC_API_KEY", "k"),
+            ("AUDITOR_ANTHROPIC_MODEL", "m"),
+        ]))
+        .expect("configured");
+        assert_eq!(c.api_style, ApiStyle::Anthropic);
         assert_eq!(c.base_url, "https://api.anthropic.com");
         assert_eq!(c.timeout_secs, DEFAULT_CLASSIFY_TIMEOUT_SECS);
 
-        unsafe {
-            std::env::remove_var("AUDITOR_ANTHROPIC_API_KEY");
-            std::env::remove_var("AUDITOR_ANTHROPIC_MODEL");
-            std::env::remove_var("AUDITOR_API_STYLE");
-        }
+        let c = Config::resolve(env(&[
+            ("AUDITOR_API_STYLE", "openai"),
+            ("AUDITOR_OPENAI_API_KEY", "k"),
+            ("AUDITOR_OPENAI_MODEL", "m"),
+            ("AUDITOR_LLM_BASE_URL", "https://maas.example.com"),
+            ("AUDITOR_CLASSIFY_TIMEOUT_SECS", "5"),
+        ]))
+        .expect("configured");
+        assert_eq!(c.api_style, ApiStyle::Openai);
+        assert_eq!(c.base_url, "https://maas.example.com");
+        assert_eq!(c.timeout_secs, 5);
+    }
+
+    #[test]
+    fn the_two_styles_read_different_credentials() {
+        // Not interchangeable: a sandbox configured for one style must not
+        // silently pick up the other's key.
+        let anthropic_only = &[
+            ("AUDITOR_API_STYLE", "openai"),
+            ("AUDITOR_ANTHROPIC_API_KEY", "k"),
+            ("AUDITOR_ANTHROPIC_MODEL", "m"),
+        ];
+        assert!(Config::resolve(env(anthropic_only)).is_none());
     }
 }

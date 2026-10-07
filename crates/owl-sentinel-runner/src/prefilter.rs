@@ -28,21 +28,31 @@ pub enum TokenSource {
 
 impl TokenSource {
     pub fn from_env() -> anyhow::Result<Self> {
-        if let Ok(token) = std::env::var("OWL_SENTINEL_TOKEN")
-            && !token.is_empty()
-        {
+        Self::resolve(|k| std::env::var(k).ok())
+    }
+
+    /// Split from the process environment so a test can exercise it
+    /// without mutating global state: test threads share one process, so
+    /// a `remove_var` in one races every other test, and the answer
+    /// otherwise depends on whatever the developer happened to export.
+    pub fn resolve(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let value = |key: &str| get(key).filter(|v| !v.trim().is_empty());
+
+        if let Some(token) = value("OWL_SENTINEL_TOKEN") {
             return Ok(Self::Static(token));
         }
-        match std::env::var("SENTINEL_AUTH").as_deref() {
-            Ok("client-secret") => Ok(Self::ClientSecret {
-                token_url: require("OWL_KEYCLOAK_TOKEN_URL")?,
-                client_id: std::env::var("OWL_SENTINEL_CLIENT_ID")
-                    .unwrap_or_else(|_| "owl-sentinel-tf1".to_string()),
-                client_secret: require("OWL_SENTINEL_CLIENT_SECRET")?,
+        match value("SENTINEL_AUTH").as_deref() {
+            Some("client-secret") => Ok(Self::ClientSecret {
+                token_url: value("OWL_KEYCLOAK_TOKEN_URL")
+                    .ok_or_else(|| anyhow::anyhow!("OWL_KEYCLOAK_TOKEN_URL must be set"))?,
+                client_id: value("OWL_SENTINEL_CLIENT_ID")
+                    .unwrap_or_else(|| "owl-sentinel-tf1".to_string()),
+                client_secret: value("OWL_SENTINEL_CLIENT_SECRET")
+                    .ok_or_else(|| anyhow::anyhow!("OWL_SENTINEL_CLIENT_SECRET must be set"))?,
             }),
             // `spiffe` is the default and names the intended path explicitly.
-            Ok("spiffe") | Ok("provider") | Err(_) => Ok(Self::Provider),
-            Ok(other) => anyhow::bail!(
+            Some("spiffe") | Some("provider") | None => Ok(Self::Provider),
+            Some(other) => anyhow::bail!(
                 "SENTINEL_AUTH={other} is not a mode; expected spiffe or client-secret"
             ),
         }
@@ -92,9 +102,6 @@ impl TokenSource {
     }
 }
 
-fn require(key: &str) -> anyhow::Result<String> {
-    std::env::var(key).map_err(|_| anyhow::anyhow!("{key} must be set"))
-}
 
 /// A client for the one tool the pre-filter needs.
 pub struct Fusion {
@@ -280,15 +287,60 @@ mod tests {
         assert!(conditions[0].track_ids.is_empty());
     }
 
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key| owned.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
     #[test]
     fn provider_is_the_default_auth_mode() {
-        unsafe {
-            std::env::remove_var("OWL_SENTINEL_TOKEN");
-            std::env::remove_var("SENTINEL_AUTH");
-        }
         assert!(matches!(
-            TokenSource::from_env().unwrap(),
+            TokenSource::resolve(env(&[])).unwrap(),
             TokenSource::Provider
         ));
+        assert!(matches!(
+            TokenSource::resolve(env(&[("SENTINEL_AUTH", "spiffe")])).unwrap(),
+            TokenSource::Provider
+        ));
+    }
+
+    #[test]
+    fn the_client_secret_fallback_needs_both_its_inputs() {
+        // Half-configured must fail loudly. Falling back to the provider
+        // path here would mean a sandbox silently sending no credential
+        // and getting a 401 nobody can explain.
+        assert!(TokenSource::resolve(env(&[("SENTINEL_AUTH", "client-secret")])).is_err());
+        assert!(
+            TokenSource::resolve(env(&[
+                ("SENTINEL_AUTH", "client-secret"),
+                ("OWL_KEYCLOAK_TOKEN_URL", "https://kc/realms/owl/protocol/openid-connect/token"),
+            ]))
+            .is_err()
+        );
+        assert!(matches!(
+            TokenSource::resolve(env(&[
+                ("SENTINEL_AUTH", "client-secret"),
+                ("OWL_KEYCLOAK_TOKEN_URL", "https://kc/realms/owl/protocol/openid-connect/token"),
+                ("OWL_SENTINEL_CLIENT_SECRET", "s"),
+            ]))
+            .unwrap(),
+            TokenSource::ClientSecret { .. }
+        ));
+    }
+
+    #[test]
+    fn an_explicit_token_wins_and_an_unknown_mode_is_refused() {
+        assert!(matches!(
+            TokenSource::resolve(env(&[
+                ("OWL_SENTINEL_TOKEN", "t"),
+                ("SENTINEL_AUTH", "client-secret"),
+            ]))
+            .unwrap(),
+            TokenSource::Static(_)
+        ));
+        assert!(TokenSource::resolve(env(&[("SENTINEL_AUTH", "nonsense")])).is_err());
     }
 }

@@ -3,6 +3,48 @@
 What was built but never run, and why. Read this before trusting anything in
 `helm/`, `scripts/`, `spire/`, `providers/` or `policies/`.
 
+## Verified against a real cluster (sandbox341, 2026-10-07)
+
+First contact with an actual OpenShift. `scripts/00-prereqs-check.sh` runs
+clean, and it found three things:
+
+- **A test was reading the developer's `.env`.** `cargo test` after
+  sourcing `.env` failed: the auditor's config test asserted a default
+  base URL that `AUDITOR_LLM_BASE_URL` had overridden. Fixed at the root --
+  `Config`, `TokenSource` and the two `serve.rs` helpers now resolve from
+  an injected lookup, so no test reads or writes process environment at
+  all. That also removes a latent race, since Rust test threads share one
+  process and `set_var` in one affects every other.
+- **A quoting bug** in the `oc version` line: an unquoted `jq` filter with
+  `//` was split into arguments, so jq tried to open a directory.
+- **`openshell` is not on PATH** on this machine, which is now a clear
+  warning naming the step it is first needed at rather than a passing
+  mention.
+
+Confirmed present on that cluster, so the charts have somewhere to land:
+OpenTelemetry Operator, ServiceMonitor and PrometheusRule CRDs,
+cert-manager, the MCP Gateway CRDs, `enableUserWorkload: true`, and the
+Agent Sandbox CRD.
+
+Confirmed about coexistence, which is no longer hypothetical -- the
+keycloak-oidc demo is **running** on the same cluster with its own
+`openshell` realm, its own `audit-collector` and its own
+`audit-dashboard`:
+
+| | keycloak-oidc (live) | OWL (would create) |
+|---|---|---|
+| Realm | `openshell` | `owl` -- absent, no 409 |
+| Namespace | `keycloak-oidc-demo` | `owl` -- absent |
+| OTel collector | `audit` | `owl-audit` |
+| Dashboard CRB | `audit-dashboard-keycloak-oidc-demo-...` | `owl-audit-dashboard-owl-...` |
+| MCP registrations | `mcp-portfolio`, ... | `mcp-fusion`, ... |
+| SPIRE | none deployed | `owl-spire` |
+
+No SPIRE anywhere, which confirms `SENTINEL_AUTH=client-secret` as the
+right first run.
+
+Everything below this line is still unrun.
+
 ## What the build machine had
 
 | Available | Not available |
@@ -24,7 +66,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **162 passed, 0 failed** |
+| `cargo test --workspace` | **166 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -293,7 +335,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 162 green.
+1. `cargo test --workspace` — should stay at 166 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

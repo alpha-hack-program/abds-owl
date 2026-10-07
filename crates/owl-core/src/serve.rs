@@ -29,8 +29,15 @@ use crate::error::OwlError;
 /// Where the app listens inside the pod. Loopback only: Envoy is the only
 /// way in.
 pub fn bind_address() -> SocketAddr {
-    std::env::var("BIND_ADDRESS")
-        .ok()
+    resolve_bind_address(|k| std::env::var(k).ok())
+}
+
+/// Split from the process environment so a test can exercise it without
+/// mutating global state -- test threads share one process, so a
+/// `set_var` in one races every other test, and the result depends on
+/// whatever the developer happened to export.
+fn resolve_bind_address(get: impl Fn(&str) -> Option<String>) -> SocketAddr {
+    get("BIND_ADDRESS")
         .and_then(|raw| raw.parse().ok())
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8080)))
 }
@@ -292,12 +299,14 @@ async fn snapshot(
 /// Hosts the streamable-HTTP transport will answer on. Defaults cover the
 /// in-cluster Service names and loopback; `MCP_ALLOWED_HOSTS` overrides.
 fn allowed_hosts(id: ServerId) -> Vec<String> {
-    if let Ok(raw) = std::env::var("MCP_ALLOWED_HOSTS")
-        && !raw.trim().is_empty()
-    {
+    resolve_allowed_hosts(id, |k| std::env::var(k).ok())
+}
+
+fn resolve_allowed_hosts(id: ServerId, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    if let Some(raw) = get("MCP_ALLOWED_HOSTS").filter(|r| !r.trim().is_empty()) {
         return raw.split(',').map(|s| s.trim().to_string()).collect();
     }
-    let namespace = std::env::var("POD_NAMESPACE").unwrap_or_else(|_| "owl".to_string());
+    let namespace = get("POD_NAMESPACE").unwrap_or_else(|| "owl".to_string());
     let name = id.name();
     let mut hosts = vec![
         "localhost".to_string(),
@@ -320,19 +329,50 @@ fn allowed_hosts(id: ServerId) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A lookup over fixed pairs, so no test reads or writes the real
+    /// environment.
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key| owned.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
     #[test]
     fn the_default_bind_is_loopback() {
-        // SAFETY: single-threaded test, no other thread reads the env here.
-        unsafe { std::env::remove_var("BIND_ADDRESS") };
-        assert!(bind_address().ip().is_loopback());
+        // The app must never be reachable on the pod IP: Envoy in the same
+        // pod is the only way in, and that is what makes its token and
+        // role checks unavoidable.
+        assert!(resolve_bind_address(env(&[])).ip().is_loopback());
+        assert!(
+            resolve_bind_address(env(&[("BIND_ADDRESS", "not-an-address")]))
+                .ip()
+                .is_loopback(),
+            "an unparseable override must fall back to loopback, not to 0.0.0.0"
+        );
+        assert_eq!(
+            resolve_bind_address(env(&[("BIND_ADDRESS", "127.0.0.1:9999")])).port(),
+            9999
+        );
     }
 
     #[test]
     fn allowed_hosts_cover_the_in_cluster_service_name() {
-        unsafe { std::env::remove_var("MCP_ALLOWED_HOSTS") };
-        let hosts = allowed_hosts(ServerId::Fusion);
+        let hosts = resolve_allowed_hosts(ServerId::Fusion, env(&[]));
         assert!(hosts.contains(&"mcp-fusion".to_string()));
         assert!(hosts.iter().any(|h| h.ends_with(".svc.cluster.local")));
         assert!(hosts.contains(&"127.0.0.1".to_string()));
+
+        // The namespace comes from the downward API, not a guess.
+        let hosts = resolve_allowed_hosts(ServerId::Fires, env(&[("POD_NAMESPACE", "owl-test")]));
+        assert!(hosts.contains(&"mcp-fires.owl-test.svc.cluster.local".to_string()));
+
+        // An explicit list replaces the defaults entirely.
+        let hosts = resolve_allowed_hosts(
+            ServerId::Fusion,
+            env(&[("MCP_ALLOWED_HOSTS", "a.example.com, b.example.com")]),
+        );
+        assert_eq!(hosts, ["a.example.com", "b.example.com"]);
     }
 }

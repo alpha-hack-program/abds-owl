@@ -4,12 +4,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
 say "Tools"
 need oc helm jq curl
+MISSING=0
 for tool in openshell podman; do
-  command -v "$tool" >/dev/null 2>&1 \
-    && printf '    %-10s %s\n' "$tool" "ok" \
-    || warn "${tool} is not on PATH"
+  if command -v "$tool" >/dev/null 2>&1; then
+    printf '    %-10s %s\n' "$tool" "ok"
+  else
+    warn "${tool} is not on PATH"
+    MISSING=1
+  fi
 done
-printf '    %-10s %s\n' oc "$(oc version --client -o json 2>/dev/null | jq -r .clientVersion.gitVersion // 'present')"
+if [[ "${MISSING}" -eq 1 ]]; then
+  warn "openshell is needed from step 03 onward; podman to build images. Steps 00-02 work without them."
+fi
+printf '    %-10s %s\n' oc \
+  "$(oc version --client -o json 2>/dev/null | jq -r '.clientVersion.gitVersion // "present"')"
 
 say "Cluster"
 oc whoami >/dev/null 2>&1 || die "not logged into a cluster; run 'oc login' first"
@@ -82,7 +90,17 @@ printf '    seed and realm parse\n'
 
 if command -v cargo >/dev/null 2>&1; then
   say "Rules"
-  (cd "${OWL_ROOT}" && cargo test --workspace --quiet 2>&1 | tail -3)
+  # Sum across targets: the last "test result" line belongs to whichever
+  # target finished last, which is usually an empty one.
+  TEST_OUT="$(cd "${OWL_ROOT}" && cargo test --workspace 2>&1)"
+  PASSED="$(printf '%s' "${TEST_OUT}" | awk '/^test result: ok/ {s+=$4} END {print s+0}')"
+  FAILED="$(printf '%s' "${TEST_OUT}" | grep -c '^test result: FAILED' || true)"
+  if [[ "${FAILED}" -eq 0 ]]; then
+    printf '    %s tests pass\n' "${PASSED}"
+  else
+    printf '%s\n' "${TEST_OUT}" | grep -E "^---- |^test result: FAILED" | head -20
+    die "${FAILED} test target(s) failed"
+  fi
 fi
 
 say "Ready. Next: scripts/01-deploy-keycloak.sh"
