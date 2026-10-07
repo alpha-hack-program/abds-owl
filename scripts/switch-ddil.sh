@@ -8,7 +8,7 @@
 # console map, and the last alert flagged stale. Nothing crashes -- the
 # runner keeps retrying, which is what a degraded link should look like.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
-need helm
+need helm openshell
 
 STATE="${1:-}"
 case "${STATE}" in
@@ -19,14 +19,15 @@ esac
 
 POLICY="$(mktemp)"; trap 'rm -f "${POLICY}"' EXIT
 helm template sentinel "${OWL_ROOT}/policies" \
-  --set "openshellNamespace=${OWL_NAMESPACE}" \
+  --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
   --set recipe=sentinel \
   --set "llmHost=${OWL_LLM_HOST:-api.anthropic.com}" \
   --set "mcpServers=${SERVERS}" > "${POLICY}"
 
+WORKSPACE="${OWL_SENTINEL_WORKSPACE:-sentinel}"
 say "Setting the SENTINEL policy (ddil ${STATE})"
 grep -E '^  allow_mcp' "${POLICY}" | sed 's/^/    /'
-osh policy set sentinel-tf1 --policy "${POLICY}" --wait
+openshell policy set sentinel-tf1 --policy "${POLICY}" --workspace "${WORKSPACE}" --wait
 
 if [[ "${STATE}" == "on" ]]; then
   warn "SENTINEL can no longer reach mcp-fusion. Expect no new alerts and growing track ages."

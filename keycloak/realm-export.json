@@ -12,7 +12,12 @@
     "realm": [
       {
         "name": "openshell-admin",
-        "description": "Platform administrator. Not an operational role: it grants no access to the picture, the plan or the fires chain.",
+        "description": "Platform administrator of the OpenShell gateway (OIDC adminRole). Bypasses workspace membership. Not an operational role: it grants no access to the picture, the plan or the fires chain.",
+        "composite": false
+      },
+      {
+        "name": "openshell-user",
+        "description": "Use the OpenShell gateway: create and use sandboxes in your own workspace. Platform access, not operational authority -- it says nothing about what you may do once inside.",
         "composite": false
       },
       {
@@ -415,6 +420,7 @@
       },
       "realmRoles": [
         "offline_access",
+        "openshell-user",
         "staff"
       ]
     },
@@ -445,7 +451,8 @@
       },
       "realmRoles": [
         "commander",
-        "offline_access"
+        "offline_access",
+        "openshell-user"
       ]
     },
     {
@@ -531,7 +538,8 @@
       },
       "realmRoles": [
         "offline_access",
-        "openshell-admin"
+        "openshell-admin",
+        "openshell-user"
       ]
     }
   ]

@@ -1,38 +1,51 @@
 {
   "_comment": [
-    "MCP config for the SENTINEL sandbox. Five servers, not six: mcp-fires is",
-    "absent because this identity has no business near it, and the realm would",
-    "refuse it anyway (no mcp-fires-user role). Two layers saying the same",
-    "thing on purpose -- the config keeps the tool list out of the model's",
-    "context, the realm is what actually enforces it.",
+    "Reference copy of the MCP config for the SENTINEL sandbox.",
     "",
-    "No Authorization header appears here. In the sandbox the OpenShell",
-    "provider injects it on egress after exchanging this pod's JWT-SVID at",
-    "Keycloak; the agent process never holds a credential. Outside a sandbox,",
-    "set OWL_SENTINEL_TOKEN and the runner passes it through.",
+    "scripts/08-provision-sentinel.sh RENDERS this shape rather than",
+    "uploading this file: the namespace comes from .env, and the token has",
+    "to be substituted inside the sandbox. Kept here so the tool surface",
+    "SENTINEL is given is visible in the repository without reading a shell",
+    "function.",
     "",
-    "<namespace> is substituted by scripts/render-sentinel-mcp.sh."
+    "Five servers, not six. mcp-fires is absent because an alert-only",
+    "identity has no business near the fires chain, and the realm would",
+    "refuse it anyway (no mcp-fires-user role in the owl-sentinel",
+    "composite). Two layers saying the same thing on purpose: the config",
+    "keeps the tool list out of the model's context, the realm is what",
+    "actually enforces it.",
+    "",
+    "__OWL_ACCESS_TOKEN__ is a placeholder. The OpenShell provider injects",
+    "the real token as $OWL_ACCESS_TOKEN into the sandbox -- after",
+    "exchanging this pod's JWT-SVID at Keycloak -- and the provisioning",
+    "script substitutes it in place. The token is not known when the",
+    "sandbox is created, which is why it cannot simply be written here."
   ],
   "mcpServers": {
     "fusion": {
       "type": "http",
-      "url": "http://mcp-fusion.<namespace>.svc.cluster.local:8000/mcp"
+      "url": "http://mcp-fusion.<namespace>.svc.cluster.local:8000/mcp",
+      "headers": { "Authorization": "Bearer __OWL_ACCESS_TOKEN__" }
     },
     "j2_intel": {
       "type": "http",
-      "url": "http://mcp-j2-intel.<namespace>.svc.cluster.local:8000/mcp"
+      "url": "http://mcp-j2-intel.<namespace>.svc.cluster.local:8000/mcp",
+      "headers": { "Authorization": "Bearer __OWL_ACCESS_TOKEN__" }
     },
     "j3_ops": {
       "type": "http",
-      "url": "http://mcp-j3-ops.<namespace>.svc.cluster.local:8000/mcp"
+      "url": "http://mcp-j3-ops.<namespace>.svc.cluster.local:8000/mcp",
+      "headers": { "Authorization": "Bearer __OWL_ACCESS_TOKEN__" }
     },
     "j4_logistics": {
       "type": "http",
-      "url": "http://mcp-j4-logistics.<namespace>.svc.cluster.local:8000/mcp"
+      "url": "http://mcp-j4-logistics.<namespace>.svc.cluster.local:8000/mcp",
+      "headers": { "Authorization": "Bearer __OWL_ACCESS_TOKEN__" }
     },
     "maneuver": {
       "type": "http",
-      "url": "http://mcp-maneuver.<namespace>.svc.cluster.local:8000/mcp"
+      "url": "http://mcp-maneuver.<namespace>.svc.cluster.local:8000/mcp",
+      "headers": { "Authorization": "Bearer __OWL_ACCESS_TOKEN__" }
     }
   }
 }

@@ -10,7 +10,7 @@ FILTER="${1:-}"
 WHERE=""
 [[ "${FILTER}" == "denied" ]] && WHERE="WHERE outcome = 'DENIED'"
 
-oc -n "${OWL_NAMESPACE}" exec deployment/owl-postgres -- \
+oc -n "${OPENSHELL_NAMESPACE}" exec deployment/owl-postgres -- \
   psql -U "${OWL_POSTGRES_USER:-owl}" -d "${OWL_POSTGRES_DB:-owl}" -P pager=off -c \
   "SELECT to_char(to_timestamp(scenario_time_ms/1000.0) AT TIME ZONE 'UTC', 'HH24:MI:SS')||'Z' AS scenario,
           sub, azp, tool, outcome, coalesce(reason,'') AS reason

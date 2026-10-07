@@ -282,17 +282,22 @@ pub fn demo_claims(who: &str) -> Option<Claims> {
             Some("TF-1"),
             &[],
         ),
+        // `openshell-user` is a platform role: it lets a human reach the
+        // OpenShell gateway and run a sandbox. It confers nothing
+        // operational, and only the two identities that get a sandbox hold
+        // it -- Alice and hq work from the console, which never touches
+        // OpenShell.
         "dana" => (
             "dana",
             "openshell-cli",
-            &["staff"],
+            &["staff", "openshell-user"],
             Some("TF-1"),
             &["HUMINT-RESTRICTED"],
         ),
         "bob" => (
             "bob",
             "owl-console",
-            &["commander"],
+            &["commander", "openshell-user"],
             Some("TF-1"),
             &[],
         ),

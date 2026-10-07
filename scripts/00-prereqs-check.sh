@@ -2,24 +2,43 @@
 # Check everything OWL needs before anything is deployed.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
-say "Checking tools"
+say "Tools"
 need oc helm jq curl
-command -v openshell >/dev/null 2>&1 || warn "openshell is not on PATH; steps 03 and 04 need it"
-command -v cargo >/dev/null 2>&1 || warn "cargo is not on PATH; you cannot build images here"
+for tool in openshell podman; do
+  command -v "$tool" >/dev/null 2>&1 \
+    && printf '    %-10s %s\n' "$tool" "ok" \
+    || warn "${tool} is not on PATH"
+done
+printf '    %-10s %s\n' oc "$(oc version --client -o json 2>/dev/null | jq -r .clientVersion.gitVersion // 'present')"
 
-say "Checking the cluster"
+say "Cluster"
 oc whoami >/dev/null 2>&1 || die "not logged into a cluster; run 'oc login' first"
-printf '    logged in as %s\n' "$(oc whoami)"
-printf '    cluster      %s\n' "$(oc whoami --show-server)"
+printf '    user      %s\n' "$(oc whoami)"
+printf '    server    %s\n' "$(oc whoami --show-server)"
+printf '    apps      %s\n' "$(apps_domain)"
 
-say "Checking .env"
+say "Agent Sandbox controller"
+oc get crd sandboxes.agents.x-k8s.io >/dev/null 2>&1 \
+  && printf '    sandboxes.agents.x-k8s.io present\n' \
+  || warn "the Agent Sandbox CRD was not found. OpenShell needs it; install it before step 02."
+
+say ".env"
 [[ -f "${OWL_ROOT}/.env" ]] || die "no .env; copy .env.example and fill it in"
-require_env KEYCLOAK_HOST
-printf '    namespace %s, workspace %s, realm %s\n' \
-  "${OWL_NAMESPACE}" "${OWL_WORKSPACE}" "${KEYCLOAK_REALM}"
+require_env KEYCLOAK_HOST OPENSHELL_CHART_VERSION
+printf '    namespace %s\n' "${OPENSHELL_NAMESPACE}"
+printf '    realm     %s at %s\n' "${KEYCLOAK_REALM}" "${KEYCLOAK_HOST}"
+printf '    openshell chart %s\n' "${OPENSHELL_CHART_VERSION}"
+[[ "${OPENSHELL_CHART_VERSION}" == v* ]] \
+  && warn "OPENSHELL_CHART_VERSION should have no 'v' prefix"
 
-say "Checking the seed and the realm parse"
+say "Repository data"
 jq -e . "${OWL_ROOT}/seed/scene1-seed.json" >/dev/null || die "the seed is not valid JSON"
 jq -e . "${OWL_ROOT}/keycloak/realm-export.json" >/dev/null || die "the realm export is not valid JSON"
+printf '    seed and realm parse\n'
 
-say "Ready"
+if command -v cargo >/dev/null 2>&1; then
+  say "Rules"
+  (cd "${OWL_ROOT}" && cargo test --workspace --quiet 2>&1 | tail -3)
+fi
+
+say "Ready. Next: scripts/01-deploy-keycloak.sh"

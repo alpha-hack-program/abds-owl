@@ -45,7 +45,7 @@ Async trait objects would need boxing for no benefit at two implementations.
 
 The in-memory backend exists because the acceptance tests had to be runnable.
 There is no Docker and no Postgres on the machine this was built on, so
-testcontainers was not an option. `MemStore` lets all 147 tests exercise the
+testcontainers was not an option. `MemStore` lets all 149 tests exercise the
 real dispatch path — authorization, result ids, audit rows and all — with no
 database. `PgStore` is the deployment path and is **untested**; see
 `UNVERIFIED.md`.
@@ -179,6 +179,81 @@ alert for it. The staff see the same fact through
 `get_combat_power_summary`, which flags `below_c2` per company. An FFIR that
 fired a HIGH-severity alert on a track-less condition would be noise of
 exactly the kind the pre-filter exists to prevent.
+
+---
+
+## 3b. Reuse from upstream
+
+The build prompt says to keep the architecture of
+`alpha-hack-program/openshell-demos` demo `demos/keycloak-oidc` and to keep
+its operational lessons rather than re-learn them. The first pass of this
+build reused the *patterns* (chart structure, Envoy sidecar, realm shape,
+script conventions) but skipped the platform bring-up entirely, assuming
+Keycloak and OpenShell already existed. That was wrong: this is a demo
+project, not a Rust project, and a demo that cannot be deployed proves
+nothing.
+
+What is reused now, and what it bought:
+
+| From upstream | Here | Why it matters |
+|---|---|---|
+| `demos/base/scripts/01`, `02`, `03` and `demos/keycloak-oidc/scripts/02` | `scripts/02-install-openshell.sh`, `03-connect-gateway.sh` | The gateway was simply missing. Nothing could have run. |
+| `demos/keycloak-oidc/helm/values.yaml` | `helm/openshell/values-oidc.yaml` | Carries `server.oidc` **and** `providerTokenGrants.spiffe`, which is the actual mechanism behind SENTINEL's SVID exchange. Missing it made `docs/SPIFFE.md` describe something nothing enabled. |
+| `helm/values-certmanager.yaml` | `helm/openshell/values-oidc-certmanager.yaml` | The better TLS path on a cluster that has the operator. |
+| README step 1b | `keycloak/keycloak-instance.yaml`, `scripts/01-deploy-keycloak.sh` | `rhbk-operator`, not the community operator. Plus the H2-storage warning, which is a real hazard. |
+| `scripts/03-onboard-user.sh` | `scripts/05-onboard-human.sh` | **The per-workspace rule** (below), and the real `provider refresh configure/rotate` shape. |
+| `scripts/15-provision-claude-sandbox.sh` | `scripts/05`, `08`, `lib-owl.sh` | Policy at creation time, the `__OWL_ACCESS_TOKEN__` placeholder, and the retry around the post-create cold-connection race. |
+| `images/claude-sandbox/Containerfile` | `images/staff-sandbox/`, `images/sentinel-sandbox/` | The `chmod -R a+rX /sandbox` that OpenShift requires. Without it no sandbox ever reaches Ready. |
+| `.env.example` | `.env.example` | Same variable names, so an operator who knows that demo can read this one. |
+
+### 3b.1 One workspace per identity
+
+The worst thing the first pass got wrong. It put every identity in a single
+`owl` workspace.
+
+Upstream's `03-onboard-user.sh` says, from live verification: *"Each user
+MUST get their own workspace. Workspace membership is not scoped to 'your
+own sandboxes' — a 'user'-role member of a workspace can see and act on
+every sandbox in that workspace."*
+
+In OWL that is not a tenancy nicety, it dismantles the entire scene. Dana
+and Bob in one workspace means Dana can `exec` into Bob's sandbox and run as
+Bob — and Bob holds `order-signer` and `fire-requester`. The `overreach`
+switch would have been a lie: `sign_order` would still refuse *Dana's*
+token, while Dana could trivially obtain *Bob's*.
+
+Every identity now gets its own workspace: `dana`, `bob`, `sentinel`.
+`scripts/lib-owl.sh` documents why at the top, where someone adding a
+fourth identity will see it.
+
+### 3b.2 The bearer token is explicit in the MCP config
+
+The first pass claimed the OpenShell provider injected the `Authorization`
+header transparently on egress, and shipped an `agents/sentinel/mcp.json`
+with no header at all.
+
+That is not how it works. Upstream writes
+`"Authorization": "Bearer __USER_ACCESS_TOKEN__"` into the MCP config at
+sandbox creation, then substitutes the real value *inside* the sandbox from
+the environment variable the provider sets — because the token does not
+exist until the provider is attached, and relaying it out of the sandbox and
+back has been observed to silently return empty.
+
+OWL now does the same with `__OWL_ACCESS_TOKEN__`, including upstream's
+three-attempt retry: a `sandbox exec` straight after `sandbox create` can
+silently no-op on a cold connection, and neither command has a `--wait`.
+
+### 3b.3 `openshell-user` was missing from the realm
+
+OpenShell's OIDC config maps `userRole` onto a realm role. The first pass
+never defined `openshell-user`, so no human could have reached the gateway
+at all.
+
+It is defined now and granted only to Dana and Bob — the two who get a
+sandbox. Alice and `hq` decide from the console, which authenticates against
+Keycloak directly and never touches OpenShell, so they get no platform
+access. `openshell-admin` holds platform access and nothing operational;
+`tests/realm.rs` asserts it cannot reach any of the six servers.
 
 ---
 

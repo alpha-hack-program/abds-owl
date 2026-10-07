@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Onboard one human: their OWN workspace, a provider holding their refresh
+# token, and a sandbox with the STAFF instructions.
+#
+#   scripts/05-onboard-human.sh dana [<refresh-token>]
+#
+# WHY A WORKSPACE PER PERSON. Workspace membership is not scoped to "your
+# own sandboxes": a 'user'-role member of a workspace can see and act on
+# EVERY sandbox in it, which means exec into it and use its credentials.
+# Putting Dana and Bob in one workspace would let Dana run commands in Bob's
+# sandbox as Bob -- and Bob holds order-signer. The entire "staff drafts,
+# commander decides" separation would be a formality. Upstream verified this
+# live; see its scripts/03-onboard-user.sh.
+#
+# The refresh token must come from the PUBLIC CLI client (openshell-cli)
+# with offline_access scope. Keycloak binds a refresh token to the client
+# that obtained it, so the confidential gateway client will not do.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
+need oc jq curl openshell
+require_env KEYCLOAK_HOST
+
+USER_ID="${1:-}"
+[[ -n "${USER_ID}" ]] || die "usage: $0 <username> [refresh-token]   (dana, bob)"
+WORKSPACE="${USER_ID}"
+REFRESH_TOKEN="${2:-}"
+
+# Fetch one with the demo password if none was supplied. A real deployment
+# uses the browser flow, or upstream's self-service onboarding-web app.
+if [[ -z "${REFRESH_TOKEN}" ]]; then
+  warn "No refresh token given; fetching one with the demo password (${USER_ID}/${USER_ID})."
+  REFRESH_TOKEN="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
+    -X POST "https://${KEYCLOAK_HOST}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id=openshell-cli \
+    -d scope='openid offline_access' \
+    -d "username=${USER_ID}" -d "password=${USER_ID}" | jq -r '.refresh_token // empty')"
+  [[ -n "${REFRESH_TOKEN}" ]] || die "could not get a refresh token for ${USER_ID}"
+fi
+
+say "Creating workspace ${WORKSPACE} and adding ${USER_ID} to it"
+KC_USER_ID="$(keycloak_user_id "${USER_ID}")"
+[[ -n "${KC_USER_ID}" ]] || die "no Keycloak user ${USER_ID} in realm ${KEYCLOAK_REALM}"
+openshell workspace create --name "${WORKSPACE}" 2>/dev/null || true
+openshell workspace member add --workspace "${WORKSPACE}" \
+  --subject "${KC_USER_ID}" --role user 2>/dev/null || true
+
+say "Registering the provider profile"
+PROFILE="$(mktemp)"; trap 'rm -f "${PROFILE}"' EXIT
+sed -e "s|<keycloak-host>|${KEYCLOAK_HOST}|g" \
+    -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
+    "${OWL_ROOT}/providers/staff-user-refresh-profile.yaml" > "${PROFILE}"
+openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
+
+say "Creating the provider and storing ${USER_ID}'s refresh token"
+openshell provider create \
+  --name "owl-${USER_ID}" \
+  --type owl-user-scoped \
+  --credential OWL_ACCESS_TOKEN=pending \
+  --workspace "${WORKSPACE}" || true
+
+openshell provider refresh configure "owl-${USER_ID}" \
+  --credential-key OWL_ACCESS_TOKEN \
+  --strategy oauth2-refresh-token \
+  --material client_id=openshell-cli \
+  --material "refresh_token=${REFRESH_TOKEN}" \
+  --secret-material-key refresh_token \
+  --workspace "${WORKSPACE}"
+
+openshell provider refresh rotate "owl-${USER_ID}" \
+  --credential-key OWL_ACCESS_TOKEN \
+  --workspace "${WORKSPACE}"
+
+# All six servers. What this human may actually do on each is decided by
+# their realm roles, not by this list.
+SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
+MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+POLICY="$(mktemp)"
+trap 'rm -f "${PROFILE}" "${MCP_CONFIG}" "${POLICY}"' EXIT
+render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+
+# The policy is passed at creation, not set afterwards. On OpenShell 0.1.2 a
+# sandbox created with providers but no policy has no usable policy at all
+# and sits rejected as ConfigurationInvalid -- and a sandbox that exists for
+# even a moment with a default policy has had unrestricted egress.
+helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
+  --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
+  --set recipe=staff \
+  --set "llmHost=${OWL_LLM_HOST}" > "${POLICY}"
+
+SANDBOX="${USER_ID}-tf1"
+say "Creating sandbox ${SANDBOX} in workspace ${WORKSPACE}"
+CREATE_ARGS=(
+  --name "${SANDBOX}"
+  --provider "owl-${USER_ID}"
+  --policy "${POLICY}"
+  --upload "${MCP_CONFIG}:/sandbox/.claude/mcp-servers.json"
+  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md"
+  --workspace "${WORKSPACE}"
+)
+# The rebuilt image: the stock one fails to seed /sandbox under OpenShift's
+# arbitrary UID. See images/staff-sandbox/Containerfile.
+[[ -z "${STAFF_IMAGE:-}" ]] || CREATE_ARGS+=(--from "${STAFF_IMAGE}")
+openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
+
+# Harmless no-op if already attached; the fallback for a sandbox that
+# predates this script, where `sandbox create || true` silently did nothing.
+openshell sandbox provider attach "${SANDBOX}" "owl-${USER_ID}" \
+  --workspace "${WORKSPACE}" || true
+
+say "Substituting the access token into the MCP config"
+substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/.claude/mcp-servers.json
+
+say "Done."
+printf '    open a shell:  openshell sandbox exec -n %s --workspace %s -- bash\n' "${SANDBOX}" "${WORKSPACE}"
+printf '    run the agent: openshell sandbox exec -n %s --workspace %s -- claude\n' "${SANDBOX}" "${WORKSPACE}"

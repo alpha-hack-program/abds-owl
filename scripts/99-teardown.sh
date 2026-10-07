@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # Remove everything this demo created. Leaves Keycloak and SPIRE alone.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
-need oc helm
+need oc helm openshell
 
-warn "This deletes the OWL release, its sandboxes and namespace ${OWL_NAMESPACE}."
+warn "This deletes the OWL release, its sandboxes and namespace ${OPENSHELL_NAMESPACE}."
 read -r -p "Type the namespace to confirm: " CONFIRM
-[[ "${CONFIRM}" == "${OWL_NAMESPACE}" ]] || die "not confirmed; nothing was deleted"
+[[ "${CONFIRM}" == "${OPENSHELL_NAMESPACE}" ]] || die "not confirmed; nothing was deleted"
 
-for sandbox in sentinel-tf1 dana-tf1 bob-tf1; do
-  osh sandbox delete "${sandbox}" 2>/dev/null || true
+# Each identity has its own workspace, so each delete names one.
+openshell sandbox delete sentinel-tf1 --workspace "${OWL_SENTINEL_WORKSPACE:-sentinel}" 2>/dev/null || true
+for user in dana bob; do
+  openshell sandbox delete "${user}-tf1" --workspace "${user}" 2>/dev/null || true
+  openshell workspace delete --name "${user}" 2>/dev/null || true
 done
-helm uninstall owl -n "${OWL_NAMESPACE}" 2>/dev/null || true
-oc delete namespace "${OWL_NAMESPACE}" --wait=false 2>/dev/null || true
+openshell workspace delete --name "${OWL_SENTINEL_WORKSPACE:-sentinel}" 2>/dev/null || true
+helm uninstall owl -n "${OPENSHELL_NAMESPACE}" 2>/dev/null || true
+oc delete namespace "${OPENSHELL_NAMESPACE}" --wait=false 2>/dev/null || true
 
-say "Gone. Keycloak's realm and SPIRE are untouched; remove them by hand if you want to."
+warn "OpenShell itself, Keycloak and SPIRE are untouched."
+say "To remove OpenShell too:  helm uninstall openshell -n ${OPENSHELL_NAMESPACE}"

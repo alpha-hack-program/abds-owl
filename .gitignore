@@ -2,3 +2,5 @@
 **/*.rs.bk
 .env
 .DS_Store
+# Rendered from keycloak/realm-export.json with the cluster's real hostnames.
+keycloak/realm-export.rendered.json

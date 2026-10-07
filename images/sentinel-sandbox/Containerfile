@@ -1,0 +1,35 @@
+# The SENTINEL sandbox image: the Claude Code sandbox plus the pre-filter
+# binary.
+#
+# SENTINEL runs a loop, not a chat session. `owl-sentinel-runner` polls
+# mcp-fusion, evaluates the CCIR rules itself, and only then invokes
+# `claude -p`. So the image needs both the agent harness and the runner.
+#
+# The chmod is the same OpenShift fix as images/staff-sandbox/Containerfile
+# -- see the long comment there for why it is required rather than cosmetic.
+#
+# Build (from the repository root, so the runner can be built here):
+#   podman build -t quay.io/<your-namespace>/owl-sentinel-sandbox:0.4.0 \
+#     -f images/sentinel-sandbox/Containerfile .
+#
+# Then set SENTINEL_IMAGE in .env.
+
+# Build the runner against the same toolchain as the servers.
+FROM registry.access.redhat.com/ubi9/rust-toolset:latest AS builder
+WORKDIR /build
+USER 0
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY seed/ seed/
+COPY migrations/ migrations/
+COPY keycloak/ keycloak/
+RUN cargo build --release --locked --bin owl-sentinel-runner
+
+FROM quay.io/aipcc/agentic-ci/claude-sandbox:0.4.0
+
+USER root
+COPY --from=builder /build/target/release/owl-sentinel-runner /usr/local/bin/owl-sentinel-runner
+RUN chmod 0755 /usr/local/bin/owl-sentinel-runner \
+ && mkdir -p /app/agents/sentinel \
+ && chmod -R a+rX /sandbox /app
+USER sandbox

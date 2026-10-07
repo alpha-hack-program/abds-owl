@@ -33,7 +33,7 @@ TOKEN="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
 
 mcp_call() {
   local server="$1" tool="$2" args="$3"
-  oc -n "${OWL_NAMESPACE}" exec "deployment/${server}" -c envoy -- \
+  oc -n "${OPENSHELL_NAMESPACE}" exec "deployment/${server}" -c envoy -- \
     curl -sS -X POST "http://localhost:8000/mcp" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Content-Type: application/json' \

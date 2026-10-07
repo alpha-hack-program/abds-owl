@@ -1,0 +1,73 @@
+# The Red Hat build of Keycloak (RHBK), for ABDS OWL.
+#
+# Applied by scripts/01-deploy-keycloak.sh, which substitutes
+# <cluster-apps-domain>. Follows the procedure in
+# alpha-hack-program/openshell-demos demo/keycloak-oidc README step 1b
+# (44b1312).
+#
+# Use the **rhbk-operator** package from the Red Hat Operators catalog. Not
+# the community `keycloak-operator` from Community Operators -- they are
+# different operators with different CRDs.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: keycloak
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: keycloak-og
+  namespace: keycloak
+spec:
+  targetNamespaces:
+    - keycloak
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhbk-operator
+  namespace: keycloak
+spec:
+  channel: stable-v26.6
+  name: rhbk-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  # Note that this can upgrade the operator -- and restart keycloak-0 --
+  # without warning. With the ephemeral storage below, that wipes the realm.
+  # Set to Manual for anything left running unattended.
+  installPlanApproval: Automatic
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  instances: 1
+  hostname:
+    hostname: keycloak.<cluster-apps-domain>
+  # The OpenShift Route terminates TLS, so Keycloak itself runs behind it
+  # over plain HTTP and needs to trust the forwarded headers.
+  proxy:
+    headers: xforwarded
+  http:
+    httpEnabled: true
+  #
+  # NO DATABASE IS CONFIGURED, so this runs on ephemeral in-memory H2.
+  #
+  # Any restart of keycloak-0 -- a node drain, an OOM, or an automatic
+  # operator upgrade from the Subscription above -- wipes the entire
+  # `openshell` realm with no warning. That breaks every workspace
+  # membership and every stored refresh token, and the only way back is to
+  # re-import the realm and re-run onboarding for every human.
+  #
+  # Fine for a demo you are watching. For anything left running, add a real
+  # db: block pointing at a persistent Postgres. This is upstream's warning
+  # and it is worth repeating.
+  #
+  # db:
+  #   vendor: postgres
+  #   host: keycloak-postgres
+  #   usernameSecret: { name: keycloak-db, key: username }
+  #   passwordSecret: { name: keycloak-db, key: password }

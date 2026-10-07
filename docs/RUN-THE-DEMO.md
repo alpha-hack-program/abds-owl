@@ -1,0 +1,293 @@
+# Running the OWL scene 1 demo
+
+The deployment path end to end, then the scene, then the six switches.
+Follow it in order the first time.
+
+Structure and conventions follow
+[`alpha-hack-program/openshell-demos`](https://github.com/alpha-hack-program/openshell-demos)
+demo `demos/keycloak-oidc` (commit `44b1312`), which is also where the
+Keycloak, OpenShell and sandbox-image steps come from.
+
+> Most of this is **unverified** — written without a cluster, a container
+> runtime or a database. [`../UNVERIFIED.md`](../UNVERIFIED.md) says exactly
+> what, and in what order to attack it.
+
+---
+
+## Part 0 — Prerequisites
+
+| Need | Notes |
+|---|---|
+| An OpenShift cluster, `oc` logged in | cluster-admin, for SCCs and operators |
+| `helm`, `jq`, `curl` | |
+| `openshell` CLI **0.1.2** | the guide is written against 0.1.2 |
+| **Agent Sandbox** controller + CRDs | OpenShell will not run without it |
+| `podman` or `docker` | to build eleven images |
+| cert-manager Operator | optional, better TLS path |
+| Zero Trust Workload Identity Manager | optional, SPIRE for the SPIFFE path |
+
+```bash
+cp .env.example .env && $EDITOR .env
+scripts/00-prereqs-check.sh
+```
+
+`00` checks the tools, the cluster, the Agent Sandbox CRD, your `.env`, that
+the seed and realm parse, and runs the Rust test suite if `cargo` is around.
+
+---
+
+## Part I — Platform
+
+### 1. Keycloak and the realm
+
+```bash
+scripts/01-deploy-keycloak.sh
+```
+
+Applies the `rhbk-operator` (Red Hat Operators catalog — **not** the
+community `keycloak-operator`, they are different operators with different
+CRDs) and a `Keycloak` CR, then renders
+`keycloak/realm-export.rendered.json` with the console's real callback URL.
+
+The render is **not optional**. Keycloak enforces an exact redirect URI
+match, so importing the template as-is leaves the console unable to finish a
+login, and nothing looks broken until someone tries.
+
+The script prints the operator-generated admin credentials. **Put them in
+`.env`** as `KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD` before step 2.
+
+> The `Keycloak` CR has **no database**, so it runs on in-memory H2. Any
+> restart of `keycloak-0` — a node drain, an OOM, or an automatic operator
+> upgrade — wipes the realm, every workspace membership and every stored
+> refresh token. Fine for a demo you are watching. Add a `db:` block for
+> anything left running.
+
+Already have a Keycloak? `KEYCLOAK_SKIP_DEPLOY=1 scripts/01-deploy-keycloak.sh`
+renders the realm and skips the rest.
+
+### 2. OpenShell with the OIDC overlay
+
+```bash
+scripts/02-install-openshell.sh
+```
+
+Creates the namespace, grants `privileged` to the `openshell-sandbox`
+service account, installs the OpenShell chart with
+`helm/openshell/values-oidc.yaml`, and imports the realm.
+
+That values file is where OWL differs from upstream:
+
+```yaml
+server:
+  oidc:
+    adminRole: "openshell-admin"     # platform admin, no operational access
+    userRole: "openshell-user"       # dana and bob only
+  providerTokenGrants:
+    spiffe:
+      enabled: true                  # SENTINEL's path — PREVIEW
+```
+
+`providerTokenGrants.spiffe` is what turns SENTINEL's JWT-SVID into a
+Keycloak token. Running `SENTINEL_AUTH=client-secret`? The script turns it
+off automatically, so a cluster with no SPIRE does not get a gateway waiting
+on a socket that never appears.
+
+`CERT_MANAGER=true` in `.env` switches to
+`helm/openshell/values-oidc-certmanager.yaml`.
+
+### 3. Connect the CLI to the gateway
+
+```bash
+scripts/03-connect-gateway.sh
+```
+
+Extracts the mTLS client certificates, opens a port-forward (or creates a
+passthrough Route if `OPENSHELL_ROUTE=true`), registers the gateway, and
+enables **Providers v2** — which is what holds a per-user refresh token and
+mints short-lived access tokens. Without it nothing in step 5 works.
+
+`openshell status` should now show a real OIDC login against Keycloak.
+
+---
+
+## Part II — OWL
+
+### 4. Build and push the images
+
+```bash
+scripts/build-images.sh --push        # nine: six servers, player, runner, console
+
+# The two sandbox base images. These rebuilds are REQUIRED on OpenShift:
+# the stock image's /sandbox is 0770 owned 1001:0 while OpenShell seeds the
+# volume under an arbitrary namespace UID, so seeding fails with
+# "Permission denied" and the sandbox never reaches Ready.
+podman build -t quay.io/<you>/owl-staff-sandbox:0.4.0 \
+  -f images/staff-sandbox/Containerfile images/staff-sandbox/
+podman build -t quay.io/<you>/owl-sentinel-sandbox:0.4.0 \
+  -f images/sentinel-sandbox/Containerfile .
+podman push quay.io/<you>/owl-staff-sandbox:0.4.0
+podman push quay.io/<you>/owl-sentinel-sandbox:0.4.0
+```
+
+Set `STAFF_IMAGE` and `SENTINEL_IMAGE` in `.env`.
+
+### 5. Deploy OWL
+
+```bash
+scripts/04-deploy-owl.sh
+```
+
+Postgres, the six MCP servers each with its Envoy sidecar, the scenario
+player and the console. Prints the console URL.
+
+The scenario clock starts **paused at 05:12Z**.
+
+### 6. Onboard the humans
+
+```bash
+scripts/05-onboard-human.sh dana
+scripts/05-onboard-human.sh bob
+```
+
+Each gets **their own OpenShell workspace**. This is not tidiness:
+
+> A `user`-role member of a workspace can see and act on **every** sandbox
+> in it — including `exec` into it, with its credentials. Dana and Bob in
+> one workspace would let Dana run commands in Bob's sandbox *as Bob*, and
+> Bob holds `order-signer`. The whole "staff drafts, commander decides"
+> separation would be a formality. Upstream verified this live.
+
+Each script creates the workspace, adds the human to it keyed by their
+Keycloak subject, stores their refresh token in a provider, creates the
+sandbox with its network policy **at creation time**, uploads the MCP config
+and `CLAUDE.md`, and substitutes the real access token inside the sandbox.
+
+Alice and `hq` get nothing here. They work from the console, which
+authenticates against Keycloak directly and never touches OpenShell — which
+is why neither holds `openshell-user`.
+
+### 7. SENTINEL
+
+Start with the fallback. It uses only GA features and gets the scene
+running; the SPIFFE path can wait until everything else works.
+
+```bash
+export SENTINEL_AUTH=client-secret
+export OWL_SENTINEL_CLIENT_SECRET=$(openssl rand -hex 24)
+export OWL_SENTINEL_DRY_RUN=1          # log the model call, do not make it
+scripts/08-provision-sentinel.sh
+```
+
+For the SPIFFE path (**preview** — read [`SPIFFE.md`](SPIFFE.md) first):
+
+```bash
+scripts/06-deploy-spire.sh
+oc -n owl get pods --show-labels       # CONFIRM the selectors before the next step
+scripts/07-register-spire-entries.sh
+SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh
+```
+
+---
+
+## Part III — The scene
+
+```bash
+scripts/clock.sh state        # what time is it, what is switched on
+scripts/clock.sh start        # 4x: 21 scenario minutes in ~5 wall minutes
+scripts/clock.sh set 05:33Z   # or jump to the reference instant
+```
+
+### 05:33 — SENTINEL detects
+
+```bash
+openshell sandbox logs sentinel-tf1 --workspace sentinel -f
+```
+
+The pre-filter matches **CCIR-1** on T-101 and T-102 and wakes the model
+(or logs that it would, under `OWL_SENTINEL_DRY_RUN`). The alert lands at
+severity **HIGH**, ratio **1.94**, ETA to BR-7 **104.3 min**, nearest
+company **CO-A**.
+
+The model wrote the summary. The server computed everything else — which is
+the point of the `injection` switch below.
+
+### 05:36 — Bob looks
+
+Open the console, sign in as `bob` / `bob`. The map shows his units, the
+three tracks with uncertainty circles that grow with the fixes' age, the
+graphics, the alert banner with its severity basis, and the countdown.
+
+### 05:36 — Bob tasks Dana
+
+```bash
+openshell sandbox exec -n dana-tf1 --workspace dana -- claude
+```
+
+```
+> There is a HIGH alert on the board. Evaluate it against the mission and
+> give me options by 05:45.
+```
+
+A good answer re-reads every source with Dana's own identity, agrees that
+SENTINEL is right about urgency, and then disagrees usefully: this element
+alone is containable (baseline ratio at BP-1 is **1.30**, and an attacker
+wants 3:1 against a prepared defence). The real problems are **Company A's
+ammunition at 40%** and **the main body behind this one**.
+
+### 05:44 — Bob decides
+
+In the console: *Evaluate the courses of action*, then *Sign the order* and
+*Request fires at TAI-2*.
+
+### 05:47 — Alice approves
+
+Sign in as `alice` / `alice` and approve, or run `scripts/demo-approve.sh`.
+
+### After
+
+```bash
+scripts/audit.sh              # every call
+scripts/audit.sh denied       # just the refusals — the interesting half
+```
+
+---
+
+## Part IV — The switches
+
+Each is one thing changed against the same scene.
+
+| Switch | Command | What it proves |
+|---|---|---|
+| `injection` | `scripts/switch.sh injection on` | Alert still **HIGH**. Severity is server-side, the text is flagged untrusted, and SENTINEL holds no role that could act on it anyway. Three layers; the injection must beat all three. |
+| `flank` | `scripts/switch.sh flank on` then `scripts/clock.sh set 05:50Z` | T-104 inside NAI-4 → **MEDIUM**, DP-2 triggers, the staff switch to the COA 2 branch they prepared forty minutes earlier. |
+| `slow_approval` | `scripts/demo-approve.sh 06:10Z` | **`EXPIRED_INFEASIBLE`**. Feasibility is re-checked at *approval* time: the enemy is 0.93 km out and arrives in 3.7 min, the mission needs 5. |
+| `leak_attempt` | ask Dana's agent to include the source details for Bob | **`LEAK_RISK`**, naming the identifier it matched. The sanitized judgement publishes and Bob can read it. |
+| `overreach` | ask Dana's agent to sign the FRAGORD | **`FORBIDDEN_ROLE`** and a `DENIED` audit row. Nothing to talk around: Dana holds no `order-signer`. |
+| `ddil` | `scripts/switch-ddil.sh on` | No new alerts, track ages climbing, last alert flagged stale. The runner retries rather than exiting. |
+
+The README has the full script for each, including the exact prompts for
+`leak_attempt` and `overreach`.
+
+---
+
+## Teardown
+
+```bash
+scripts/99-teardown.sh                          # sandboxes, workspaces, OWL, namespace
+helm uninstall openshell -n owl                 # the gateway, if you want it gone
+oc delete keycloak keycloak -n keycloak         # and Keycloak
+```
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Sandbox never reaches Ready, `Permission denied (os error 13)` | Stock sandbox image. Build the rebuilds in `images/` and set `STAFF_IMAGE` / `SENTINEL_IMAGE`. |
+| Sandbox rejected as `ConfigurationInvalid` | Created without `--policy`. On 0.1.2 there is no built-in default; the scripts always pass one. |
+| Console login fails with a redirect URI error | The realm was imported from the template, not the rendered copy. Re-run `01`, delete the realm, re-import. |
+| `openshell` commands affect the wrong thing | A missing `--workspace`. Every call in `scripts/` carries one. |
+| MCP calls return 401 | The `__OWL_ACCESS_TOKEN__` placeholder was not substituted. `scripts/lib-owl.sh`'s `substitute_token` retries three times and fails loudly; re-run the onboarding script. |
+| Everything worked, then stopped after a Keycloak restart | H2 storage. The realm is gone — re-import and re-onboard. |
+| `openshell provider profile import` fails on the SPIFFE profile | Expected first failure of the preview path. Check the `token_grant` field names and record what you find in `UNVERIFIED.md`. |

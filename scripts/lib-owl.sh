@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Shared setup for every OWL script.
 #
-# Sourced, not executed. Loads .env, checks the tools a script needs, and
-# provides the small helpers the rest use.
+# Sourced, not executed. Loads .env, provides the helpers the rest use, and
+# keeps the two rules upstream learned the hard way in one place:
+#
+#   1. Every `openshell` command carries --workspace. Without it you operate
+#      on the wrong workspace and the failure is silent.
+#   2. Each human gets their OWN workspace. A 'user'-role member of a
+#      workspace can see and act on every sandbox in it, so sharing one
+#      would let Dana exec into Bob's sandbox and ride his credentials --
+#      which is exactly the separation this demo exists to show.
 
 set -euo pipefail
 
@@ -16,9 +23,11 @@ if [[ -f "${OWL_ROOT}/.env" ]]; then
   set -a; source "${OWL_ROOT}/.env"; set +a
 fi
 
-: "${OWL_NAMESPACE:=owl}"
-: "${OWL_WORKSPACE:=owl}"
+# Variable names follow upstream's keycloak-oidc demo, so an operator who
+# knows that one can read these without translating.
+: "${OPENSHELL_NAMESPACE:=owl}"
 : "${KEYCLOAK_REALM:=openshell}"
+: "${OWL_LLM_HOST:=api.anthropic.com}"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -36,11 +45,41 @@ require_env() {
   done
 }
 
-# Every openshell command needs --workspace. Upstream's hardest-won lesson:
-# without it you operate on the wrong workspace and the failure is silent.
-osh() {
-  need openshell
-  openshell "$@" --workspace "${OWL_WORKSPACE}"
+# The cluster's apps domain, discovered unless .env overrides it.
+apps_domain() {
+  if [[ -n "${CLUSTER_APPS_DOMAIN:-}" ]]; then
+    printf '%s' "${CLUSTER_APPS_DOMAIN}"
+  else
+    oc get ingresses.config/cluster -o jsonpath='{.spec.domain}'
+  fi
+}
+
+# A Keycloak admin token. Prefers KEYCLOAK_ADMIN_TOKEN if exported (it is
+# short-lived and should never be persisted), otherwise logs in.
+keycloak_admin_token() {
+  if [[ -n "${KEYCLOAK_ADMIN_TOKEN:-}" ]]; then
+    printf '%s' "${KEYCLOAK_ADMIN_TOKEN}"
+    return
+  fi
+  require_env KEYCLOAK_HOST KEYCLOAK_ADMIN_USER KEYCLOAK_ADMIN_PASSWORD
+  local token
+  token="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
+    -X POST "https://${KEYCLOAK_HOST}/realms/master/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id=admin-cli \
+    -d "username=${KEYCLOAK_ADMIN_USER}" \
+    -d "password=${KEYCLOAK_ADMIN_PASSWORD}" | jq -r '.access_token // empty')"
+  [[ -n "${token}" ]] || die "could not authenticate to Keycloak as ${KEYCLOAK_ADMIN_USER}"
+  printf '%s' "${token}"
+}
+
+# A Keycloak user's internal id, which is the OIDC `sub` claim and what
+# `openshell workspace member add --subject` wants.
+keycloak_user_id() {
+  local username="$1" token
+  token="$(keycloak_admin_token)"
+  curl -sS ${KEYCLOAK_INSECURE:+-k} -H "Authorization: Bearer ${token}" \
+    "https://${KEYCLOAK_HOST}/admin/realms/${KEYCLOAK_REALM}/users?username=${username}&exact=true" \
+    | jq -r '.[0].id // empty'
 }
 
 # The scenario player's admin API, which is cluster-internal only. Reached
@@ -50,17 +89,59 @@ player_api() {
   local method="$1" path="$2" body="${3:-}"
   need oc
   local token
-  token="$(oc -n "${OWL_NAMESPACE}" get secret owl-player-admin \
+  token="$(oc -n "${OPENSHELL_NAMESPACE}" get secret owl-player-admin \
     -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d)" \
     || die "could not read the player admin token; is OWL deployed?"
   local pod
-  pod="$(oc -n "${OWL_NAMESPACE}" get pod \
+  pod="$(oc -n "${OPENSHELL_NAMESPACE}" get pod \
     -l app.kubernetes.io/name=owl-scenario-player \
     -o jsonpath='{.items[0].metadata.name}')" \
     || die "the scenario player is not running"
 
   local args=(-sS -X "${method}" -H "x-owl-admin-token: ${token}")
   [[ -n "${body}" ]] && args+=(-H 'content-type: application/json' -d "${body}")
-  oc -n "${OWL_NAMESPACE}" exec "${pod}" -- \
+  oc -n "${OPENSHELL_NAMESPACE}" exec "${pod}" -- \
     curl "${args[@]}" "http://localhost:8090${path}"
+}
+
+# Render an MCP config for a sandbox.
+#
+# The bearer token is a literal placeholder here and is substituted inside
+# the sandbox after the provider is attached, from the $OWL_ACCESS_TOKEN the
+# provider injects. Upstream's pattern, and for its reasons: the real token
+# is not known at creation time, and relaying it out of the sandbox and back
+# has been observed to silently return empty.
+render_mcp_config() {
+  local out="$1"; shift
+  local first=1
+  {
+    printf '{"mcpServers":{'
+    for server in "$@"; do
+      [[ ${first} -eq 1 ]] || printf ','
+      first=0
+      printf '"%s":{"type":"http","url":"http://%s.%s.svc.cluster.local:8000/mcp","headers":{"Authorization":"Bearer __OWL_ACCESS_TOKEN__"}}' \
+        "${server#mcp-}" "${server}" "${OPENSHELL_NAMESPACE}"
+    done
+    printf '}}'
+  } > "${out}"
+}
+
+# Substitute the real token into an uploaded MCP config, with retries.
+#
+# A `sandbox exec` immediately after `sandbox create` has been observed to
+# silently no-op on a cold connection, and neither command has a --wait. So
+# verify the substitution took rather than assuming it.
+substitute_token() {
+  local sandbox="$1" workspace="$2" path="$3"
+  local remaining
+  for attempt in 1 2 3; do
+    openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
+      bash -c "sed -i 's|__OWL_ACCESS_TOKEN__|'\"\$OWL_ACCESS_TOKEN\"'|g' ${path}" || true
+    remaining="$(openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
+      grep -o __OWL_ACCESS_TOKEN__ "${path}" 2>/dev/null || true)"
+    [[ -z "${remaining}" ]] && return 0
+    warn "token substitution did not take (attempt ${attempt}/3, the post-create cold-connection race) -- retrying"
+    sleep 2
+  done
+  die "could not substitute the access token into ${path} on ${sandbox}"
 }

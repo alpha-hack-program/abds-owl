@@ -24,7 +24,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **147 passed, 0 failed** |
+| `cargo test --workspace` | **149 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -46,8 +46,17 @@ audit trail.
 
 ### 1. Container images — **nothing was ever built**
 
-`Containerfile` and `scripts/build-images.sh` are written but have **never
-been run**: both Podman and Docker were down. Expect to debug:
+`Containerfile`, `images/staff-sandbox/Containerfile`,
+`images/sentinel-sandbox/Containerfile` and `scripts/build-images.sh` are
+written but have **never been run**: both Podman and Docker were down.
+
+The two sandbox images are the ones to build first. They are not optional
+on OpenShift — upstream confirmed live that the stock image fails to seed
+`/sandbox` under an arbitrary namespace UID — and the fix is a single
+`chmod`, so if they fail it will be for some other reason worth knowing
+early.
+
+For the nine OWL images, expect to debug:
 
 - The dummy-crate caching layer, which guesses which crates are libraries
   and which are binaries.
@@ -128,19 +137,32 @@ OpenShift; its CRDs may expect a different shape entirely.
 ### 5. OpenShell CLI interactions
 
 No `openshell` binary was available, so nothing in `scripts/` that calls it
-has run. Unconfirmed:
+has run.
 
-- `openshell provider profile lint|create` flags and the profile schema.
-- `openshell sandbox create --recipe --provider --policy --wait`.
-- `openshell sandbox cp`, `exec --detach`, `logs -f`.
-- `openshell policy set --policy --wait`, which is what the `ddil` switch
-  depends on.
-- Whether `--recipe claude-code` can run a non-Claude binary
-  (`owl-sentinel-runner`) as its main process, which
-  `scripts/08-provision-sentinel.sh` assumes.
+The command *shapes* are no longer guesses: they were taken from upstream's
+own working scripts (`demos/keycloak-oidc/scripts/03-onboard-user.sh` and
+`15-provision-claude-sandbox.sh` at `44b1312`), which run against a real
+0.1.2 gateway. So `provider profile import`, `provider create --type`,
+`provider refresh configure|rotate`, `workspace member add --subject`,
+`sandbox create --provider --policy --upload --from --detach`,
+`sandbox provider attach` and `sandbox exec -n ... --workspace` are all
+copied rather than invented.
 
-Every call does carry `--workspace`, which is upstream's own hardest-won
-lesson.
+Still unconfirmed:
+
+- `openshell policy set --policy --workspace --wait`, which the `ddil`
+  switch depends on. Upstream renders policies but only ever passes them at
+  creation; nothing upstream exercises `policy set` on a live sandbox.
+- `oauth2-client-credentials` as a `provider refresh --strategy`. Upstream
+  only uses `oauth2-refresh-token`. If it is not supported, SENTINEL's
+  client-secret fallback needs the token fetched another way — the runner
+  already supports `SENTINEL_AUTH=client-secret` fetching it itself, so the
+  fallback-of-the-fallback is one env var.
+- Whether `sandbox exec --detach` keeps `owl-sentinel-runner` alive for the
+  length of a demo, and whether its stdout reaches `sandbox logs`.
+- `workspace delete`, used by the teardown script.
+
+Every call carries `--workspace`, and no two identities share one.
 
 ### 6. Envoy configuration
 
@@ -194,12 +216,26 @@ before publishing.**
 
 ---
 
+### 11. The Keycloak CR
+
+`keycloak/keycloak-instance.yaml` follows upstream's README step 1b, but
+has never been applied. It uses in-memory H2 storage, which upstream warns
+loses the whole realm on any `keycloak-0` restart. That is a real hazard for
+an unattended demo, not a theoretical one, and the file says so inline.
+
+---
+
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 147 green.
-2. Build one image: `podman build --build-arg BINARY=owl-mcp-fusion -f Containerfile .`
-3. Run a Postgres and point the acceptance suite at `Store::Pg`.
-4. `openshell provider profile lint` on both SENTINEL profiles.
-5. Deploy with `SENTINEL_AUTH=client-secret` and `OWL_SENTINEL_DRY_RUN=1`.
-   That exercises every GA path and leaves only the preview one open.
-6. Then, and only then, try SPIFFE.
+1. `cargo test --workspace` — should stay at 149 green.
+2. Build the two sandbox images. One `chmod` each; if they fail, something
+   else is wrong and it is cheap to find out now.
+3. Build one OWL image:
+   `podman build --build-arg BINARY=owl-mcp-fusion -f Containerfile .`
+4. Run a Postgres and point the acceptance suite at `Store::Pg`.
+5. Walk `docs/RUN-THE-DEMO.md` with `SENTINEL_AUTH=client-secret` and
+   `OWL_SENTINEL_DRY_RUN=1`. That exercises every GA path — Keycloak,
+   OpenShell, the gateway, per-user workspaces, sandboxes, the MCP servers,
+   the console and every switch except the SPIFFE half of SENTINEL.
+6. Turn off the dry run and let the model write a real alert.
+7. Then, and only then, try SPIFFE.

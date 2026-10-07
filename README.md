@@ -24,7 +24,7 @@ the build specification is in [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md).
 - [The security story](#the-security-story)
 - [The cast](#the-cast)
 - [Architecture](#architecture)
-- [Running it](#running-it)
+- [Running it](#running-it) — and the full [runbook](docs/RUN-THE-DEMO.md)
 - [Walking the scene](#walking-the-scene)
 - [The six switches](#the-six-switches)
 - [The servers and their tools](#the-servers-and-their-tools)
@@ -137,6 +137,20 @@ migrations/              one schema per server, cross-reads through views
 seed/scene1-seed.json    the single source of truth for every value
 ```
 
+And the demo around it, most of it adapted from upstream:
+
+```
+helm/openshell/          OpenShell gateway: OIDC overlay + SPIFFE token grant
+helm/owl/                Postgres, the six servers + Envoy sidecars, player, console
+keycloak/                the rhbk-operator + Keycloak CR, and the realm
+policies/                sandbox network policies (the ddil switch edits one)
+providers/               OpenShell credential profiles: per-user, and SENTINEL's two
+images/                  sandbox base image rebuilds (required on OpenShift)
+spire/                   SPIRE values for the esp.owl trust domain (preview)
+scripts/                 00-08 deploy, then clock/switch/audit to drive the scene
+agents/                  the SENTINEL prompt and the STAFF CLAUDE.md
+```
+
 Three properties shape the code:
 
 1. **Nothing reads wall time.** `now()` is the scenario clock the player owns.
@@ -147,63 +161,97 @@ Three properties shape the code:
 
 ## Running it
 
+**[`docs/RUN-THE-DEMO.md`](docs/RUN-THE-DEMO.md) is the runbook.** It covers
+the whole path, the scene and the six switches, with a troubleshooting
+table. This section is the summary.
+
 ### Prerequisites
 
-- An OpenShift cluster, and `oc` logged into it
-- `helm`, `jq`, `curl`
-- A Keycloak — the Red Hat build, channel `stable-v26.6`
-- The `openshell` CLI, **v0.1.2**
-- `podman` or `docker`, to build the images
-- Optional: Red Hat's Zero Trust Workload Identity Manager, for SPIRE
+| Need | Notes |
+|---|---|
+| An OpenShift cluster, `oc` logged in | cluster-admin, for SCCs and operators |
+| `helm`, `jq`, `curl` | |
+| `openshell` CLI **0.1.2** | this guide is written against 0.1.2 |
+| **Agent Sandbox** controller + CRDs | OpenShell will not run without it |
+| `podman` or `docker` | eleven images: nine OWL, two sandbox bases |
+| cert-manager Operator | optional, the better TLS path |
+| Zero Trust Workload Identity Manager | optional, SPIRE for the SPIFFE path |
+
+Keycloak is deployed by step 1 — the Red Hat build (`rhbk-operator`,
+channel `stable-v26.6`), or point at one you already have.
 
 > **Most of the deployment path is unverified.** It was written without a
 > cluster, a container runtime or a database. Read
-> [`UNVERIFIED.md`](UNVERIFIED.md) before you start — it lists what to expect
-> and the order to tackle it in.
+> [`UNVERIFIED.md`](UNVERIFIED.md) before you start — it lists what to
+> expect and the order to tackle it in.
 
 ### Steps
 
 ```bash
-cp .env.example .env && $EDITOR .env      # cluster, Keycloak, images
+cp .env.example .env && $EDITOR .env
 
-scripts/00-prereqs-check.sh
-scripts/01-namespace-and-scc.sh
-scripts/03-deploy-keycloak-realm.sh       # imports the openshell realm
-scripts/build-images.sh --push            # nine images from one Containerfile
-scripts/02-deploy-owl.sh                  # Postgres, six servers, player, console
+scripts/00-prereqs-check.sh        # tools, cluster, CRDs, .env, and the test suite
+scripts/01-deploy-keycloak.sh      # rhbk-operator + Keycloak CR, renders the realm
+scripts/02-install-openshell.sh    # namespace, SCC, OpenShell + OIDC overlay, realm import
+scripts/03-connect-gateway.sh      # mTLS, port-forward, Providers v2
+scripts/build-images.sh --push     # nine OWL images from one Containerfile
+scripts/04-deploy-owl.sh           # Postgres, six servers, player, console
 ```
 
-`02` prints the console URL. **Add `<that URL>/callback` to the
-`owl-console` client's redirect URIs in Keycloak** — the realm export ships a
-placeholder, since the hostname is not known until the cluster says so.
+Step 1 prints the operator-generated Keycloak admin credentials — put them
+in `.env` before step 2. It also renders
+`keycloak/realm-export.rendered.json` with the console's real callback URL,
+which is **not optional**: Keycloak enforces an exact redirect URI match, so
+importing the template as-is breaks the console login and nothing looks
+wrong until someone tries.
 
-Then the humans and the watch agent:
+Then the people and the watch agent:
 
 ```bash
-scripts/04-onboard-human.sh dana          # browser login, then a sandbox
-scripts/04-onboard-human.sh bob
+scripts/05-onboard-human.sh dana   # her OWN workspace, provider, sandbox
+scripts/05-onboard-human.sh bob
 
-# SENTINEL. Start with the fallback; it uses only GA features.
-SENTINEL_AUTH=client-secret OWL_SENTINEL_CLIENT_SECRET=$(openssl rand -hex 24) \
-  scripts/07-sentinel-identity.sh
+# SENTINEL. Start with the fallback: it uses only GA features.
+export SENTINEL_AUTH=client-secret
+export OWL_SENTINEL_CLIENT_SECRET=$(openssl rand -hex 24)
 OWL_SENTINEL_DRY_RUN=1 scripts/08-provision-sentinel.sh
 ```
 
-`OWL_SENTINEL_DRY_RUN=1` runs the pre-filter and logs the model invocation it
-*would* make, without spending a token. Good for a first run, and good for
-showing that the CCIR matching is deterministic.
+**One workspace per identity, always.** A `user`-role member of an OpenShell
+workspace can see and `exec` into *every* sandbox in it. Dana and Bob
+sharing one would let Dana run commands in Bob's sandbox as Bob — and Bob
+holds `order-signer`. The separation this demo is about would be a
+formality. Upstream verified this live, and the scripts never share a
+workspace.
 
-For the SPIFFE path, run `scripts/05-deploy-spire.sh` and
-`scripts/06-register-spire-entries.sh` first, then `07` with the default
-`SENTINEL_AUTH=spiffe`. Read [`docs/SPIFFE.md`](docs/SPIFFE.md) first: it is
-**preview**, and the Keycloak half is untested upstream.
+`OWL_SENTINEL_DRY_RUN=1` runs the pre-filter and logs the model invocation
+it *would* make, without spending a token. Good for a first run, and good
+for showing that CCIR matching is deterministic.
+
+For the SPIFFE path, run `scripts/06-deploy-spire.sh`, **check the real
+sandbox pod labels**, then `scripts/07-register-spire-entries.sh` and `08`
+with `SENTINEL_AUTH=spiffe`. Read [`docs/SPIFFE.md`](docs/SPIFFE.md) first:
+it is **preview**, and the Keycloak half is untested upstream.
+
+### Two things that will bite otherwise
+
+**The sandbox base images must be rebuilt.** The stock image's `/sandbox` is
+`0770` owned `1001:0`, while OpenShell seeds that volume under an arbitrary
+namespace UID — so seeding fails with `Permission denied` and the sandbox
+never reaches Ready. `images/staff-sandbox/` and `images/sentinel-sandbox/`
+add the one `chmod` that fixes it; set `STAFF_IMAGE` and `SENTINEL_IMAGE`.
+The diagnosis is upstream's, kept rather than re-learned.
+
+**A sandbox must get its policy at creation.** On 0.1.2 a sandbox created
+with providers but no `--policy` has no usable policy at all and sits
+rejected as `ConfigurationInvalid`. Every script passes one.
 
 ### Without a cluster
 
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 147 tests, including every value in section 11
+cargo test --workspace     # 149 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -387,7 +435,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 147 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 149 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

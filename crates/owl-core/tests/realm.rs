@@ -333,3 +333,58 @@ async fn an_approver_cannot_decide_their_own_request() {
     .await;
     assert_eq!(approved["status"], "APPROVED");
 }
+
+#[test]
+fn platform_roles_confer_no_operational_authority() {
+    // openshell-admin runs the gateway and reads the audit trail. It must
+    // not be a back door into the scene: a platform administrator should not
+    // be able to see a track, draft a plan or touch the fires chain.
+    let admin = demo_claims("openshell-admin").expect("the platform admin");
+    for server in ServerId::ALL {
+        assert!(
+            !admin.has_role(&server.envoy_role()),
+            "openshell-admin can reach {}",
+            server.name()
+        );
+    }
+    assert!(!admin.has_any_role(&[
+        "staff",
+        "commander",
+        "alert-writer",
+        "j2-source-access",
+        "order-signer",
+        "fire-requester",
+        "fires-approver-tier-1-2",
+        "fires-approver-tier-3",
+    ]));
+
+    // And openshell-user is platform access only: holding it says nothing
+    // about what you may do once you are inside a sandbox.
+    let realm = realm();
+    let role = realm["roles"]["realm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "openshell-user")
+        .expect("the realm defines openshell-user");
+    assert_eq!(role["composite"], false, "openshell-user must grant nothing else");
+}
+
+#[test]
+fn only_the_two_sandbox_identities_can_reach_openshell() {
+    // Alice and hq decide from the console, which authenticates them
+    // directly against Keycloak and never touches the OpenShell gateway.
+    // Neither needs a sandbox, so neither gets platform access.
+    for (name, expected) in [
+        ("dana", true),
+        ("bob", true),
+        ("alice", false),
+        ("hq", false),
+    ] {
+        assert_eq!(
+            demo_claims(name).unwrap().has_role("openshell-user"),
+            expected,
+            "{name}"
+        );
+    }
+}

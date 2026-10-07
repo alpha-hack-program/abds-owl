@@ -1,0 +1,58 @@
+# OpenShell gateway values for ABDS OWL, with cert-manager managing TLS.
+#
+# Use instead of values-oidc.yaml when the OpenShift cert-manager Operator
+# is installed. The PKI init job still runs, in JWT-only mode, to generate
+# the Ed25519 sandbox signing keys -- do NOT set `pkiInitJob.enabled: false`.
+#
+# scripts/02-install-openshell.sh appends the namespace-specific DNS names
+# with --set. Running helm by hand means adding them yourself, especially
+# the Route FQDN: without it the TLS handshake fails.
+#
+# Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+# helm/values-certmanager.yaml (44b1312), plus the SPIFFE token grant
+# SENTINEL needs.
+
+podSecurityContext:
+  fsGroup: null
+
+securityContext:
+  runAsUser: null
+
+certManager:
+  enabled: true
+  caSecretName: openshell-ca-tls
+  # Override serverIssuerRef with --set for a Let's Encrypt ClusterIssuer on
+  # the Route's server certificate. The internal cert stays signed by the
+  # chart CA, because that is what the CLI's mTLS checks against.
+  # serverIssuerRef:
+  #   name: letsencrypt-prod
+  #   kind: ClusterIssuer
+  #   group: cert-manager.io
+  clientCaFromServerTlsSecret: true
+  certificateDuration: 8760h       # 1 year
+  certificateRenewBefore: 720h     # 30 days
+  serverDnsNames:
+    - openshell
+    - "127.0.0.1"
+    # scripts/02-install-openshell.sh appends:
+    #   [2] openshell.$OPENSHELL_NAMESPACE.svc
+    #   [3] openshell.$OPENSHELL_NAMESPACE.svc.cluster.local
+    #   [4] $ROUTE_HOST  (only when OPENSHELL_ROUTE=true)
+
+server:
+  auth:
+    allowUnauthenticatedUsers: false
+  oidc:
+    issuer: "https://<keycloak-host>/realms/openshell"
+    audience: "openshell-cli"
+    rolesClaim: "realm_access.roles"
+    adminRole: "openshell-admin"
+    userRole: "openshell-user"
+  providerTokenGrants:
+    spiffe:
+      # See values-oidc.yaml. PREVIEW -- docs/SPIFFE.md.
+      enabled: true
+      workloadApiSocketPath: "/spiffe-workload-api/spire-agent.sock"
+
+openshiftRoute:
+  enabled: true
