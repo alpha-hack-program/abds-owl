@@ -35,6 +35,9 @@ impl PowerRange {
         max: 0.0,
     };
 
+    #[allow(clippy::should_implement_trait, reason = "PowerRange addition is \
+        deliberately not std::ops::Add: a range is not a number, and making \
+        `+` work on it invites collapsing one into a scalar by accident.")]
     pub fn add(self, other: Self) -> Self {
         Self {
             nominal: self.nominal + other.nominal,

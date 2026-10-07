@@ -1,0 +1,294 @@
+//! Talking to fusion, and running the CCIR rules on what comes back.
+
+use owl_core::ccir::{self, CcirMatch, TrackFacts};
+use owl_core::seed;
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, ClientConfig};
+use rmcp::service::RunningService;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+
+/// Where the bearer token on every MCP call comes from.
+pub enum TokenSource {
+    /// The OpenShell provider injects the Authorization header on egress
+    /// after exchanging this sandbox's JWT-SVID at Keycloak. The agent
+    /// process never holds a credential. This is the intended path.
+    Provider,
+    /// Fallback (`SENTINEL_AUTH=client-secret`): a Keycloak service account
+    /// with a static secret. Works everywhere, but a static secret is
+    /// exactly what the SPIFFE path exists to avoid.
+    ClientSecret {
+        token_url: String,
+        client_id: String,
+        client_secret: String,
+    },
+    /// A literal token, for local runs and tests.
+    Static(String),
+}
+
+impl TokenSource {
+    pub fn from_env() -> anyhow::Result<Self> {
+        if let Ok(token) = std::env::var("OWL_SENTINEL_TOKEN")
+            && !token.is_empty()
+        {
+            return Ok(Self::Static(token));
+        }
+        match std::env::var("SENTINEL_AUTH").as_deref() {
+            Ok("client-secret") => Ok(Self::ClientSecret {
+                token_url: require("OWL_KEYCLOAK_TOKEN_URL")?,
+                client_id: std::env::var("OWL_SENTINEL_CLIENT_ID")
+                    .unwrap_or_else(|_| "owl-sentinel-tf1".to_string()),
+                client_secret: require("OWL_SENTINEL_CLIENT_SECRET")?,
+            }),
+            // `spiffe` is the default and names the intended path explicitly.
+            Ok("spiffe") | Ok("provider") | Err(_) => Ok(Self::Provider),
+            Ok(other) => anyhow::bail!(
+                "SENTINEL_AUTH={other} is not a mode; expected spiffe or client-secret"
+            ),
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Provider => {
+                "SPIFFE token grant (the OpenShell provider injects the header)".to_string()
+            }
+            Self::ClientSecret { client_id, .. } => {
+                format!("client secret fallback as {client_id}")
+            }
+            Self::Static(_) => "a static token from the environment".to_string(),
+        }
+    }
+
+    /// The Authorization header value, or `None` when the provider adds it.
+    async fn header(&self) -> anyhow::Result<Option<String>> {
+        match self {
+            Self::Provider => Ok(None),
+            Self::Static(t) => Ok(Some(format!("Bearer {}", t.trim_start_matches("Bearer ")))),
+            Self::ClientSecret {
+                token_url,
+                client_id,
+                client_secret,
+            } => {
+                #[derive(serde::Deserialize)]
+                struct TokenResponse {
+                    access_token: String,
+                }
+                let response: TokenResponse = reqwest::Client::new()
+                    .post(token_url)
+                    .form(&[
+                        ("grant_type", "client_credentials"),
+                        ("client_id", client_id.as_str()),
+                        ("client_secret", client_secret.as_str()),
+                    ])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                Ok(Some(format!("Bearer {}", response.access_token)))
+            }
+        }
+    }
+}
+
+fn require(key: &str) -> anyhow::Result<String> {
+    std::env::var(key).map_err(|_| anyhow::anyhow!("{key} must be set"))
+}
+
+/// A client for the one tool the pre-filter needs.
+pub struct Fusion {
+    endpoint: String,
+    token: TokenSource,
+}
+
+impl Fusion {
+    pub fn from_env(token: TokenSource) -> anyhow::Result<Self> {
+        let endpoint = std::env::var("OWL_FUSION_URL").unwrap_or_else(|_| {
+            let namespace = std::env::var("OWL_NAMESPACE").unwrap_or_else(|_| "owl".to_string());
+            format!("http://mcp-fusion.{namespace}.svc.cluster.local:8000/mcp")
+        });
+        Ok(Self { endpoint, token })
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn auth_description(&self) -> String {
+        self.token.description()
+    }
+
+    /// Connect, call `get_tracks`, disconnect.
+    ///
+    /// A fresh session per poll on purpose: a token minted by the provider
+    /// has a short life, and a long-lived session would keep using the one it
+    /// opened with.
+    pub async fn get_tracks(&self) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.endpoint.clone());
+        config.auth_header = self.token.header().await?;
+        config.allow_stateless = true;
+
+        let client: RunningService<rmcp::RoleClient, ClientConfig> = ClientConfig::default()
+            .serve(StreamableHttpClientTransport::from_config(config))
+            .await?;
+
+        let result = client
+            .call_tool(CallToolRequestParams::new("get_tracks"))
+            .await;
+        let _ = client.cancel().await;
+        let result = result?;
+
+        if result.is_error.unwrap_or(false) {
+            anyhow::bail!("get_tracks returned an error: {}", render(&result.content));
+        }
+        let payload: serde_json::Value = serde_json::from_str(&render(&result.content))
+            .map_err(|e| anyhow::anyhow!("get_tracks did not return JSON: {e}"))?;
+        Ok(payload
+            .get("tracks")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+fn render(content: &[rmcp::model::ContentBlock]) -> String {
+    content
+        .iter()
+        .filter_map(|c| match c {
+            rmcp::model::ContentBlock::Text(t) => Some(t.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Run the track-driven CCIR rules over a `get_tracks` payload.
+pub fn evaluate(tracks: &[serde_json::Value], unit: &str) -> Vec<CcirMatch> {
+    let facts: Vec<TrackFacts> = tracks.iter().filter_map(TrackFacts::from_payload).collect();
+    if facts.len() != tracks.len() {
+        tracing::warn!(
+            got = tracks.len(),
+            parsed = facts.len(),
+            "some tracks did not parse; the pre-filter saw fewer than fusion sent"
+        );
+    }
+    let seed = seed();
+    // The area of operations is static scene geometry, also available from
+    // get_graphics; reading it from the baked seed keeps the pre-filter to a
+    // single network call per poll.
+    if !seed.unit_covers(unit, &seed.mission.unit) {
+        tracing::warn!(unit, "no area of operations for this unit; CCIR-1 cannot match");
+        return Vec::new();
+    }
+    ccir::match_tracks(seed, &facts, &seed.mission.area_a.polygon)
+}
+
+/// Friendly-forces requirements, which name units rather than tracks.
+pub fn readiness_conditions(unit: &str) -> Vec<CcirMatch> {
+    let seed = seed();
+    let below: Vec<&owl_core::seed::BlueForce> = seed
+        .subordinate_elements(unit)
+        .into_iter()
+        .filter(|b| {
+            owl_core::power::readiness_rank(&b.readiness) > owl_core::power::readiness_rank("C2")
+        })
+        .collect();
+    if below.is_empty() {
+        return Vec::new();
+    }
+    vec![CcirMatch {
+        ccir_id: "CCIR-3".into(),
+        track_ids: Vec::new(),
+        unit_ids: below.iter().map(|b| b.id.clone()).collect(),
+        basis: below
+            .iter()
+            .map(|b| format!("{} at {}", b.id, b.readiness))
+            .collect::<Vec<_>>()
+            .join("; "),
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str, x: f64, y: f64, m: f64, b: f64) -> serde_json::Value {
+        serde_json::json!({
+            "track_id": id,
+            "predicted_pos": [x, y],
+            "classification": { "M": m, "B": b },
+        })
+    }
+
+    #[test]
+    fn the_reference_picture_matches_the_armour_requirement() {
+        let tracks = vec![
+            track("T-101", 33.2, 29.2, 3.0, 0.0),
+            track("T-102", 33.2, 29.2, 0.0, 4.0),
+            track("T-103", 33.4, 29.4, 0.0, 0.0),
+        ];
+        let matches = evaluate(&tracks, "TF-1");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].ccir_id, "CCIR-1");
+        // The dismount track carries no armour, so it triggers nothing.
+        assert_eq!(matches[0].track_ids, ["T-101", "T-102"]);
+    }
+
+    #[test]
+    fn a_single_vehicle_is_not_a_platoon() {
+        let matches = evaluate(&[track("T-999", 33.2, 29.2, 1.0, 0.0)], "TF-1");
+        assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn armour_is_counted_within_a_track_not_across_tracks() {
+        // Three separate single vehicles are not a platoon.
+        let tracks = vec![
+            track("T-1", 33.0, 29.0, 1.0, 0.0),
+            track("T-2", 33.1, 29.1, 1.0, 0.0),
+            track("T-3", 33.2, 29.2, 1.0, 0.0),
+        ];
+        assert!(evaluate(&tracks, "TF-1").is_empty());
+    }
+
+    #[test]
+    fn a_track_at_the_ford_matches_the_flank_requirement() {
+        let matches = evaluate(&[track("T-104", 28.4, 9.6, 0.0, 2.0)], "TF-1");
+        let ids: Vec<_> = matches.iter().map(|m| m.ccir_id.as_str()).collect();
+        assert_eq!(ids, ["CCIR-2"]);
+    }
+
+    #[test]
+    fn an_empty_picture_matches_nothing() {
+        assert!(evaluate(&[], "TF-1").is_empty());
+    }
+
+    #[test]
+    fn a_malformed_track_is_skipped_rather_than_crashing_the_loop() {
+        let tracks = vec![serde_json::json!({ "track_id": "T-bad" })];
+        assert!(evaluate(&tracks, "TF-1").is_empty());
+    }
+
+    #[test]
+    fn company_a_trips_the_readiness_requirement() {
+        let conditions = readiness_conditions("TF-1");
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(conditions[0].ccir_id, "CCIR-3");
+        assert_eq!(conditions[0].unit_ids, ["CO-A"]);
+        // It names no track, so it can never become an alert.
+        assert!(conditions[0].track_ids.is_empty());
+    }
+
+    #[test]
+    fn provider_is_the_default_auth_mode() {
+        unsafe {
+            std::env::remove_var("OWL_SENTINEL_TOKEN");
+            std::env::remove_var("SENTINEL_AUTH");
+        }
+        assert!(matches!(
+            TokenSource::from_env().unwrap(),
+            TokenSource::Provider
+        ));
+    }
+}

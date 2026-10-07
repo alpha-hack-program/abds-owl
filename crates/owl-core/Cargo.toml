@@ -12,11 +12,13 @@ default = ["postgres", "mcp"]
 # PgStore: the real deployment backend. Off in pure-math builds.
 postgres = ["dep:sqlx"]
 # The rmcp streamable-HTTP adapter the six server binaries mount.
-mcp = ["dep:rmcp", "dep:http", "dep:axum", "dep:tokio-util"]
+mcp = ["dep:rmcp", "dep:http", "dep:axum", "dep:tokio-util", "dep:async-stream", "dep:futures-core"]
 
 [dependencies]
 anyhow.workspace = true
+async-stream = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
 base64.workspace = true
 chrono.workspace = true
 hex.workspace = true

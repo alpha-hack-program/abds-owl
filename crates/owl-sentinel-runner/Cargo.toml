@@ -1,0 +1,23 @@
+[package]
+name = "owl-sentinel-runner"
+description = "ABDS OWL SENTINEL runner: a deterministic CCIR pre-filter that wakes a model only when the picture matches, inside its own OpenShell sandbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# The runner needs the rules, not a database or a server transport.
+owl-core.workspace = true
+anyhow.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = [
+    "client",
+    "transport-streamable-http-client-reqwest",
+] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

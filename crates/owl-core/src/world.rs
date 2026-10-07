@@ -343,7 +343,7 @@ impl World {
     pub fn area_for_unit(&self, unit: &str) -> Option<&[Pos]> {
         self.seed
             .unit_covers(unit, &self.seed.mission.unit)
-            .then(|| self.seed.mission.area_a.polygon.as_slice())
+            .then_some(self.seed.mission.area_a.polygon.as_slice())
     }
 
     pub fn switch_on(&self, name: &str) -> bool {

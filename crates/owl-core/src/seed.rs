@@ -210,8 +210,9 @@ pub struct MapInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioClockSeed {
-    pub start: String,
-    pub reference_time_for_tests: String,
+    pub start: ScenarioTime,
+    /// 05:33Z: the instant every value in the acceptance table is quoted at.
+    pub reference_time_for_tests: ScenarioTime,
     pub default_speed_factor: f64,
 }
 

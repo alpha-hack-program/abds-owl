@@ -1,0 +1,17 @@
+[package]
+name = "owl-scenario-player"
+description = "ABDS OWL scenario player: owns the scenario clock, releases the seed on schedule and drives the demo switches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core = { workspace = true, features = ["postgres", "mcp"] }
+anyhow.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

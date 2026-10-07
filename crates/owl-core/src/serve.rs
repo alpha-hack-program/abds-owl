@@ -138,6 +138,7 @@ impl ServerHandler for OwlMcpServer {
 /// Serve one MCP server over streamable HTTP until the process is stopped.
 pub async fn run(id: ServerId, engine: Engine) -> anyhow::Result<()> {
     let addr = bind_address();
+    let engine_for_events = engine.clone();
     let handler = OwlMcpServer::new(engine, id);
 
     let service: StreamableHttpService<OwlMcpServer, LocalSessionManager> =
@@ -149,15 +150,143 @@ pub async fn run(id: ServerId, engine: Engine) -> anyhow::Result<()> {
             StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts(id)),
         );
 
-    let app = axum::Router::new()
+    let mut app = axum::Router::new()
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         .route("/readyz", axum::routing::get(|| async { "ok" }))
         .nest_service("/mcp", service);
+
+    // The map needs push, and MCP is request/response. Fusion carries an SSE
+    // stream for the console; it is not an MCP tool and no agent uses it.
+    if id == ServerId::Fusion {
+        app = app.merge(events_router(engine_for_events));
+    }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(server = id.name(), %addr, "listening (loopback only; Envoy is the way in)");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// `GET /events`: the console's map feed.
+///
+/// Authenticated with the console user's own token, and scoped by it: the
+/// stream carries only what that identity could have fetched through a tool.
+/// Agents do not use this — they poll, or they are woken by the runner.
+fn events_router(engine: Engine) -> axum::Router {
+    use axum::extract::State;
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_core::Stream;
+
+    async fn stream(
+        State(engine): State<Engine>,
+        headers: http::HeaderMap,
+    ) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, axum::http::StatusCode>
+    {
+        let claims = headers
+            .get(http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| Claims::decode_unverified(raw).ok())
+            .ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+        if !claims.has_role(&ServerId::Fusion.envoy_role()) {
+            return Err(axum::http::StatusCode::FORBIDDEN);
+        }
+
+        let interval = std::time::Duration::from_millis(1000);
+        let s = async_stream::stream! {
+            let mut ticker = tokio::time::interval(interval);
+            let mut seen_events: std::collections::BTreeSet<String> = Default::default();
+            let mut seen_tracks: std::collections::BTreeSet<String> = Default::default();
+            let mut seen_alerts: std::collections::BTreeMap<String, String> = Default::default();
+            loop {
+                ticker.tick().await;
+                let Ok(payload) = snapshot(
+                    &engine, &claims, &mut seen_events, &mut seen_tracks, &mut seen_alerts,
+                ).await else {
+                    continue;
+                };
+                yield Ok(Event::default().event("tick").data(payload.to_string()));
+            }
+        };
+        Ok(Sse::new(s).keep_alive(KeepAlive::default()))
+    }
+
+    axum::Router::new()
+        .route("/events", axum::routing::get(stream))
+        .with_state(engine)
+}
+
+/// One frame of the map feed: the clock, plus whatever is new since the last
+/// frame.
+async fn snapshot(
+    engine: &Engine,
+    claims: &Claims,
+    seen_events: &mut std::collections::BTreeSet<String>,
+    seen_tracks: &mut std::collections::BTreeSet<String>,
+    seen_alerts: &mut std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<serde_json::Value> {
+    let now = engine.store.now().await?;
+    let world = crate::world::World::load(engine.seed, &engine.store).await?;
+
+    let new_events: Vec<serde_json::Value> = world
+        .events
+        .iter()
+        .filter(|e| seen_events.insert(e.id().to_string()))
+        .map(|e| e.to_payload())
+        .collect();
+    let new_tracks: Vec<serde_json::Value> = world
+        .tracks
+        .iter()
+        .filter(|t| seen_tracks.insert(t.id().to_string()))
+        .map(|t| t.to_payload(engine.seed))
+        .collect();
+
+    // Tracks the console already has still move, so every frame carries the
+    // current dead-reckoned position and age of all of them.
+    let positions: Vec<serde_json::Value> = world
+        .tracks
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "track_id": t.id(),
+                "predicted_pos": <[f64; 2]>::from(t.predicted_pos),
+                "grid": t.predicted_pos.grid(),
+                "age_min": crate::geometry::round_minutes(t.age_min),
+                "pid": t.seed.pid,
+            })
+        })
+        .collect();
+
+    let alerts = engine
+        .store
+        .list_records(crate::store::RecordKind::Alert)
+        .await
+        .unwrap_or_default();
+    let changed_alerts: Vec<serde_json::Value> = alerts
+        .into_iter()
+        .filter(|r| {
+            claims.in_scope(engine.seed, r.unit.as_deref().unwrap_or(""))
+                && claims.has_any_role(crate::authz::STAFF_OR_COMMANDER)
+        })
+        .filter(|r| {
+            let stamp = r.body["updated_at"].to_string();
+            seen_alerts.insert(r.id.clone(), stamp.clone()) != Some(stamp)
+        })
+        .map(|mut r| {
+            let age = now.minutes_since(r.scenario_time);
+            r.body["age_min"] = serde_json::json!(crate::geometry::round_minutes(age));
+            r.body["stale"] = serde_json::json!(age > 20.0);
+            r.body
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "now": now,
+        "events": new_events,
+        "tracks": new_tracks,
+        "track_positions": positions,
+        "alerts": changed_alerts,
+        "switches": world.switches,
+    }))
 }
 
 /// Hosts the streamable-HTTP transport will answer on. Defaults cover the

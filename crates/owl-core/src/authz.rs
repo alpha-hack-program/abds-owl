@@ -241,7 +241,7 @@ pub fn expand_composites(roles: &[&str]) -> BTreeSet<String> {
                 .map(String::from));
             }
             "staff" => {
-                out.extend(MCP_SERVERS.map(|s| server_role(s)));
+                out.extend(MCP_SERVERS.map(server_role));
                 out.extend(
                     [
                         "j2-source-access",
@@ -254,7 +254,7 @@ pub fn expand_composites(roles: &[&str]) -> BTreeSet<String> {
                 );
             }
             "commander" => {
-                out.extend(MCP_SERVERS.map(|s| server_role(s)));
+                out.extend(MCP_SERVERS.map(server_role));
                 out.extend(
                     [
                         "coa-drafter",
