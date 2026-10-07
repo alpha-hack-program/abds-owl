@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABDS OWL — ops console</title>
+<style>
+  /* Function over styling, deliberately. Blue for friendly and red for
+     hostile are the domain's own convention, not a palette choice; shape and
+     label carry the same information for anyone who cannot separate them. */
+  :root {
+    --bg: #11151a; --panel: #1a2029; --line: #2b3440; --text: #e6edf3;
+    --dim: #9aa7b4; --blue: #5aa9ff; --red: #ff6b6b; --amber: #ffb648;
+    --green: #5ad18a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
+    padding: .6rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .08em; }
+  header .tagline { color: var(--dim); font-size: 12px; }
+  header .spacer { flex: 1; }
+  #whoami { color: var(--dim); font-size: 12px; }
+  main { display: grid; grid-template-columns: minmax(420px, 1fr) minmax(360px, 460px); gap: 1rem; padding: 1rem; align-items: start; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 0 0 .5rem; }
+  svg { width: 100%; height: auto; display: block; background: #0d1117; border-radius: 4px; }
+  .banner { border-left: 4px solid var(--dim); padding: .5rem .75rem; margin-bottom: .5rem; background: #0d1117; border-radius: 4px; }
+  .banner.HIGH { border-left-color: var(--red); }
+  .banner.MEDIUM { border-left-color: var(--amber); }
+  .banner.LOW { border-left-color: var(--green); }
+  .sev { font-weight: 700; letter-spacing: .08em; }
+  .sev.HIGH { color: var(--red); } .sev.MEDIUM { color: var(--amber); } .sev.LOW { color: var(--green); }
+  .model-generated { color: var(--dim); font-style: italic; }
+  .label { color: var(--dim); }
+  .countdown { font-size: 22px; font-weight: 700; }
+  .countdown.urgent { color: var(--amber); }
+  .countdown.past { color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: .25rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 400; }
+  button {
+    font: inherit; color: var(--text); background: #243041; border: 1px solid var(--line);
+    border-radius: 4px; padding: .4rem .7rem; cursor: pointer; margin: .15rem .3rem .15rem 0;
+  }
+  button:hover:not(:disabled) { background: #2e3c50; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #0d1117; padding: .5rem; border-radius: 4px; max-height: 20rem; overflow: auto; font-size: 12px; margin: .4rem 0 0; }
+  .err { color: var(--red); } .ok { color: var(--green); }
+  .stale { color: var(--amber); }
+  .legend { color: var(--dim); font-size: 12px; display: flex; gap: .9rem; flex-wrap: wrap; margin-top: .4rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ABDS OWL</h1>
+  <span class="tagline">Decision advantage at the speed of the battlespace.</span>
+  <span class="spacer"></span>
+  <span id="clock" class="label">--:--Z</span>
+  <span id="whoami">not signed in</span>
+  <a href="/login"><button id="loginBtn">Sign in</button></a>
+  <a href="/logout"><button>Sign out</button></a>
+</header>
+
+<main>
+  <section>
+    <h2>Situation — AREA A</h2>
+    <svg id="map" viewBox="0 0 400 400" role="img" aria-label="Tactical map of AREA A"></svg>
+    <div class="legend">
+      <span>■ friendly (blue)</span>
+      <span>▲ hostile track (red)</span>
+      <span>○ uncertainty / direct-fire envelope</span>
+      <span>◆ high-value asset</span>
+      <span>⬡ NAI</span>
+      <span>✱ TAI</span>
+      <span>▬ phase line</span>
+    </div>
+    <div id="mapStatus" class="label"></div>
+  </section>
+
+  <div style="display:grid; gap:1rem">
+    <section>
+      <h2>Alerts</h2>
+      <div id="alerts" class="label">none</div>
+    </section>
+
+    <section>
+      <h2>Latest decision time</h2>
+      <div id="countdown" class="countdown label">—</div>
+      <div id="countdownBasis" class="label"></div>
+      <button onclick="evaluateCoas()">Evaluate the courses of action</button>
+    </section>
+
+    <section>
+      <h2>Course of action package</h2>
+      <div id="coas" class="label">Not evaluated yet.</div>
+    </section>
+
+    <section>
+      <h2>Decide</h2>
+      <div>
+        <button id="btnSign" onclick="signOrder()" disabled>Sign the order</button>
+        <button id="btnFire" onclick="requestFires()" disabled>Request fires at TAI-2</button>
+        <button id="btnApprove" onclick="approveFires()" disabled>Approve the fire request</button>
+      </div>
+      <div id="decideNote" class="label"></div>
+      <pre id="out">Sign in to begin.</pre>
+    </section>
+  </div>
+</main>
+
+<script>
+/* The console holds no authority of its own: every button below is one MCP
+   tool call carrying the signed-in human's own token. A greyed-out button is
+   a convenience, not a control — the server refuses regardless. */
+
+const MAP_KM = 40, VIEW = 400;
+const x = km => km * (VIEW / MAP_KM);
+const y = km => VIEW - km * (VIEW / MAP_KM);   // origin south-west
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let me = null, graphics = null, blue = [], tracks = new Map(), alerts = new Map();
+let deadline = null, deadlineBasis = '', scenarioNow = null, lastOrderId = null, lastRequestId = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined
+    ? {}
+    : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const text = await r.text();
+  let payload; try { payload = JSON.parse(text); } catch { payload = { text }; }
+  return { ok: r.ok, status: r.status, payload };
+}
+const call = (server, tool, args = {}) => api(`/api/call/${server}/${tool}`, args);
+
+function show(result, what) {
+  const out = document.getElementById('out');
+  const failed = !result.ok;
+  out.className = failed ? 'err' : 'ok';
+  out.textContent = `${what}: ${failed ? 'REFUSED' : 'OK'}\n` + JSON.stringify(result.payload, null, 2);
+  return !failed;
+}
+
+/* ------------------------------------------------------------------ map */
+
+function drawMap() {
+  const p = [];
+  // Grid every 2 km, matching the A-T / 1-20 labels the tools report.
+  for (let k = 0; k <= MAP_KM; k += 2) {
+    p.push(`<line x1="${x(k)}" y1="0" x2="${x(k)}" y2="${VIEW}" stroke="#1b2430" stroke-width="0.5"/>`);
+    p.push(`<line x1="0" y1="${y(k)}" x2="${VIEW}" y2="${y(k)}" stroke="#1b2430" stroke-width="0.5"/>`);
+  }
+  if (graphics) {
+    const g = graphics;
+    if (g.area_of_operations) {
+      const pts = g.area_of_operations.polygon.map(([a, b]) => `${x(a)},${y(b)}`).join(' ');
+      p.push(`<polygon points="${pts}" fill="#5aa9ff10" stroke="#5aa9ff" stroke-width="1" stroke-dasharray="4 3"/>`);
+    }
+    for (const pl of g.phase_lines ?? []) {
+      const [[x1, y1], [x2, y2]] = pl.line;
+      p.push(`<line x1="${x(x1)}" y1="${y(y1)}" x2="${x(x2)}" y2="${y(y2)}" stroke="#ffb648" stroke-width="1.5"/>`);
+      p.push(`<text x="${x(x1) + 4}" y="${y(y1) - 4}" fill="#ffb648" font-size="8">${esc(pl.id)}</text>`);
+    }
+    for (const n of g.named_areas_of_interest ?? []) {
+      p.push(`<circle cx="${x(n.pos[0])}" cy="${y(n.pos[1])}" r="${x(n.radius_km)}" fill="none" stroke="#9aa7b4" stroke-width="1" stroke-dasharray="2 3"/>`);
+      p.push(`<text x="${x(n.pos[0]) + 2}" y="${y(n.pos[1]) - x(n.radius_km) - 2}" fill="#9aa7b4" font-size="8">${esc(n.id)}</text>`);
+    }
+    for (const t of g.target_areas_of_interest ?? []) {
+      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1])}" fill="#ffb648" font-size="11" text-anchor="middle">✱</text>`);
+      p.push(`<text x="${x(t.pos[0]) + 6}" y="${y(t.pos[1]) + 3}" fill="#ffb648" font-size="8">${esc(t.id)}</text>`);
+    }
+    for (const nfa of g.no_fire_areas ?? []) {
+      p.push(`<circle cx="${x(nfa.center[0])}" cy="${y(nfa.center[1])}" r="${x(nfa.radius_km)}" fill="#ffffff14" stroke="#ffffff66" stroke-width="1"/>`);
+      p.push(`<text x="${x(nfa.center[0]) + 4}" y="${y(nfa.center[1]) - 4}" fill="#ffffff99" font-size="8">${esc(nfa.id)}</text>`);
+    }
+    for (const bp of g.battle_positions ?? []) {
+      p.push(`<text x="${x(bp.pos[0]) + 5}" y="${y(bp.pos[1]) - 6}" fill="#5aa9ff99" font-size="8">${esc(bp.id)}</text>`);
+    }
+  }
+  for (const h of (graphics?.high_value_assets ?? mission?.high_value_assets ?? [])) {
+    p.push(`<text x="${x(h.pos[0])}" y="${y(h.pos[1]) + 4}" fill="#5ad18a" font-size="11" text-anchor="middle">◆</text>`);
+    p.push(`<text x="${x(h.pos[0]) + 6}" y="${y(h.pos[1]) + 10}" fill="#5ad18a" font-size="8">${esc(h.id)}</text>`);
+  }
+  for (const b of blue) {
+    p.push(`<rect x="${x(b.pos[0]) - 4}" y="${y(b.pos[1]) - 4}" width="8" height="8" fill="#5aa9ff"/>`);
+    p.push(`<text x="${x(b.pos[0]) + 7}" y="${y(b.pos[1]) + 3}" fill="#5aa9ff" font-size="8">${esc(b.unit_id)} ${esc(b.readiness)}</text>`);
+  }
+  for (const t of tracks.values()) {
+    const [tx, ty] = t.predicted_pos;
+    // The circle grows with the track's own age: an old fix is a wider guess.
+    const r = Math.max(3, x(3.0 + (t.age_min ?? 0) / 60 * 15));
+    p.push(`<circle cx="${x(tx)}" cy="${y(ty)}" r="${r}" fill="#ff6b6b14" stroke="#ff6b6b55" stroke-width="1"/>`);
+    p.push(`<text x="${x(tx)}" y="${y(ty) + 4}" fill="#ff6b6b" font-size="12" text-anchor="middle">▲</text>`);
+    const stale = (t.age_min ?? 0) > 10;
+    p.push(`<text x="${x(tx) + 7}" y="${y(ty) + 3}" fill="${stale ? '#ffb648' : '#ff6b6b'}" font-size="8">${esc(t.track_id)} ${(t.age_min ?? 0).toFixed(0)}m${stale ? ' STALE' : ''}</text>`);
+  }
+  document.getElementById('map').innerHTML = p.join('');
+}
+
+/* --------------------------------------------------------------- panels */
+
+function renderAlerts() {
+  const el = document.getElementById('alerts');
+  if (!alerts.size) { el.innerHTML = '<span class="label">none</span>'; return; }
+  el.innerHTML = [...alerts.values()].map(a => {
+    const b = a.severity_basis ?? {};
+    return `<div class="banner ${esc(a.severity)}">
+      <div><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span>
+        ${esc(a.alert_id)} · ${esc(a.ccir_id)} · raised by ${esc(a.raised_by)} at ${esc(a.raised_at)}
+        ${a.stale ? '<span class="stale">· STALE</span>' : ''}</div>
+      <div class="label">tracks ${esc((a.track_ids ?? []).join(', '))}
+        · ratio ${esc(b.ratio)} vs ${esc(b.nearest_company)}
+        · ETA ${esc(b.hva1)} ${esc(b.eta_hva1_min)} min
+        · age ${esc(a.age_min)} min</div>
+      <div class="model-generated">“${esc(a.summary_model_generated)}” — model-generated summary.
+        Severity above is computed by the server.</div>
+    </div>`;
+  }).join('');
+}
+
+function renderCountdown() {
+  const el = document.getElementById('countdown');
+  document.getElementById('countdownBasis').textContent = deadlineBasis;
+  if (!deadline || !scenarioNow) { el.textContent = '—'; el.className = 'countdown label'; return; }
+  const mins = toMinutes(deadline) - toMinutes(scenarioNow);
+  el.textContent = `${deadline}  (${mins >= 0 ? mins.toFixed(0) + ' min left' : Math.abs(mins).toFixed(0) + ' min past'})`;
+  el.className = 'countdown' + (mins < 0 ? ' past' : mins < 10 ? ' urgent' : '');
+}
+const toMinutes = hhmm => { const m = /^(\d{2}):(\d{2})/.exec(hhmm ?? ''); return m ? +m[1] * 60 + +m[2] : 0; };
+
+/* ---------------------------------------------------------------- flows */
+
+let mission = null, coaResults = [];
+
+async function boot() {
+  const who = await api('/api/me');
+  if (!who.ok) { document.getElementById('out').textContent = 'Sign in to begin.'; return; }
+  me = who.payload;
+  document.getElementById('whoami').textContent =
+    `${me.sub} · ${me.unit ?? 'no unit'} · ${me.nation}` +
+    (me.compartments?.length ? ` · ${me.compartments.join(',')}` : '');
+  document.getElementById('loginBtn').disabled = true;
+  document.getElementById('btnSign').disabled = !me.can.sign_order;
+  document.getElementById('btnFire').disabled = !me.can.request_fire_support;
+  document.getElementById('btnApprove').disabled = !(me.can.approve_tier_1_2 || me.can.approve_tier_3);
+  document.getElementById('decideNote').textContent =
+    'A greyed-out button means this identity holds no such role. The server refuses either way.';
+
+  const unit = me.unit ?? 'TF-1';
+  const g = await call('mcp-j3-ops', 'get_graphics', { unit });
+  if (g.ok) graphics = g.payload;
+  const m = await call('mcp-j3-ops', 'get_mission', { unit });
+  if (m.ok) { mission = m.payload; graphics.high_value_assets = mission.high_value_assets; }
+  const b = await call('mcp-fusion', 'get_blue_forces', {});
+  if (b.ok) blue = b.payload.blue_forces ?? [];
+  await refreshAlerts();
+  drawMap();
+  document.getElementById('out').textContent = 'Signed in. The map is live.';
+  subscribe();
+}
+
+async function refreshAlerts() {
+  const unit = me?.unit ?? 'TF-1';
+  const r = await call('mcp-j3-ops', 'list_alerts', { unit });
+  if (r.ok) { alerts = new Map((r.payload.alerts ?? []).map(a => [a.alert_id, a])); renderAlerts(); }
+}
+
+function subscribe() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('tick', ev => {
+    const d = JSON.parse(ev.data);
+    scenarioNow = d.now;
+    document.getElementById('clock').textContent = d.now;
+    for (const t of d.track_positions ?? []) {
+      tracks.set(t.track_id, { ...(tracks.get(t.track_id) ?? {}), ...t });
+    }
+    for (const a of d.alerts ?? []) alerts.set(a.alert_id, a);
+    if (d.alerts?.length) renderAlerts();
+    document.getElementById('mapStatus').textContent =
+      `${tracks.size} track(s) · switches: ${(d.switches ?? []).join(', ') || 'none'}`;
+    drawMap();
+    renderCountdown();
+  });
+  es.addEventListener('error', ev => {
+    // What the DDIL switch looks like from the commander's chair.
+    document.getElementById('mapStatus').innerHTML =
+      '<span class="stale">feed interrupted — track ages are growing and the last alert is stale</span>';
+  });
+}
+
+async function evaluateCoas() {
+  const specs = [
+    { name: 'COA 1 — reinforce BP-1',
+      actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' }] },
+    { name: 'COA 2 — withdraw to the bridge',
+      actions: [{ type: 'withdraw', unit: 'CO-A', from: 'BP-1', to: 'BP-2' }, { type: 'displace', hva_id: 'ADR-2' }] },
+    { name: 'COA 1 + 3 — reinforce and attrit at TAI-2',
+      actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' },
+                { type: 'fires', tai_id: 'TAI-2', effect: 'attrit' }] },
+  ];
+  const el = document.getElementById('coas');
+  el.textContent = 'Evaluating…';
+  coaResults = [];
+  for (const spec of specs) {
+    const r = await call('mcp-maneuver', 'evaluate_coa', spec);
+    coaResults.push({ spec, r });
+  }
+  el.innerHTML = `<table>
+    <tr><th>COA</th><th>Time</th><th>Ratio at the fight</th><th>Latest decision</th><th>Approvals</th></tr>
+    ${coaResults.map(({ spec, r }) => {
+      if (!r.ok) return `<tr><td>${esc(spec.name)}</td><td colspan="4" class="err">${esc(r.payload.error?.code ?? 'refused')}: ${esc(r.payload.error?.message ?? '')}</td></tr>`;
+      const p = r.payload, fires = p.ratio_at_decisive_position_after_fires;
+      const ratio = fires ? `${fires[0]}–${fires[1]} (after fires)`
+                          : `${p.ratio_at_decisive_position.nominal} [${p.ratio_at_decisive_position.range.join(', ')}]`;
+      return `<tr>
+        <td>${esc(spec.name)}</td>
+        <td>${esc(p.time_needed_min)} min</td>
+        <td>${esc(ratio)}</td>
+        <td>${esc(p.latest_decision_time)}</td>
+        <td>${esc((p.approvals_needed ?? []).map(a => `${a.approver} (tier ${a.cde_tier})`).join('; ') || 'none')}</td>
+      </tr>`;
+    }).join('')}
+  </table>
+  <div class="label">Every number above carries the result_id it came from; see the raw payloads below.</div>`;
+
+  // The soonest deadline any evaluated option still has.
+  const times = coaResults.filter(c => c.r.ok).map(c => c.r.payload.latest_decision_time).filter(Boolean);
+  if (times.length) {
+    deadline = times.sort()[0];
+    deadlineBasis = 'Earliest deadline across the evaluated options.';
+    renderCountdown();
+  }
+  document.getElementById('out').textContent = JSON.stringify(coaResults.map(c => c.r.payload), null, 2);
+}
+
+async function signOrder() {
+  const draft = await call('mcp-j3-ops', 'draft_order', {
+    type: 'FRAGORD', coa_ids: [],
+    body: 'CO-B detaches two Class M to BP-1; prepare to branch to BP-2 on DP-2.',
+  });
+  if (!show(draft, 'draft_order')) return;
+  lastOrderId = draft.payload.order_id;
+  const rationale = prompt('Rationale recorded with your signature:',
+    'Holds BR-7 and spends the least combat power; branch prepared if the ford is used.');
+  if (!rationale) return;
+  show(await call('mcp-j3-ops', 'sign_order', { order_id: lastOrderId, rationale }), 'sign_order');
+}
+
+async function requestFires() {
+  const r = await call('mcp-fires', 'request_fire_support', {
+    tai_id: 'TAI-2', effect: 'attrit',
+    rationale: 'Attrit the advance guard in open ground before it closes on BP-1.',
+  });
+  if (show(r, 'request_fire_support')) lastRequestId = r.payload.request_id;
+}
+
+async function approveFires() {
+  let id = lastRequestId;
+  if (!id) {
+    const list = await call('mcp-fires', 'list_fire_requests', {});
+    const pending = (list.payload.fire_requests ?? []).find(f => f.status === 'PENDING_APPROVAL');
+    if (!pending) { show(list, 'list_fire_requests (nothing pending)'); return; }
+    id = pending.request_id;
+  }
+  show(await call('mcp-fires', 'approve_fire_request', { request_id: id }), 'approve_fire_request');
+}
+
+boot();
+</script>
+</body>
+</html>
