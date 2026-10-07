@@ -19,6 +19,15 @@ Adapted from `util/session-auditor` in
 (commit `44b1312`). The mechanics are upstream's, confirmed live there; the
 classification is OWL's.
 
+**One binary, both harnesses.** Claude Code and Codex send the same hook
+stdin fields -- `session_id`, `hook_event_name`, and `transcript_path` on
+`Stop` -- so one auditor serves both. Two things differ, and both are
+handled: the managed config file (JSON at
+`/etc/claude-code/managed-settings.json` against TOML at
+`/etc/codex/requirements.toml`, baked into the respective image), and the
+on-disk transcript schema, picked from the path shape -- Codex writes
+under `~/.codex/sessions/`.
+
 ---
 
 ## The scale
@@ -66,6 +75,10 @@ The provider profile is scoped to `/usr/local/bin/owl-session-auditor` and
 occupant could reach the collector with a plain `curl` and push a clean
 score for a session that was anything but.
 
+The `agent` label is read from which managed-config directory the image
+carries, not parsed out of the event: which fields an event includes
+varies, while the directory is a property of the image.
+
 Attribution comes from `/etc/hostname`, which OpenShell sets to
 `<workspace>--<sandbox>`. Deliberately not an environment variable: a
 non-root sandbox process can change neither the kernel hostname nor that
@@ -95,7 +108,7 @@ thing it audits would not survive its first demo.
 
 | Metric | From | Labels |
 |---|---|---|
-| `agent_session_started` | `SessionStart` | `session_id`, `agent`, `workspace`, `sandbox` |
+| `agent_session_started` | `SessionStart` | `session_id`, `agent` (`claude`/`codex`), `workspace`, `sandbox` |
 | `agent_turn_heartbeat` | `UserPromptSubmit` | same |
 | `session_compliance_risk_score` | `Stop` | **`workspace`, `sandbox` only** |
 
@@ -115,14 +128,22 @@ Needs the **Red Hat build of OpenTelemetry Operator** and
 
 ```bash
 # The OTLP endpoint is compiled in, so the image is bound to a namespace.
+# Claude Code:
 podman build \
   --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318 \
   -t quay.io/<you>/owl-staff-audit:0.4.0 \
   -f images/staff-audit/Containerfile .
-podman push quay.io/<you>/owl-staff-audit:0.4.0
 
-# Then, in .env: STAFF_AUDIT_IMAGE, AUDITOR_API_KEY, AUDITOR_MODEL
+# Codex -- same binary, different managed config and base image:
+podman build \
+  --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318 \
+  -t quay.io/<you>/owl-staff-audit-codex:0.4.0 \
+  -f images/staff-audit-codex/Containerfile .
+
+# Then in .env: STAFF_AUDIT_IMAGE (and/or STAFF_AUDIT_IMAGE_CODEX),
+# AUDITOR_API_KEY, AUDITOR_MODEL
 scripts/09-provision-audited-staff.sh dana
+OWL_AGENT=codex scripts/09-provision-audited-staff.sh dana
 ```
 
 That deploys the collector and dashboard, registers the auditor's own
@@ -168,6 +189,11 @@ matching `DENIED` row against Dana's name, at the same scenario time.
   authoritative record; this is the interpretation layer on top.
 - **The 12,000-character cap** keeps the tail of a long session. A
   violation early in a very long conversation can fall out of the window.
+- **The Codex path is less exercised than the Claude Code one.** Both
+  parsers are unit-tested against recorded shapes, but upstream's own live
+  confirmation of the Codex managed-hook mechanism was against codex-cli
+  0.146.0, and nothing here has been run at all. Keep both until a real
+  cluster says which to drop.
 - **It costs a model call per turn.** Only on `Stop`, and only when a
   credential is configured, but it is not free.
 - **The dashboard image is upstream's**, pinned to an exact tag and built

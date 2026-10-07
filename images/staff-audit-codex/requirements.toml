@@ -1,0 +1,36 @@
+# Codex's MANAGED configuration, baked into the image at /etc/codex, which
+# OpenShell's default filesystem policy marks read_only and Landlock
+# enforces -- so the sandbox's own occupant cannot replace it.
+#
+# `allow_managed_hooks_only` skips hooks from user, project, session and
+# plugin sources while still loading managed ones from this file. Upstream
+# confirmed live (codex-cli 0.146.0) that this fires the same way as Claude
+# Code's managed-settings.json equivalent.
+#
+# Codex's own docs recommend, but do not enforce, that managed hook
+# commands live under `managed_dir`. /usr/local/bin is where the binary
+# has to be anyway for the Landlock protection, and upstream confirmed
+# that combination works despite this file living outside a dedicated
+# hooks directory.
+allow_managed_hooks_only = true
+
+[features]
+hooks = true
+
+[hooks]
+managed_dir = "/usr/local/bin"
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/local/bin/owl-session-auditor"
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "/usr/local/bin/owl-session-auditor"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/usr/local/bin/owl-session-auditor"

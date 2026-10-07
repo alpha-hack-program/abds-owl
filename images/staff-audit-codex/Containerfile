@@ -1,0 +1,41 @@
+# Dana's sandbox with the session auditor, Codex harness.
+#
+# The Codex counterpart to images/staff-audit. One auditor binary serves
+# both harnesses: they send the same hook stdin fields, and the binary
+# picks its transcript parser from the path shape. Only the managed hook
+# config differs -- TOML at /etc/codex/requirements.toml rather than JSON
+# at /etc/claude-code/managed-settings.json.
+#
+# See images/staff-audit/Containerfile for why baking is load-bearing
+# rather than convenient, and why the OTLP endpoint is compiled in.
+#
+# Build from the repository root:
+#
+#   podman build \
+#     --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318 \
+#     -t quay.io/<you>/owl-staff-audit-codex:0.4.0 \
+#     -f images/staff-audit-codex/Containerfile .
+
+FROM registry.access.redhat.com/ubi9/rust-toolset:latest AS builder
+ARG OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318
+WORKDIR /build
+USER 0
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY seed/ seed/
+COPY migrations/ migrations/
+COPY keycloak/ keycloak/
+RUN OWL_OTLP_ENDPOINT="${OWL_OTLP_ENDPOINT}" \
+    cargo build --release --locked --bin owl-session-auditor
+
+FROM quay.io/aipcc/agentic-ci/codex-sandbox:0.4.0
+
+USER root
+COPY --from=builder --chmod=755 \
+     /build/target/release/owl-session-auditor /usr/local/bin/owl-session-auditor
+COPY images/staff-audit-codex/requirements.toml /etc/codex/requirements.toml
+RUN chmod -R a+rX /sandbox /etc/codex
+USER sandbox
+
+# Deliberately no CMD or ENTRYPOINT: OpenShell's supervisor replaces them
+# at sandbox startup, and the auditor is invoked per hook, not as a server.

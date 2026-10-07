@@ -147,7 +147,7 @@ helm/owl/                Postgres, the six servers + Envoy sidecars, player, con
 keycloak/                the rhbk-operator + Keycloak CR, and the realm
 policies/                sandbox network policies (the ddil switch edits one)
 providers/               OpenShell credential profiles: per-user, and SENTINEL's two
-images/                  sandbox base image rebuilds (required on OpenShift)
+images/                  sandbox base image rebuilds, Claude Code and Codex
 spire/                   SPIRE values for the esp.owl trust domain (preview)
 scripts/                 00-09 deploy, then clock/switch/audit to drive the scene
 agents/                  the SENTINEL prompt and the STAFF CLAUDE.md
@@ -174,6 +174,7 @@ table. This section is the summary.
 | An OpenShift cluster, `oc` logged in | cluster-admin, for SCCs and operators |
 | `helm`, `jq`, `curl` | |
 | `openshell` CLI **0.1.2** | this guide is written against 0.1.2 |
+| An LLM endpoint | Anthropic-compatible for Claude Code, or an OpenAI **Responses** API for Codex |
 | **Agent Sandbox** controller + CRDs | OpenShell will not run without it |
 | `podman` or `docker` | eleven images: nine OWL, two sandbox bases |
 | cert-manager Operator | optional, the better TLS path |
@@ -253,7 +254,7 @@ rejected as `ConfigurationInvalid`. Every script passes one.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 158 tests, including every value in section 11
+cargo test --workspace     # 161 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -437,7 +438,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 158 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 161 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

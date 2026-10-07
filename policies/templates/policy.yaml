@@ -4,8 +4,11 @@
 {{- if not .Values.llmHost }}
 {{- fail "llmHost is required, e.g. --set llmHost=api.anthropic.com" }}
 {{- end }}
-{{- if not (has .Values.recipe (list "sentinel" "staff")) }}
-{{- fail (printf "recipe must be sentinel or staff, got %q" .Values.recipe) }}
+{{- if not (has .Values.role (list "sentinel" "staff")) }}
+{{- fail (printf "role must be sentinel or staff, got %q" .Values.role) }}
+{{- end }}
+{{- if not (has .Values.agent (list "claude-code" "codex")) }}
+{{- fail (printf "agent must be claude-code or codex, got %q" .Values.agent) }}
 {{- end }}
 {{- if and .Values.mcpGatewayHost .Values.mcpServers }}
 {{- fail "mcpServers and mcpGatewayHost are mutually exclusive -- set exactly one" }}
@@ -14,16 +17,23 @@
 {{- $staffDefault := concat $sentinelDefault (list "mcp-fires") }}
 {{- $servers := .Values.mcpServers }}
 {{- if and (not $servers) (not .Values.mcpGatewayHost) }}
-{{- $servers = ternary $sentinelDefault $staffDefault (eq .Values.recipe "sentinel") }}
+{{- $servers = ternary $sentinelDefault $staffDefault (eq .Values.role "sentinel") }}
 {{- end }}
+{{- $isSentinel := eq .Values.role "sentinel" }}
+{{- $isCodex := eq .Values.agent "codex" }}
 ## Rendered by `helm template` from policies/ -- do not hand-edit the output.
 ## Apply with:
-##   openshell policy set <sandbox> --policy <this-file> --workspace owl --wait
+##   openshell policy set <sandbox> --policy <this-file> --workspace <ws> --wait
+##
+## Two independent dimensions:
+##   role   sentinel | staff      what this identity may reach in OWL
+##   agent  claude-code | codex   which harness runs, and so which binaries
+##                                and LLM endpoints to grant
 ##
 ## `policy set` REPLACES the whole policy, so this document carries
 ## everything: filesystem, landlock, process, the agent-harness bundle, the
-## LLM host and one group per MCP server. Built-in bundles this sandbox does
-## not use are deliberately left out.
+## LLM host and one group per MCP server. Built-in bundles this sandbox
+## does not use are deliberately left out.
 version: 1
 
 filesystem_policy:
@@ -40,11 +50,11 @@ filesystem_policy:
     - /sandbox
     - /tmp
     - /dev/null
-{{- if eq .Values.recipe "sentinel" }}
+{{- if $isSentinel }}
   ## The SVID socket is NOT listed, in either list. The sandbox supervisor
   ## reads it to mint SENTINEL's token; the agent process must not. Without
-  ## this, an agent could lift its own workload credential and replay it, and
-  ## the whole "no static secret" argument collapses.
+  ## this, an agent could lift its own workload credential and replay it,
+  ## and the whole "no static secret" argument collapses.
   deny:
     - /run/spiffe
     - /run/spire
@@ -58,6 +68,21 @@ process:
   run_as_user: sandbox
 
 network_policies:
+{{- if $isCodex }}
+  codex:
+    name: codex
+    binaries:
+      - path: /usr/bin/codex
+      - path: /usr/local/bin/codex
+      - path: /usr/bin/node
+      - path: /usr/lib/node_modules/@openai/**
+    endpoints:
+      - host: {{ .Values.llmHost | quote }}
+        port: 443
+        protocol: rest
+        access: full
+        enforcement: enforce
+{{- else }}
   claude_code:
     name: claude-code
     binaries:
@@ -73,20 +98,53 @@ network_policies:
         port: 443
       - host: sentry.io
         port: 443
-{{- if eq .Values.recipe "sentinel" }}
+{{- end }}
+{{- if .Values.auditor.enabled }}
+  ## The session auditor's own egress: the classification endpoint and the
+  ## OTLP collector. Scoped to the auditor binary and curl, never to the
+  ## agent -- otherwise the sandbox's occupant could reach the collector
+  ## with a plain curl and push a clean score for a session that was not.
+  ##
+  ## The auditor shells out to curl for both calls, and the supervisor
+  ## attributes egress to the process that actually connects, so curl must
+  ## be listed or every request is denied. Silently: curl fails, the hook
+  ## swallows it and still exits 0.
+  owl_session_auditor:
+    name: owl_session_auditor
+    binaries:
+      - path: /usr/local/bin/owl-session-auditor
+      - path: /usr/bin/curl
+    endpoints:
+      - host: {{ .Values.auditor.llmHost | default .Values.llmHost | quote }}
+        port: {{ .Values.auditor.llmPort | default 443 }}
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      - host: {{ printf "owl-audit-collector.%s.svc.cluster.local" .Values.openshellNamespace | quote }}
+        port: 4318
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+{{- end }}
+{{- if $isSentinel }}
   ## No general internet for SENTINEL: the LLM endpoint above, the five MCP
   ## servers below, and the Keycloak token endpoint reached by the provider
   ## on its behalf. Nothing else.
 {{- end }}
-{{- $recipe := .Values.recipe }}
+{{- $agent := .Values.agent }}
 {{- $namespace := .Values.openshellNamespace }}
 {{- if .Values.mcpGatewayHost }}
   allow_mcp_gateway:
     name: allow_mcp_gateway
     binaries:
       - path: /usr/bin/curl
+      {{- if eq $agent "codex" }}
+      - path: /usr/bin/codex
+      - path: /usr/local/bin/codex
+      {{- else }}
       - path: /usr/local/bin/claude
-      {{- if eq $recipe "sentinel" }}
+      {{- end }}
+      {{- if $isSentinel }}
       - path: /usr/local/bin/owl-sentinel-runner
       {{- end }}
     endpoints:
@@ -101,8 +159,13 @@ network_policies:
     name: allow_{{ . | replace "-" "_" }}
     binaries:
       - path: /usr/bin/curl
+      {{- if eq $agent "codex" }}
+      - path: /usr/bin/codex
+      - path: /usr/local/bin/codex
+      {{- else }}
       - path: /usr/local/bin/claude
-      {{- if eq $recipe "sentinel" }}
+      {{- end }}
+      {{- if $isSentinel }}
       - path: /usr/local/bin/owl-sentinel-runner
       {{- end }}
     endpoints:

@@ -20,7 +20,8 @@ esac
 POLICY="$(mktemp)"; trap 'rm -f "${POLICY}"' EXIT
 helm template sentinel "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
-  --set recipe=sentinel \
+  --set role=sentinel \
+  --set "agent=${OWL_SENTINEL_AGENT:-claude-code}" \
   --set "llmHost=${OWL_LLM_HOST:-api.anthropic.com}" \
   --set "mcpServers=${SERVERS}" > "${POLICY}"
 

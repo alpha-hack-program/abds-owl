@@ -84,7 +84,8 @@ render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
 
 helm template sentinel "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
-  --set recipe=sentinel \
+  --set role=sentinel \
+  --set "agent=${OWL_SENTINEL_AGENT:-claude-code}" \
   --set "llmHost=${OWL_LLM_HOST}" > "${POLICY}"
 
 say "Sandbox policy"

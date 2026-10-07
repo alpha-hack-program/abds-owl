@@ -1,0 +1,26 @@
+# Dana's and Bob's sandbox, Codex harness.
+#
+# Same OpenShift fix and the same reasons as images/staff-sandbox (the
+# Claude Code variant): the stock image's /sandbox is 0770 owned 1001:0
+# while OpenShell seeds the volume under an arbitrary namespace UID, so
+# without the chmod seeding fails and the sandbox never reaches Ready. See
+# that file's header for the full diagnosis, which is upstream's.
+#
+# Both harnesses are kept because they are worth comparing: Codex has been
+# observed to run faster here, and that is a judgement to make against a
+# real cluster rather than in advance.
+#
+# Build and push:
+#   podman build -t quay.io/<you>/owl-staff-sandbox-codex:0.4.0 \
+#     -f images/staff-sandbox-codex/Containerfile images/staff-sandbox-codex/
+#   podman push quay.io/<you>/owl-staff-sandbox-codex:0.4.0
+#
+# Then set STAFF_IMAGE_CODEX in .env.
+#
+# Note the upstream image moved repository at this tag: the old
+# base-images/agentic/codex path 404s at 0.4.0.
+FROM quay.io/aipcc/agentic-ci/codex-sandbox:0.4.0
+
+USER root
+RUN chmod -R a+rX /sandbox
+USER sandbox

@@ -4,6 +4,11 @@
 #
 #   scripts/09-provision-audited-staff.sh dana
 #
+# OWL_AGENT=claude-code (default) or codex. One auditor binary serves
+# both: they send the same hook fields and it picks its transcript parser
+# from the path shape. Only the managed hook config differs, and that is
+# baked into each image.
+#
 # This replaces the sandbox that scripts/05-onboard-human.sh created: the
 # auditor is baked into the image and registered through a managed settings
 # file, neither of which can be added to a sandbox that already exists.
@@ -26,11 +31,20 @@ WORKSPACE="${USER_ID}"
 SANDBOX="${USER_ID}-tf1"
 STYLE="${AUDITOR_PROVIDER_STYLE:-anthropic}"
 
-[[ -n "${STAFF_AUDIT_IMAGE:-}" ]] || die \
-  "STAFF_AUDIT_IMAGE must be set. Build it first:
+resolve_agent audited
+say "Harness: ${AGENT}"
+
+if [[ -z "${AGENT_IMAGE}" ]]; then
+  if [[ "${AGENT}" == "codex" ]]; then
+    IMAGE_VAR=STAFF_AUDIT_IMAGE_CODEX; IMAGE_DIR=staff-audit-codex
+  else
+    IMAGE_VAR=STAFF_AUDIT_IMAGE;       IMAGE_DIR=staff-audit
+  fi
+  die "${IMAGE_VAR} must be set. Build it first:
     podman build --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.${OPENSHELL_NAMESPACE}.svc.cluster.local:4318 \\
-      -t quay.io/<you>/owl-staff-audit:0.4.0 -f images/staff-audit/Containerfile .
+      -t quay.io/<you>/owl-${IMAGE_DIR}:0.4.0 -f images/${IMAGE_DIR}/Containerfile .
   The OTLP endpoint is compiled in, so it must name this namespace."
+fi
 
 case "${STYLE}" in
   anthropic)
@@ -58,14 +72,8 @@ esac
 # host here once and every classification call was silently network-policy
 # denied the moment the endpoint moved -- heartbeats kept arriving, because
 # those never call it, so the only symptom was a score that never appeared.
-LLM_HOST="${BASE_URL#*://}"; LLM_HOST="${LLM_HOST%%/*}"
-if [[ "${LLM_HOST}" == *:* ]]; then
-  LLM_PORT="${LLM_HOST##*:}"; LLM_HOST="${LLM_HOST%%:*}"
-elif [[ "${BASE_URL}" == http://* ]]; then
-  LLM_PORT=80
-else
-  LLM_PORT=443
-fi
+split_host_port "${BASE_URL}"
+LLM_HOST="${SPLIT_HOST}"; LLM_PORT="${SPLIT_PORT}"
 
 # --- the receiving end ---------------------------------------------------
 say "Deploying the audit collector"
@@ -108,27 +116,46 @@ openshell sandbox delete "${SANDBOX}" --workspace "${WORKSPACE}" 2>/dev/null || 
 
 SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
 render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+# auditor.enabled grants the auditor binary its own egress: the
+# classification endpoint and the collector, scoped to it and curl rather
+# than to the agent.
 helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
-  --set recipe=staff \
-  --set "llmHost=${OWL_LLM_HOST}" > "${POLICY}"
+  --set role=staff \
+  --set "agent=${AGENT}" \
+  --set "llmHost=${AGENT_LLM_HOST}" \
+  --set auditor.enabled=true \
+  --set "auditor.llmHost=${LLM_HOST}" \
+  --set "auditor.llmPort=${LLM_PORT}" > "${POLICY}"
+
+if [[ "${AGENT}" == "codex" ]]; then
+  MCP_PATH=/sandbox/.codex/mcp-servers.json
+else
+  MCP_PATH=/sandbox/.claude/mcp-servers.json
+fi
+
+say "Re-creating the agent's LLM provider"
+create_agent_provider "${WORKSPACE}"
 
 say "Creating the audited sandbox"
 openshell sandbox create \
   --name "${SANDBOX}" \
   --provider "owl-${USER_ID}" \
+  --provider owl-llm \
   --provider owl-session-auditor \
   --policy "${POLICY}" \
-  --from "${STAFF_AUDIT_IMAGE}" \
-  --upload "${MCP_CONFIG}:/sandbox/.claude/mcp-servers.json" \
+  --from "${AGENT_IMAGE}" \
+  --upload "${MCP_CONFIG}:${MCP_PATH}" \
   --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md" \
+  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/AGENTS.md" \
   --workspace "${WORKSPACE}" --detach || true
 
-openshell sandbox provider attach "${SANDBOX}" "owl-${USER_ID}" --workspace "${WORKSPACE}" || true
-openshell sandbox provider attach "${SANDBOX}" owl-session-auditor --workspace "${WORKSPACE}" || true
+for provider in "owl-${USER_ID}" owl-llm owl-session-auditor; do
+  openshell sandbox provider attach "${SANDBOX}" "${provider}" --workspace "${WORKSPACE}" || true
+done
 
 say "Substituting the access token into the MCP config"
-substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/.claude/mcp-servers.json
+substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"
 
 cat <<EOF
 
@@ -144,7 +171,7 @@ openshell sandbox exec -n ${SANDBOX} --workspace ${WORKSPACE} \\
   --env AUDITOR_API_STYLE=${STYLE} \\
   --env ${MODEL_ENV}=${MODEL} \\
   --env AUDITOR_LLM_BASE_URL=${BASE_URL} \\
-  -- claude
+  -- ${AGENT_RECIPE/claude-code/claude}
 
 Then watch:
   the graph       the dashboard Route above

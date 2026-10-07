@@ -24,7 +24,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **158 passed, 0 failed** |
+| `cargo test --workspace` | **161 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -36,6 +36,7 @@ needs a cluster, a container runtime or a database was not.
 | `helm template policies` | renders for `sentinel`, `staff`, and the `ddil` variant |
 | `jq -e .` on both realm files and the seed | valid JSON |
 | `bash -n` on all 18 scripts | all parse |
+| `helm template policies` for every role x agent combination | renders; bad values fail fast |
 
 The acceptance tests go through `Engine::call`, not through the arithmetic
 directly, so each one also exercises role checks, the result-id store and the
@@ -254,11 +255,33 @@ debug, roughly in this order:
   be present. `scripts/09` checks for the collector CRD and fails loudly
   if it is missing; it does not check the monitoring config.
 
-The Codex transcript parser upstream carries was **dropped**: OWL's
-sandboxes run Claude Code only, and a second parser nothing exercises is a
-second thing to be quietly wrong.
+**Both harnesses are supported**, Claude Code and Codex, and both are
+unverified. One auditor binary serves them: they send the same hook stdin
+fields, and it picks its transcript parser from the path shape. Each
+parser is unit-tested against a recorded shape, but upstream's live
+confirmation of Codex's managed-hook mechanism was against codex-cli
+0.146.0 specifically, and OWL has run neither. Keep both until a real
+cluster says which to drop -- Codex has been observed to run faster, which
+is a reason to test it rather than to assume it.
 
-### 12. The Keycloak CR
+### 12. The BYO-LLM providers
+
+`providers/byo-claude-profile.yaml` and `byo-codex-profile.yaml` close a
+gap the first pass left open: there was no model credential provider at
+all, so an agent sandbox would have started with no LLM to talk to.
+
+Unverified along with everything else, but two specifics to watch:
+
+- The sandbox-side credential name is `ANTHROPIC_AUTH_TOKEN` (bearer), not
+  `ANTHROPIC_API_KEY` (x-api-key). Claude Code picks its header from
+  whichever is set, and a MaaS endpoint 401s on x-api-key. If the vendor
+  endpoint you use only accepts x-api-key, this is the first thing to
+  change.
+- Codex's endpoint must speak the OpenAI **Responses** API and its URL
+  must end in `/v1`. That is why `CODEX_BASE_URL` is a separate variable
+  from `OPENAI_BASE_URL` rather than an oversight.
+
+### 13. The Keycloak CR
 
 `keycloak/keycloak-instance.yaml` follows upstream's README step 1b, but
 has never been applied. It uses in-memory H2 storage, which upstream warns
@@ -269,7 +292,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 158 green.
+1. `cargo test --workspace` — should stay at 161 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:
@@ -282,4 +305,6 @@ an unattended demo, not a theoretical one, and the file says so inline.
 6. Turn off the dry run and let the model write a real alert.
 7. Add the session auditor (`scripts/09`) and confirm a heartbeat reaches
    the dashboard before worrying about whether the verdict is any good.
-8. Then, and only then, try SPIFFE.
+8. Try `OWL_AGENT=codex` and compare. Which harness to keep is the point
+   of having both.
+9. Then, and only then, try SPIFFE.

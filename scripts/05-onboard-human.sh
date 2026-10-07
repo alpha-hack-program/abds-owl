@@ -4,6 +4,9 @@
 #
 #   scripts/05-onboard-human.sh dana [<refresh-token>]
 #
+# OWL_AGENT=claude-code (default) or codex picks the harness. Both are
+# supported; which one to keep is a judgement for a real cluster.
+#
 # WHY A WORKSPACE PER PERSON. Workspace membership is not scoped to "your
 # own sandboxes": a 'user'-role member of a workspace can see and act on
 # EVERY sandbox in it, which means exec into it and use its credentials.
@@ -23,6 +26,9 @@ USER_ID="${1:-}"
 [[ -n "${USER_ID}" ]] || die "usage: $0 <username> [refresh-token]   (dana, bob)"
 WORKSPACE="${USER_ID}"
 REFRESH_TOKEN="${2:-}"
+
+resolve_agent plain
+say "Harness: ${AGENT} (model endpoint ${AGENT_LLM_HOST}:${AGENT_LLM_PORT})"
 
 # Fetch one with the demo password if none was supplied. A real deployment
 # uses the browser flow, or upstream's self-service onboarding-web app.
@@ -69,6 +75,11 @@ openshell provider refresh rotate "owl-${USER_ID}" \
   --credential-key OWL_ACCESS_TOKEN \
   --workspace "${WORKSPACE}"
 
+# The model credential, which is a different provider from the OWL token
+# above and deliberately so.
+say "Creating the ${AGENT} LLM provider"
+create_agent_provider "${WORKSPACE}"
+
 # All six servers. What this human may actually do on each is decided by
 # their realm roles, not by this list.
 SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
@@ -83,32 +94,46 @@ render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
 # even a moment with a default policy has had unrestricted egress.
 helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
-  --set recipe=staff \
-  --set "llmHost=${OWL_LLM_HOST}" > "${POLICY}"
+  --set role=staff \
+  --set "agent=${AGENT}" \
+  --set "llmHost=${AGENT_LLM_HOST}" > "${POLICY}"
 
 SANDBOX="${USER_ID}-tf1"
 say "Creating sandbox ${SANDBOX} in workspace ${WORKSPACE}"
+# Each harness reads its MCP config from a different place.
+if [[ "${AGENT}" == "codex" ]]; then
+  MCP_PATH=/sandbox/.codex/mcp-servers.json
+else
+  MCP_PATH=/sandbox/.claude/mcp-servers.json
+fi
+
 CREATE_ARGS=(
   --name "${SANDBOX}"
   --provider "owl-${USER_ID}"
+  --provider owl-llm
   --policy "${POLICY}"
-  --upload "${MCP_CONFIG}:/sandbox/.claude/mcp-servers.json"
+  --upload "${MCP_CONFIG}:${MCP_PATH}"
   --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md"
+  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/AGENTS.md"
   --workspace "${WORKSPACE}"
 )
 # The rebuilt image: the stock one fails to seed /sandbox under OpenShift's
-# arbitrary UID. See images/staff-sandbox/Containerfile.
-[[ -z "${STAFF_IMAGE:-}" ]] || CREATE_ARGS+=(--from "${STAFF_IMAGE}")
+# arbitrary UID. See images/staff-sandbox*/Containerfile.
+[[ -z "${AGENT_IMAGE}" ]] || CREATE_ARGS+=(--from "${AGENT_IMAGE}")
 openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
 
-# Harmless no-op if already attached; the fallback for a sandbox that
-# predates this script, where `sandbox create || true` silently did nothing.
+# Harmless no-ops if already attached; the fallback for a sandbox that
+# predates this script, where `sandbox create || true` silently did nothing
+# and would have left the agent with no credentials at all.
 openshell sandbox provider attach "${SANDBOX}" "owl-${USER_ID}" \
+  --workspace "${WORKSPACE}" || true
+openshell sandbox provider attach "${SANDBOX}" owl-llm \
   --workspace "${WORKSPACE}" || true
 
 say "Substituting the access token into the MCP config"
-substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/.claude/mcp-servers.json
+substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"
 
 say "Done."
 printf '    open a shell:  openshell sandbox exec -n %s --workspace %s -- bash\n' "${SANDBOX}" "${WORKSPACE}"
-printf '    run the agent: openshell sandbox exec -n %s --workspace %s -- claude\n' "${SANDBOX}" "${WORKSPACE}"
+printf '    run the agent: openshell sandbox exec -n %s --workspace %s -- %s\n' \
+  "${SANDBOX}" "${WORKSPACE}" "${AGENT_RECIPE/claude-code/claude}"

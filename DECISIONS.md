@@ -45,7 +45,7 @@ Async trait objects would need boxing for no benefit at two implementations.
 
 The in-memory backend exists because the acceptance tests had to be runnable.
 There is no Docker and no Postgres on the machine this was built on, so
-testcontainers was not an option. `MemStore` lets all 158 tests exercise the
+testcontainers was not an option. `MemStore` lets all 161 tests exercise the
 real dispatch path — authorization, result ids, audit rows and all — with no
 database. `PgStore` is the deployment path and is **untested**; see
 `UNVERIFIED.md`.
@@ -254,6 +254,41 @@ sandbox. Alice and `hq` decide from the console, which authenticates against
 Keycloak directly and never touches OpenShell, so they get no platform
 access. `openshell-admin` holds platform access and nothing operational;
 `tests/realm.rs` asserts it cannot reach any of the six servers.
+
+### 3b.4 Both agent harnesses, not one
+
+The session auditor was first ported with upstream's Codex transcript
+parser removed, on the reasoning that OWL runs Claude Code and a parser
+nothing exercises is a thing to be quietly wrong.
+
+That was a judgement made in advance of any evidence, and it was reversed:
+Codex has been observed to run faster, and which harness to keep is a
+comparison for a real cluster. Both are supported now, and
+`UNVERIFIED.md` says plainly that neither has been run.
+
+The cost of keeping both is small, because the split is clean. One auditor
+binary serves both -- they send the same hook stdin fields, and it picks a
+transcript parser from the path shape. The policy chart gained an `agent`
+dimension (`claude-code` | `codex`) independent of the existing OWL
+`role` (`sentinel` | `staff`), since either harness can run either role.
+`recipe` was renamed to `role` in the same change: upstream uses `recipe`
+to mean the harness, so having it mean something else in OWL was a trap
+for anyone arriving from that demo.
+
+### 3b.5 The agents had no LLM credential
+
+Found while restoring Codex. The first pass created exactly one provider
+per human -- `owl-user-scoped`, holding their OWL access token -- and
+nothing supplying a model credential. Every sandbox would have started
+with an agent that had nothing to talk to.
+
+`providers/byo-claude-profile.yaml` and `byo-codex-profile.yaml` fix it,
+as a **second** provider rather than extra credentials on the first. That
+split is worth keeping: one answers "which model may this sandbox reach",
+the other "whose authority does it carry into OWL". Different questions
+with different blast radii -- and OpenShell refuses to attach two
+providers that claim the same credential env key anyway, which is why the
+auditor's own credentials are `AUDITOR_`-prefixed.
 
 ---
 

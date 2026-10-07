@@ -117,19 +117,27 @@ mints short-lived access tokens. Without it nothing in step 5 works.
 ```bash
 scripts/build-images.sh --push        # nine: six servers, player, runner, console
 
-# The two sandbox base images. These rebuilds are REQUIRED on OpenShift:
-# the stock image's /sandbox is 0770 owned 1001:0 while OpenShell seeds the
+# The sandbox base images. These rebuilds are REQUIRED on OpenShift: the
+# stock image's /sandbox is 0770 owned 1001:0 while OpenShell seeds the
 # volume under an arbitrary namespace UID, so seeding fails with
 # "Permission denied" and the sandbox never reaches Ready.
 podman build -t quay.io/<you>/owl-staff-sandbox:0.4.0 \
   -f images/staff-sandbox/Containerfile images/staff-sandbox/
 podman build -t quay.io/<you>/owl-sentinel-sandbox:0.4.0 \
   -f images/sentinel-sandbox/Containerfile .
-podman push quay.io/<you>/owl-staff-sandbox:0.4.0
-podman push quay.io/<you>/owl-sentinel-sandbox:0.4.0
+
+# Only if you want the Codex harness (OWL_AGENT=codex):
+podman build -t quay.io/<you>/owl-staff-sandbox-codex:0.4.0 \
+  -f images/staff-sandbox-codex/Containerfile images/staff-sandbox-codex/
 ```
 
-Set `STAFF_IMAGE` and `SENTINEL_IMAGE` in `.env`.
+Set `STAFF_IMAGE`, `SENTINEL_IMAGE` and, for Codex, `STAFF_IMAGE_CODEX`.
+
+**Which harness?** `OWL_AGENT=claude-code` (default) or `codex`. Both are
+supported and both are worth trying — Codex has been observed to run
+faster. Codex needs an OpenAI **Responses** API endpoint ending in `/v1`,
+set as `CODEX_BASE_URL`; it is usually not the same endpoint Claude Code
+uses, which is why it is a separate variable.
 
 ### 5. Deploy OWL
 
@@ -147,6 +155,9 @@ The scenario clock starts **paused at 05:12Z**.
 ```bash
 scripts/05-onboard-human.sh dana
 scripts/05-onboard-human.sh bob
+
+# or, for the Codex harness:
+OWL_AGENT=codex scripts/05-onboard-human.sh dana
 ```
 
 Each gets **their own OpenShell workspace**. This is not tidiness:
@@ -157,10 +168,17 @@ Each gets **their own OpenShell workspace**. This is not tidiness:
 > Bob holds `order-signer`. The whole "staff drafts, commander decides"
 > separation would be a formality. Upstream verified this live.
 
-Each script creates the workspace, adds the human to it keyed by their
-Keycloak subject, stores their refresh token in a provider, creates the
-sandbox with its network policy **at creation time**, uploads the MCP config
-and `CLAUDE.md`, and substitutes the real access token inside the sandbox.
+Each run creates the workspace, adds the human to it keyed by their
+Keycloak subject, stores their refresh token in a provider, creates a
+**second** provider holding the model credential, creates the sandbox with
+its network policy **at creation time**, uploads the MCP config and the
+agent instructions, and substitutes the real access token inside the
+sandbox.
+
+Two providers, deliberately: one says which model the sandbox may talk to,
+the other whose authority it carries into OWL. Different questions, and
+OpenShell refuses to attach two providers claiming the same credential
+env key anyway.
 
 Alice and `hq` get nothing here. They work from the console, which
 authenticates against Keycloak directly and never touches OpenShell — which
@@ -312,6 +330,8 @@ oc delete keycloak keycloak -n keycloak         # and Keycloak
 |---|---|
 | Sandbox never reaches Ready, `Permission denied (os error 13)` | Stock sandbox image. Build the rebuilds in `images/` and set `STAFF_IMAGE` / `SENTINEL_IMAGE`. |
 | Sandbox rejected as `ConfigurationInvalid` | Created without `--policy`. On 0.1.2 there is no built-in default; the scripts always pass one. |
+| The agent starts but has no model credential | The `owl-llm` provider was not attached. `sandbox create \|\| true` silently does nothing if the sandbox already exists; delete it and re-run. |
+| codex-cli fails to load its config | `CODEX_BASE_URL` is not a Responses API endpoint, or does not end in `/v1`. codex-cli rejects `wire_api = "chat"` outright since 0.146. |
 | Console login fails with a redirect URI error | The realm was imported from the template, not the rendered copy. Re-run `01`, delete the realm, re-import. |
 | `openshell` commands affect the wrong thing | A missing `--workspace`. Every call in `scripts/` carries one. |
 | MCP calls return 401 | The `__OWL_ACCESS_TOKEN__` placeholder was not substituted. `scripts/lib-owl.sh`'s `substitute_token` retries three times and fails loudly; re-run the onboarding script. |

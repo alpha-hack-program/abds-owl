@@ -104,6 +104,91 @@ player_api() {
     curl "${args[@]}" "http://localhost:8090${path}"
 }
 
+# Resolve OWL_AGENT into the image, provider profile, credential and LLM
+# endpoint that go with it. Sets AGENT_* in the caller's shell.
+#
+# Both harnesses are supported on purpose. Codex has been observed to run
+# faster here; which one to keep is a judgement for a real cluster, not one
+# to settle in advance.
+resolve_agent() {
+  local audited="${1:-plain}"
+  AGENT="${OWL_AGENT:-claude-code}"
+  case "${AGENT}" in
+    claude-code)
+      AGENT_PROFILE=byo-claude-profile.yaml
+      AGENT_PROFILE_ID=owl-byo-claude
+      AGENT_API_KEY="${ANTHROPIC_API_KEY:-}"
+      AGENT_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
+      AGENT_RECIPE=claude-code
+      if [[ "${audited}" == "audited" ]]; then
+        AGENT_IMAGE="${STAFF_AUDIT_IMAGE:-}"
+      else
+        AGENT_IMAGE="${STAFF_IMAGE:-}"
+      fi
+      ;;
+    codex)
+      AGENT_PROFILE=byo-codex-profile.yaml
+      AGENT_PROFILE_ID=owl-byo-codex
+      AGENT_API_KEY="${CODEX_API_KEY:-${OPENAI_API_KEY:-}}"
+      # Codex needs the OpenAI *Responses* API, which is usually a
+      # different endpoint from the Chat Completions one. See
+      # providers/byo-codex-profile.yaml.
+      AGENT_BASE_URL="${CODEX_BASE_URL:-}"
+      AGENT_RECIPE=codex
+      if [[ "${audited}" == "audited" ]]; then
+        AGENT_IMAGE="${STAFF_AUDIT_IMAGE_CODEX:-}"
+      else
+        AGENT_IMAGE="${STAFF_IMAGE_CODEX:-}"
+      fi
+      [[ -n "${AGENT_BASE_URL}" ]] || die \
+        "CODEX_BASE_URL must be set for OWL_AGENT=codex: codex-cli needs an OpenAI Responses API endpoint ending in /v1, which is usually not the same one Claude Code uses."
+      ;;
+    *) die "OWL_AGENT must be claude-code or codex, not ${AGENT}" ;;
+  esac
+  [[ -n "${AGENT_API_KEY}" ]] || warn "no LLM API key for ${AGENT}; the agent will have no model credential"
+  split_host_port "${AGENT_BASE_URL}"
+  AGENT_LLM_HOST="${SPLIT_HOST}"
+  AGENT_LLM_PORT="${SPLIT_PORT}"
+}
+
+# Split a base URL into SPLIT_HOST and SPLIT_PORT.
+#
+# The port matters: a plain http:// in-cluster endpoint needs its real
+# port in the provider's endpoint grant, not a hardcoded 443, or every
+# call is network-policy denied -- silently.
+split_host_port() {
+  local url="${1:-}"
+  SPLIT_HOST="${url#*://}"; SPLIT_HOST="${SPLIT_HOST%%/*}"
+  if [[ "${SPLIT_HOST}" == *:* ]]; then
+    SPLIT_PORT="${SPLIT_HOST##*:}"; SPLIT_HOST="${SPLIT_HOST%%:*}"
+  elif [[ "${url}" == http://* ]]; then
+    SPLIT_PORT=80
+  else
+    SPLIT_PORT=443
+  fi
+}
+
+# Import the agent's LLM provider profile and create the provider.
+#
+# This is a SEPARATE provider from the human's OWL token: one says which
+# model the sandbox may talk to, the other whose authority it carries into
+# the scene. Different questions, different blast radius, two providers.
+create_agent_provider() {
+  local workspace="$1"
+  local rendered; rendered="$(mktemp)"
+  sed -e "s|<llm-host>|${AGENT_LLM_HOST}|g" \
+      -e "s|<llm-port>|${AGENT_LLM_PORT}|g" \
+      -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
+      "${OWL_ROOT}/providers/${AGENT_PROFILE}" > "${rendered}"
+  openshell provider profile import -f "${rendered}" --workspace "${workspace}" || true
+  openshell provider create \
+    --name owl-llm \
+    --type "${AGENT_PROFILE_ID}" \
+    --credential "api_key=${AGENT_API_KEY}" \
+    --workspace "${workspace}" || true
+  rm -f "${rendered}"
+}
+
 # Render an MCP config for a sandbox.
 #
 # The bearer token is a literal placeholder here and is substituted inside

@@ -1,13 +1,14 @@
-# Rendered with `helm template`, never `helm install`: this chart produces a
-# policy document for `openshell policy set`, not an in-cluster release.
+# Rendered with `helm template`, never `helm install`: this chart produces
+# a policy document for `openshell policy set`, not an in-cluster release.
 #
 #   helm template sentinel policies \
 #     --set openshellNamespace=owl \
-#     --set recipe=sentinel \
+#     --set role=sentinel \
+#     --set agent=claude-code \
 #     --set llmHost=api.anthropic.com \
 #     > /tmp/sentinel-policy.yaml
 #   openshell policy set sentinel-tf1 --policy /tmp/sentinel-policy.yaml \
-#     --workspace owl --wait
+#     --workspace sentinel --wait
 #
 # `policy set` REPLACES the whole sandbox policy, so the rendered document
 # carries everything the sandbox needs. Adapted from
@@ -21,20 +22,41 @@ openshellNamespace: ""
 # talks to.
 llmHost: "api.anthropic.com"
 
-# Which sandbox this is:
+# WHAT this identity may reach in OWL. Independent of `agent` below.
+#
 #   sentinel  alert-only workload. Five MCP servers, no mcp-fires, no
 #             internet beyond the LLM, and /run/spiffe denied so the agent
 #             process cannot read its own SVID.
-#   staff     Dana's sandbox. All six MCP servers; her realm roles decide
-#             what she can actually do on each.
-recipe: sentinel
+#   staff     Dana's or Bob's sandbox. All six MCP servers; their realm
+#             roles decide what they can actually do on each.
+role: sentinel
 
-# MCP servers this sandbox may reach. Left empty, the recipe's own default
+# WHICH harness runs, which decides the binaries and LLM endpoints to
+# grant. Independent of `role` above: either harness can run either role.
+#
+# Both are kept deliberately. Codex has been observed to run faster here,
+# and that is a comparison worth making against a real cluster rather than
+# settling in advance. Note that Codex needs an OpenAI *Responses* API
+# endpoint, which is usually not the same one Claude Code uses -- see
+# providers/byo-codex-profile.yaml.
+agent: claude-code
+
+# The session auditor's own egress, when the sandbox image carries it.
+# Scoped to the auditor binary and curl, never to the agent. See
+# docs/SESSION-AUDITOR.md.
+auditor:
+  enabled: false
+  # Defaults to llmHost above. Set when the classifier runs on a different
+  # endpoint from the assistant, which is the usual case on MaaS.
+  llmHost: ""
+  llmPort: 443
+
+# MCP servers this sandbox may reach. Left empty, the role's own default
 # applies: five for sentinel, six for staff. Set it to override, which is
 # how the ddil switch removes mcp-fusion.
 mcpServers: []
 
-# Gateway-routed access instead of the per-server list, if the cluster runs
-# the RHCL MCP Gateway. Mutually exclusive with mcpServers.
+# Gateway-routed access instead of the per-server list, if the cluster
+# runs the RHCL MCP Gateway. Mutually exclusive with mcpServers.
 mcpGatewayHost: ""
 mcpGatewayPort: 8080

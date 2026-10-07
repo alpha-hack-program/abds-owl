@@ -1,0 +1,65 @@
+# The LLM credential for a Claude Code sandbox.
+#
+# Separate from the MCP credential in staff-user-refresh-profile.yaml, and
+# deliberately so: one is "which model may this sandbox talk to", the other
+# is "whose authority does it carry into OWL". They are different questions
+# with different blast radii, and OpenShell attaches them as two providers.
+#
+# Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+# providers/byo-claude-profile.yaml (44b1312).
+#
+# <llm-host>, <llm-port> and <namespace> are substituted by
+# scripts/05-onboard-human.sh from ANTHROPIC_BASE_URL.
+
+id: owl-byo-claude
+display_name: OWL LLM credential (Claude Code)
+description: >-
+  The model credential and egress grant for a Claude Code sandbox. Carries
+  no OWL authority at all -- what the agent may do inside the scene comes
+  from the human's own token, supplied by the owl-user-scoped provider.
+category: inference
+inference_capable: true
+
+credentials:
+  # ANTHROPIC_AUTH_TOKEN rather than ANTHROPIC_API_KEY, and bearer rather
+  # than x-api-key, because that is the only form both endpoint styles
+  # accept. Claude Code picks the header from whichever variable is set:
+  # ANTHROPIC_API_KEY sends `x-api-key`, ANTHROPIC_AUTH_TOKEN sends
+  # `Authorization: Bearer`.
+  #
+  # An OpenShift MaaS / AI-Gateway endpoint rejects x-api-key outright with
+  # a 401 and requires Bearer; Anthropic-compatible vendor endpoints accept
+  # either. Bearer therefore works against both. `header_name` stays
+  # lowercase to match the proxy's own matching.
+  #
+  # This is the sandbox-side name only. .env still calls the value
+  # ANTHROPIC_API_KEY; the provisioning script maps it across.
+  - name: api_key
+    description: LLM API key, injected as ANTHROPIC_AUTH_TOKEN for Claude Code
+    env_vars: [ANTHROPIC_AUTH_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+endpoints:
+  - host: "<llm-host>"
+    port: <llm-port>
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+  # Claude Code's own OpenTelemetry traces. Its tool-call spans carry a
+  # real traceparent onto outbound MCP calls, which is what lets the
+  # dashboard draw an edge per server rather than guessing from tool names.
+  # Same collector the session auditor pushes verdicts to.
+  - host: "owl-audit-collector.<namespace>.svc.cluster.local"
+    port: 4318
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/local/bin/claude
+  # The supervisor attributes egress to the process that actually
+  # connects, and 0.1.2 enforces that strictly, so anything shelling out
+  # to curl needs curl listed too.
+  - /usr/bin/curl

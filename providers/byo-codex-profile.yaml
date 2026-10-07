@@ -1,0 +1,62 @@
+# The LLM credential for a Codex sandbox.
+#
+# The Codex counterpart to byo-claude-profile.yaml. Same split: this is the
+# model credential, the human's OWL authority comes from the separate
+# owl-user-scoped provider.
+#
+# Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+# providers/byo-codex-profile.yaml (44b1312).
+#
+# <llm-host>, <llm-port> and <namespace> are substituted by
+# scripts/05-onboard-human.sh from CODEX_BASE_URL.
+
+id: owl-byo-codex
+display_name: OWL LLM credential (Codex)
+description: >-
+  The model credential and egress grant for a Codex sandbox. Carries no OWL
+  authority at all. Note the endpoint requirement below -- it is usually
+  NOT the same endpoint the Claude Code variant uses.
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: LLM API key, injected as OPENAI_API_KEY for Codex
+    env_vars: [OPENAI_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+endpoints:
+  # This endpoint must speak the OpenAI **Responses** API, not Chat
+  # Completions. codex-cli has rejected `wire_api = "chat"` outright since
+  # 0.146 -- a hard config-load error, not a warning -- and it sends MCP
+  # tools as `"type": "namespace"` tools, which only the Responses API
+  # carries. The URL must end in /v1, or codex-cli posts to /responses and
+  # gets "unsupported API endpoint".
+  #
+  # That rules out some endpoints that otherwise look identical: an
+  # OpenShift MaaS endpoint 500s on /v1/responses unless the model was
+  # published with apiFormat: openai-responses. So CODEX_BASE_URL is a
+  # separate .env variable from OPENAI_BASE_URL on purpose, rather than an
+  # oversight.
+  - host: "<llm-host>"
+    port: <llm-port>
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+  # Codex's own OpenTelemetry traces (codex.exec_server.http_request
+  # spans), which carry a traceparent onto outbound MCP calls. Same
+  # collector the session auditor pushes verdicts to.
+  - host: "owl-audit-collector.<namespace>.svc.cluster.local"
+    port: 4318
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  # Both paths: which one the binary lands on has varied across upstream
+  # image revisions, and a missing one denies every call silently.
+  - /usr/bin/codex
+  - /usr/local/bin/codex
+  - /usr/bin/curl
