@@ -1,0 +1,335 @@
+//! The realm and the code must agree.
+//!
+//! `authz::expand_composites` models what Keycloak does with the composite
+//! roles in `keycloak/realm-export.json`. If the realm changes and the model
+//! does not, every authorization test in this repository keeps passing while
+//! the deployed system behaves differently. These tests close that gap.
+
+use std::collections::BTreeSet;
+
+use owl_core::ServerId;
+use owl_core::authz::{demo_claims, expand_composites};
+
+const REALM: &str = include_str!("../../../keycloak/realm-export.json");
+
+fn realm() -> serde_json::Value {
+    serde_json::from_str(REALM).expect("the realm export is valid JSON")
+}
+
+/// Composites of one realm role, as Keycloak would expand them (one level,
+/// which is all this realm uses).
+fn realm_composites(realm: &serde_json::Value, name: &str) -> BTreeSet<String> {
+    let role = realm["roles"]["realm"]
+        .as_array()
+        .expect("realm roles")
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("the realm has no role {name}"));
+    let mut out: BTreeSet<String> = [name.to_string()].into();
+    if let Some(list) = role["composites"]["realm"].as_array() {
+        out.extend(list.iter().filter_map(|v| v.as_str().map(String::from)));
+    }
+    out
+}
+
+#[test]
+fn the_realm_is_the_openshell_realm_upstreams_scripts_expect() {
+    assert_eq!(realm()["realm"], "openshell");
+}
+
+#[test]
+fn every_composite_matches_the_model_in_authz() {
+    let realm = realm();
+    for name in ["owl-sentinel", "staff", "commander"] {
+        assert_eq!(
+            realm_composites(&realm, name),
+            expand_composites(&[name]),
+            "the realm and authz::expand_composites disagree about {name}"
+        );
+    }
+}
+
+#[test]
+fn every_role_the_code_requires_exists_in_the_realm() {
+    let realm = realm();
+    let defined: BTreeSet<&str> = realm["roles"]["realm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+
+    for server in ServerId::ALL {
+        assert!(
+            defined.contains(server.envoy_role().as_str()),
+            "the realm has no {} role",
+            server.envoy_role()
+        );
+        for tool in server.tools() {
+            for role in tool.roles.roles() {
+                assert!(
+                    defined.contains(role),
+                    "{}.{} requires {role}, which the realm does not define",
+                    server.name(),
+                    tool.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn each_demo_identity_holds_exactly_what_the_realm_grants_it() {
+    let realm = realm();
+    let users = realm["users"].as_array().expect("users");
+
+    for (username, identity) in [
+        ("dana", "dana"),
+        ("bob", "bob"),
+        ("alice", "alice"),
+        ("hq", "hq"),
+    ] {
+        let user = users
+            .iter()
+            .find(|u| u["username"] == username)
+            .unwrap_or_else(|| panic!("the realm has no user {username}"));
+
+        let granted: Vec<&str> = user["realmRoles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            // Keycloak's own role, not one of ours.
+            .filter(|r| *r != "offline_access")
+            .collect();
+
+        let from_realm = expand_composites(&granted);
+        let from_code = demo_claims(identity).expect("a demo identity").roles;
+        assert_eq!(
+            from_realm, from_code,
+            "{username}'s roles differ between the realm and authz::demo_claims"
+        );
+    }
+}
+
+#[test]
+fn the_sentinel_client_gets_the_alert_only_composite() {
+    let realm = realm();
+    let client = realm["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-sentinel-tf1")
+        .expect("the sentinel client");
+
+    assert_eq!(
+        client["serviceAccountsRealmRoles"],
+        serde_json::json!(["owl-sentinel"])
+    );
+    assert_eq!(client["serviceAccountsEnabled"], true);
+    // No interactive flow: this identity is a workload, not a person.
+    assert_eq!(client["standardFlowEnabled"], false);
+    assert_eq!(client["directAccessGrantsEnabled"], false);
+    assert_eq!(
+        demo_claims("sentinel").unwrap().roles,
+        expand_composites(&["owl-sentinel"])
+    );
+}
+
+#[test]
+fn the_sentinel_client_carries_no_secret() {
+    // The whole point of the SPIFFE path. The fallback realm fragment is a
+    // separate file, applied only when SENTINEL_AUTH=client-secret.
+    let realm = realm();
+    let client = realm["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-sentinel-tf1")
+        .unwrap();
+    assert!(client.get("secret").is_none(), "{client:#}");
+    assert_eq!(
+        client["attributes"]["spiffe.id"],
+        "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
+    );
+}
+
+#[test]
+fn the_fallback_client_grants_exactly_the_same_roles() {
+    // Both authentication paths must produce tokens with the same roles and
+    // claims; only how the client proves who it is differs.
+    const FALLBACK: &str = include_str!("../../../keycloak/realm-sentinel-client-secret.json");
+    let fallback: serde_json::Value = serde_json::from_str(FALLBACK).expect("valid JSON");
+    let client = &fallback["clients"][0];
+
+    assert_eq!(client["clientId"], "owl-sentinel-tf1");
+    assert_eq!(
+        client["serviceAccountsRealmRoles"],
+        serde_json::json!(["owl-sentinel"])
+    );
+    assert_eq!(client["clientAuthenticatorType"], "client-secret");
+
+    let claims_of = |c: &serde_json::Value| -> BTreeSet<String> {
+        c["protocolMappers"]
+            .as_array()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|m| {
+                        Some(format!(
+                            "{}={}",
+                            m["config"]["claim.name"].as_str()?,
+                            m["config"]["claim.value"].as_str()?
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let primary = realm();
+    let primary_client = primary["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-sentinel-tf1")
+        .unwrap();
+    assert_eq!(claims_of(client), claims_of(primary_client));
+}
+
+#[test]
+fn humans_carry_the_unit_nation_and_compartment_attributes_the_tools_read() {
+    let realm = realm();
+    let user = |name: &str| -> serde_json::Value {
+        realm["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["username"] == name)
+            .unwrap()
+            .clone()
+    };
+
+    assert_eq!(user("dana")["attributes"]["unit"], serde_json::json!(["TF-1"]));
+    assert_eq!(
+        user("dana")["attributes"]["compartments"],
+        serde_json::json!(["HUMINT-RESTRICTED"])
+    );
+    // Bob is in the same unit and is not cleared for the compartment. That
+    // asymmetry is the scene.
+    assert_eq!(user("bob")["attributes"]["unit"], serde_json::json!(["TF-1"]));
+    assert!(user("bob")["attributes"].get("compartments").is_none());
+    assert_eq!(user("alice")["attributes"]["unit"], serde_json::json!(["DIV-1"]));
+    // hq holds no unit at all.
+    assert!(user("hq")["attributes"].get("unit").is_none());
+}
+
+#[test]
+fn a_client_scope_projects_the_three_owl_claims() {
+    let realm = realm();
+    let scope = realm["clientScopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "owl-claims")
+        .expect("the owl-claims scope");
+    let claims: BTreeSet<&str> = scope["protocolMappers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["config"]["claim.name"].as_str())
+        .collect();
+    assert_eq!(
+        claims,
+        BTreeSet::from(["unit", "nation", "compartments"])
+    );
+    assert_eq!(realm["defaultDefaultClientScopes"], serde_json::json!(["owl-claims"]));
+}
+
+#[test]
+fn no_identity_both_reads_sources_and_acts_alone() {
+    // The permission matrix in docs/scene1-design.md, as an assertion: the
+    // "sees" column and the "acts" column never overlap.
+    for name in ["sentinel", "dana", "bob", "alice", "hq"] {
+        let claims = demo_claims(name).expect("a demo identity");
+        let sees_sources = claims.has_role("j2-source-access");
+        let acts = claims.has_any_role(&[
+            "order-signer",
+            "fire-requester",
+            "fires-approver-tier-1-2",
+            "fires-approver-tier-3",
+        ]);
+        assert!(
+            !(sees_sources && acts),
+            "{name} both reads compartmented sources and acts on them"
+        );
+    }
+}
+
+#[test]
+fn drafting_and_issuing_are_always_separate_roles() {
+    for name in ["dana", "bob", "alice", "sentinel", "hq"] {
+        let c = demo_claims(name).unwrap();
+        // Evaluating a target is not requesting fires on it.
+        if c.has_role("fire-requester") {
+            assert!(
+                c.has_role("fires-evaluator"),
+                "{name} can request fires without being able to evaluate them"
+            );
+        }
+        // Alice holds both `fire-requester` (through `commander`) and
+        // tier-1-2 approval, exactly as the design specifies. The realm
+        // cannot stop her approving her own request -- that is a property of
+        // a pair of records, not of a role -- so `approve_fire_request`
+        // enforces it instead. See the test below.
+    }
+}
+
+#[tokio::test]
+async fn an_approver_cannot_decide_their_own_request() {
+    use owl_core::ServerId::Fires;
+    use owl_core::testing::{engine_at, err, ok, text, who};
+    use serde_json::json;
+
+    // Alice is a division commander: `commander` gives her `fire-requester`,
+    // and `fires-approver-tier-1-2` lets her approve what Bob asks for. Those
+    // two together would let her ask and answer in one step.
+    let alice = who("alice");
+    assert!(alice.has_role("fire-requester") && alice.has_role("fires-approver-tier-1-2"));
+
+    let e = engine_at("05:33Z").await;
+    let hers = ok(
+        &e,
+        Fires,
+        "request_fire_support",
+        json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit in open ground." }),
+        &alice,
+    )
+    .await;
+    err(
+        &e,
+        Fires,
+        "approve_fire_request",
+        json!({ "request_id": text(&hers, "/request_id") }),
+        &alice,
+        owl_core::ErrorCode::ForbiddenRole,
+    )
+    .await;
+
+    // The same request from Bob is hers to approve.
+    let bobs = ok(
+        &e,
+        Fires,
+        "request_fire_support",
+        json!({ "tai_id": "TAI-2", "effect": "attrit", "rationale": "Attrit in open ground." }),
+        &who("bob"),
+    )
+    .await;
+    let approved = ok(
+        &e,
+        Fires,
+        "approve_fire_request",
+        json!({ "request_id": text(&bobs, "/request_id") }),
+        &alice,
+    )
+    .await;
+    assert_eq!(approved["status"], "APPROVED");
+}

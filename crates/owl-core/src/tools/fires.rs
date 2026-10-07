@@ -464,6 +464,18 @@ async fn decide_fire_request(ctx: &ToolCtx<'_>, approve: bool) -> OwlResult<Tool
         ));
     }
 
+    // No one decides their own request. A division commander holds both
+    // `commander` (and so `fire-requester`) and `fires-approver-tier-1-2`,
+    // which would otherwise let her ask and answer in one step. The realm
+    // cannot express this -- it is a property of a pair of records, not of a
+    // role -- so it is enforced here. See DECISIONS.md.
+    if record.body["requested_by"] == serde_json::json!(ctx.claims.sub) {
+        return Err(OwlError::new(
+            ErrorCode::ForbiddenRole,
+            format!("{id} was requested by this identity; fires are approved by someone else"),
+        ));
+    }
+
     if !approve {
         record.body["status"] = serde_json::json!("DENIED");
         record.body["decided_by"] = serde_json::json!(ctx.claims.sub);

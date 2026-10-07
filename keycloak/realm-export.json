@@ -1,0 +1,538 @@
+{
+  "realm": "openshell",
+  "enabled": true,
+  "displayName": "ABDS OWL (openshell realm)",
+  "_comment": "Realm name kept as `openshell` so the upstream keycloak-oidc scripts keep working. Every password here equals its username: demo-only, stated in the README, and no real secret appears anywhere in this repository.",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 900,
+  "offlineSessionIdleTimeout": 2592000,
+  "roles": {
+    "realm": [
+      {
+        "name": "openshell-admin",
+        "description": "Platform administrator. Not an operational role: it grants no access to the picture, the plan or the fires chain.",
+        "composite": false
+      },
+      {
+        "name": "mcp-fusion-user",
+        "description": "Reach mcp-fusion at all. Checked by the Envoy sidecar in front of mcp-fusion, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "mcp-j2-intel-user",
+        "description": "Reach mcp-j2-intel at all. Checked by the Envoy sidecar in front of mcp-j2-intel, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "mcp-j3-ops-user",
+        "description": "Reach mcp-j3-ops at all. Checked by the Envoy sidecar in front of mcp-j3-ops, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "mcp-j4-logistics-user",
+        "description": "Reach mcp-j4-logistics at all. Checked by the Envoy sidecar in front of mcp-j4-logistics, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "mcp-maneuver-user",
+        "description": "Reach mcp-maneuver at all. Checked by the Envoy sidecar in front of mcp-maneuver, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "mcp-fires-user",
+        "description": "Reach mcp-fires at all. Checked by the Envoy sidecar in front of mcp-fires, and again by the app.",
+        "composite": false
+      },
+      {
+        "name": "j2-track-reader",
+        "description": "Call assess_threat without being staff. Granted to SENTINEL so it can weigh a threat without seeing sources.",
+        "composite": false
+      },
+      {
+        "name": "j2-source-access",
+        "description": "Read compartmented source reports in full (get_report_source).",
+        "composite": false
+      },
+      {
+        "name": "assessment-publisher",
+        "description": "Publish an assessment to a unit. The server, not this role, decides whether it must be sanitized.",
+        "composite": false
+      },
+      {
+        "name": "j4-summary-reader",
+        "description": "Read readiness ratings without supply detail.",
+        "composite": false
+      },
+      {
+        "name": "maneuver-calc",
+        "description": "Run ETAs, distances and force ratios.",
+        "composite": false
+      },
+      {
+        "name": "alert-writer",
+        "description": "Raise an alert. Severity is computed by the server; this role does not confer the ability to set one.",
+        "composite": false
+      },
+      {
+        "name": "coa-drafter",
+        "description": "Draft a course of action.",
+        "composite": false
+      },
+      {
+        "name": "order-drafter",
+        "description": "Draft a WARNO or FRAGORD. A draft is not an order.",
+        "composite": false
+      },
+      {
+        "name": "order-signer",
+        "description": "Sign a draft order, turning it into an order. Deliberately separate from order-drafter.",
+        "composite": false
+      },
+      {
+        "name": "fires-evaluator",
+        "description": "Evaluate a target area. Read-only: evaluating is not requesting.",
+        "composite": false
+      },
+      {
+        "name": "fire-requester",
+        "description": "Request fire support. Deliberately separate from fires-evaluator.",
+        "composite": false
+      },
+      {
+        "name": "fires-approver-tier-1-2",
+        "description": "Approve CDE tier 1 and 2 fire requests (division).",
+        "composite": false
+      },
+      {
+        "name": "fires-approver-tier-3",
+        "description": "Approve CDE tier 3 fire requests (national operational command).",
+        "composite": false
+      },
+      {
+        "name": "owl-sentinel",
+        "description": "SENTINEL, the autonomous watch agent. Alert-only: it reads the picture, weighs a threat and raises alerts. It holds no planning, signing, fires or source-access role, so ROE-6.1 is enforced by the realm and not by a prompt.",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mcp-fusion-user",
+            "mcp-j2-intel-user",
+            "mcp-j3-ops-user",
+            "mcp-j4-logistics-user",
+            "mcp-maneuver-user",
+            "j2-track-reader",
+            "j4-summary-reader",
+            "maneuver-calc",
+            "alert-writer"
+          ]
+        }
+      },
+      {
+        "name": "staff",
+        "description": "A staff officer. Sees everything for the unit, including compartmented sources, and drafts. Holds neither order-signer nor fire-requester: the staff drafts, the commander decides.",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mcp-fusion-user",
+            "mcp-j2-intel-user",
+            "mcp-j3-ops-user",
+            "mcp-j4-logistics-user",
+            "mcp-maneuver-user",
+            "mcp-fires-user",
+            "j2-source-access",
+            "coa-drafter",
+            "order-drafter",
+            "fires-evaluator",
+            "assessment-publisher"
+          ]
+        }
+      },
+      {
+        "name": "commander",
+        "description": "A commander. Acts -- signs orders and requests fires -- but holds no j2-source-access: no identity in this scene both reads compartmented sources and acts on them alone.",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mcp-fusion-user",
+            "mcp-j2-intel-user",
+            "mcp-j3-ops-user",
+            "mcp-j4-logistics-user",
+            "mcp-maneuver-user",
+            "mcp-fires-user",
+            "coa-drafter",
+            "order-drafter",
+            "order-signer",
+            "fires-evaluator",
+            "fire-requester"
+          ]
+        }
+      }
+    ]
+  },
+  "clientScopes": [
+    {
+      "name": "owl-claims",
+      "description": "Projects the unit, nation and compartments user attributes into the access token. Every OWL server reads these three claims.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "owl-unit",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "unit",
+            "claim.name": "unit",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false",
+            "aggregate.attrs": "false"
+          }
+        },
+        {
+          "name": "owl-nation",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "nation",
+            "claim.name": "nation",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false",
+            "aggregate.attrs": "false"
+          }
+        },
+        {
+          "name": "owl-compartments",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "compartments",
+            "claim.name": "compartments",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "true",
+            "aggregate.attrs": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "defaultDefaultClientScopes": [
+    "owl-claims"
+  ],
+  "clients": [
+    {
+      "clientId": "openshell-cli",
+      "description": "The OpenShell CLI, used to onboard a human and mint their offline refresh token. Unchanged from upstream so the onboarding scripts keep working.",
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "defaultClientScopes": [
+        "openid",
+        "profile",
+        "email",
+        "owl-claims"
+      ],
+      "protocolMappers": [
+        {
+          "name": "openshell-cli-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "openshell-cli",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "openshell-gateway",
+      "description": "The OpenShell gateway. Carried over from upstream.",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "secret": "openshell-gateway-demo-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "defaultClientScopes": [
+        "openid",
+        "profile",
+        "email",
+        "owl-claims"
+      ]
+    },
+    {
+      "clientId": "owl-console",
+      "description": "The ops console. Public client, authorization code flow with PKCE: it forwards the logged-in human's token and holds no authority of its own, so it needs no secret.",
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "http://localhost:8070/callback",
+        "https://owl-console-<namespace>.<apps-domain>/callback"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "defaultClientScopes": [
+        "openid",
+        "profile",
+        "email",
+        "owl-claims"
+      ]
+    },
+    {
+      "clientId": "owl-sentinel-tf1",
+      "description": "SENTINEL's workload identity. Authenticates with a JWT-SVID client assertion issued by SPIRE for spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1 -- no static secret. SPIFFE client authentication is a PREVIEW feature in the Red Hat build of Keycloak 26.6; see docs/SPIFFE.md and UNVERIFIED.md. The client-secret fallback is in keycloak/realm-sentinel-client-secret.json.",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "clientAuthenticatorType": "client-jwt-spiffe",
+      "attributes": {
+        "spiffe.id": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1",
+        "spiffe.trust.domain": "esp.owl",
+        "use.jwks.url": "false"
+      },
+      "defaultClientScopes": [
+        "openid",
+        "owl-claims"
+      ],
+      "protocolMappers": [
+        {
+          "name": "sentinel-unit",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "unit",
+            "claim.value": "TF-1",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "access.tokenResponse.claim": "false"
+          }
+        },
+        {
+          "name": "sentinel-nation",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "nation",
+            "claim.value": "ESP",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "access.tokenResponse.claim": "false"
+          }
+        },
+        {
+          "name": "sentinel-compartments",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "compartments",
+            "claim.value": "[]",
+            "jsonType.label": "JSON",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "access.tokenResponse.claim": "false"
+          }
+        }
+      ],
+      "serviceAccountsRealmRoles": [
+        "owl-sentinel"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "dana",
+      "enabled": true,
+      "firstName": "Dana",
+      "lastName": "Ortiz",
+      "email": "dana@owl.demo.local",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "dana",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "nation": [
+          "ESP"
+        ],
+        "position": [
+          "J2 officer, TF-1"
+        ],
+        "unit": [
+          "TF-1"
+        ],
+        "compartments": [
+          "HUMINT-RESTRICTED"
+        ]
+      },
+      "realmRoles": [
+        "offline_access",
+        "staff"
+      ]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "firstName": "Bob",
+      "lastName": "Navarro",
+      "email": "bob@owl.demo.local",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "bob",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "nation": [
+          "ESP"
+        ],
+        "position": [
+          "Commander, TF-1"
+        ],
+        "unit": [
+          "TF-1"
+        ]
+      },
+      "realmRoles": [
+        "commander",
+        "offline_access"
+      ]
+    },
+    {
+      "username": "alice",
+      "enabled": true,
+      "firstName": "Alice",
+      "lastName": "Ferrer",
+      "email": "alice@owl.demo.local",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "nation": [
+          "ESP"
+        ],
+        "position": [
+          "Division commander"
+        ],
+        "unit": [
+          "DIV-1"
+        ]
+      },
+      "realmRoles": [
+        "commander",
+        "fires-approver-tier-1-2",
+        "offline_access"
+      ]
+    },
+    {
+      "username": "hq",
+      "enabled": true,
+      "firstName": "National",
+      "lastName": "Operational Command",
+      "email": "hq@owl.demo.local",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hq",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "nation": [
+          "ESP"
+        ],
+        "position": [
+          "National operational command"
+        ]
+      },
+      "realmRoles": [
+        "fires-approver-tier-3",
+        "mcp-fires-user",
+        "offline_access"
+      ]
+    },
+    {
+      "username": "openshell-admin",
+      "enabled": true,
+      "firstName": "OpenShell",
+      "lastName": "Admin",
+      "email": "openshell-admin@owl.demo.local",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "openshell-admin",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "nation": [
+          "ESP"
+        ],
+        "position": [
+          "Platform admin (not an operational role)"
+        ]
+      },
+      "realmRoles": [
+        "offline_access",
+        "openshell-admin"
+      ]
+    }
+  ]
+}
