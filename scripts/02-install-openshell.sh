@@ -61,16 +61,13 @@ if [[ "${SENTINEL_AUTH:-spiffe}" != "spiffe" ]]; then
   EXTRA+=(--set "server.providerTokenGrants.spiffe.enabled=false")
 fi
 
-say "Installing OpenShell ${OPENSHELL_CHART_VERSION} (issuer ${ISSUER})"
-helm upgrade --install openshell oci://ghcr.io/nvidia/openshell/helm-chart \
-  --version "${OPENSHELL_CHART_VERSION}" \
-  --namespace "${OPENSHELL_NAMESPACE}" \
-  -f "${VALUES}" \
-  --set "server.oidc.issuer=${ISSUER}" \
-  "${EXTRA[@]+"${EXTRA[@]}"}"
-
-oc -n "${OPENSHELL_NAMESPACE}" rollout status statefulset/openshell --timeout=5m
-
+# The realm goes in BEFORE the chart, not after. The gateway resolves its
+# OIDC issuer at startup and exits if discovery fails -- on a first install
+# against an empty Keycloak that is a 404 on
+# /realms/<realm>/.well-known/openid-configuration, and the StatefulSet
+# sits in CrashLoopBackOff until the realm appears. Importing afterwards
+# meant `rollout status` could never succeed, so the script died before
+# reaching the import that would have fixed it.
 say "Importing the ${KEYCLOAK_REALM} realm"
 RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 [[ -f "${RENDERED}" ]] || die "no rendered realm; run scripts/01-deploy-keycloak.sh first"
@@ -84,5 +81,18 @@ case "${STATUS}" in
   409) warn "The realm already exists; delete it first to pick up changes to realm-export.json" ;;
   *)   die "Keycloak returned ${STATUS} importing the realm" ;;
 esac
+
+say "Installing OpenShell ${OPENSHELL_CHART_VERSION} (issuer ${ISSUER})"
+helm upgrade --install openshell oci://ghcr.io/nvidia/openshell/helm-chart \
+  --version "${OPENSHELL_CHART_VERSION}" \
+  --namespace "${OPENSHELL_NAMESPACE}" \
+  -f "${VALUES}" \
+  --set "server.oidc.issuer=${ISSUER}" \
+  "${EXTRA[@]+"${EXTRA[@]}"}"
+
+oc -n "${OPENSHELL_NAMESPACE}" rollout status statefulset/openshell --timeout=5m \
+  || die "the gateway did not become ready. If it is CrashLooping, read
+  'oc -n ${OPENSHELL_NAMESPACE} logs openshell-0': an OIDC discovery 404
+  means the realm is missing or ${KEYCLOAK_REALM} is misspelt in .env."
 
 say "Next: scripts/03-connect-gateway.sh"

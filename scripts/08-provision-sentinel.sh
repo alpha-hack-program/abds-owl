@@ -36,6 +36,7 @@ case "${MODE}" in
     jq --arg s "${OWL_SENTINEL_CLIENT_SECRET}" --arg r "${KEYCLOAK_REALM}" \
       '.clients[0].secret = $s | .realm = $r' \
       "${OWL_ROOT}/keycloak/realm-sentinel-client-secret.json" \
+      | realm_sanitize \
       | curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '    partial import: %{http_code}\n' \
           -X POST "https://${KEYCLOAK_HOST}/admin/realms/${KEYCLOAK_REALM}/partialImport" \
           -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \

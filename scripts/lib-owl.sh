@@ -85,6 +85,57 @@ keycloak_user_id() {
     | jq -r '.[0].id // empty'
 }
 
+# Turn OWL's realm files into something Keycloak will actually accept.
+#
+# The files in keycloak/ are written to be read by people as much as by
+# Keycloak, and RHBK 26.6 rejects the whole import with HTTP 400 and
+# `{"errorMessage":"unable to read contents from stream"}` -- a parse
+# error, so it names nothing -- if any of three things is true. All three
+# were, and each had to be bisected out by hand:
+#
+#   1. An unknown field anywhere. `_comment` at the top level is ours, for
+#      the reader. Keycloak deserializes strictly and will not ignore it.
+#   2. A `description` longer than 255 characters. The sentinel client's
+#      was 366, explaining the SPIFFE preview caveat.
+#   3. `serviceAccountsRealmRoles` on a client. It reads like the obvious
+#      spelling and is not a field at all. Keycloak's own exports grant a
+#      service account its roles through a USER named
+#      `service-account-<clientid>` carrying `serviceAccountClientId`.
+#
+# Rather than flatten the source files, this translates on the way out:
+# the repository keeps the comments and the declarative shape the tests
+# assert, and Keycloak gets a document it can parse. Used by `01` when it
+# renders the realm and by `08` for the fallback client's partial import.
+realm_sanitize() {
+  need jq
+  jq '
+    def strip_comments:
+      walk(if type == "object"
+           then with_entries(select(.key | startswith("_") | not))
+           else . end);
+    def clamp_descriptions:
+      walk(if type == "object" and (.description? | type) == "string"
+                and (.description | length) > 255
+           then .description = (.description[:252] + "...")
+           else . end);
+
+    strip_comments
+    | clamp_descriptions
+    | (.clients // []) as $clients
+    | .users = ((.users // []) + [
+        $clients[]
+        | select(.serviceAccountsRealmRoles != null)
+        | { username: ("service-account-" + (.clientId | ascii_downcase)),
+            enabled: true,
+            serviceAccountClientId: .clientId,
+            realmRoles: .serviceAccountsRealmRoles }
+      ])
+    | if (.clients | type) == "array"
+      then .clients = [ $clients[] | del(.serviceAccountsRealmRoles) ]
+      else . end
+  '
+}
+
 # The scenario player's admin API.
 #
 # Cluster-internal: the player has no Route, because nothing an agent can

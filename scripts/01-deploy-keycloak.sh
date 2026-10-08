@@ -56,7 +56,8 @@ RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 # and both would otherwise want a realm called `openshell`.
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
     "${OWL_ROOT}/keycloak/realm-export.json" \
-  | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' > "${RENDERED}"
+  | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' \
+  | realm_sanitize > "${RENDERED}"
 jq -e . "${RENDERED}" >/dev/null || die "the rendered realm is not valid JSON"
 printf '    %s\n' "${RENDERED}"
 printf '    console callback: https://%s/callback\n' "${CONSOLE_HOST}"
@@ -71,7 +72,7 @@ KEYCLOAK_REALM=${KEYCLOAK_REALM}
 OWL_CONSOLE_HOST=${CONSOLE_HOST}
 ======================================================================
 
-Realm:  ${KEYCLOAK_REALM}   (NOT `openshell` -- that is the keycloak-oidc
+Realm:  ${KEYCLOAK_REALM}   (NOT \`openshell\` -- that is the keycloak-oidc
         banking demo's realm, and both are often run on one Keycloak)
 Cast:   amaya  J2 officer, TF-1        (the STAFF agent)
         bruno  Commander, TF-1         (signs orders, requests fires)
