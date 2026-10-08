@@ -230,6 +230,44 @@ Still unconfirmed:
 
 Every call carries `--workspace`, and no two identities share one.
 
+**No `openshell` binary exists for Intel macOS**, which is the machine this
+is being built on. The v0.1.2 release publishes `aarch64-apple-darwin`
+only; upstream's `install.sh` fails with *"Intel macOS is not supported
+because no x86_64-apple-darwin release assets are published"*, and the
+Homebrew formula is `depends_on arch: :arm64`. The `py3-none-any` wheel is
+the Python SDK and protos, not the CLI. So the CLI has to be built from
+source here (`cargo build --release -p openshell-cli`, toolchain 1.95.0),
+or run from a container, or driven from an arm64 Mac. The same question
+applies to `openshell-sdk` as a git dependency, which the planned GPUI app
+needs to compile on this host.
+
+### 5a. The `ddil` switch cannot run where the guide puts it
+
+`scripts/10-provision-admin-sandbox.sh` uploads `switch-ddil.sh` into the
+admin sandbox alongside `clock.sh`, `switch.sh`, `demo-approve.sh` and
+`audit.sh`. The other four go through `player_api`, which needs only
+`curl`. `switch-ddil.sh` does not: it opens with `need helm openshell` and
+calls `helm template` plus `openshell policy set`.
+
+The sandbox image is the stock Claude Code image plus one `chmod`
+(`images/staff-sandbox/Containerfile`) — no `helm`, no `openshell` — and
+`lib-owl.sh`'s `need()` has no in-sandbox bypass. So the script is
+**uploaded but not runnable there**; it dies on its first line.
+
+Found by reading, not by running, but it needs no cluster to confirm.
+Until it is fixed, `ddil` runs from the laptop in the `admin` persona
+terminal, and the "no `oc` at demo time" claim has this one documented
+hole. Three ways out, in rough order of appeal:
+
+1. Give the player a `ddil` switch of its own that the sandbox can `POST`,
+   and have something cluster-side apply the policy. Keeps the demo-time
+   surface uniform and makes `clock.sh reset` able to clear it.
+2. Bake `helm` and the `openshell` CLI into the admin sandbox image, and
+   register a gateway inside it. More moving parts, and a CLI in the
+   sandbox is a credential in the sandbox.
+3. Leave it on the laptop and say so. Cheapest, and what the guide says
+   today.
+
 ### 6. Envoy configuration
 
 `helm template` renders it; Envoy has never parsed it. Watch for:

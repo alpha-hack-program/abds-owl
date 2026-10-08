@@ -5,8 +5,23 @@
 #   scripts/persona.sh <persona> whoami         confirm this scope's identity
 #   scripts/persona.sh <persona> shell          a shell in that persona's sandbox
 #   scripts/persona.sh <persona> agent          run the agent in that sandbox
-#   scripts/persona.sh <persona> -- <command>   run anything in that scope
+#   scripts/persona.sh <persona> run <cmd>      run a DEMO script inside the sandbox
+#   scripts/persona.sh <persona> -- <command>   run anything LOCALLY, in that scope
 #   scripts/persona.sh <persona> export         print the exports, for `eval`
+#
+# `run` and `--` are not the same thing, and the difference is the whole
+# point of the admin sandbox:
+#
+#   persona.sh admin -- scripts/clock.sh state        runs on YOUR laptop
+#   persona.sh admin run scripts/clock.sh state       runs IN the sandbox
+#
+# The demo-time scripts (clock, switch, demo-approve, audit) reach the
+# scenario player over a cluster-internal Service and authenticate with
+# OWL_ADMIN_TOKEN, which exists only inside the admin sandbox -- step 10
+# puts it there and nowhere else. Run them locally and they die at
+# "OWL_ADMIN_TOKEN is not set", which is lib-owl.sh telling you to use
+# `run`. Use `--` for things that genuinely belong on the laptop: the
+# gateway login, owl-env, and switch-ddil.sh.
 #
 # WHY THIS EXISTS
 #
@@ -93,10 +108,16 @@ cmd_list() {
     IFS=: read -r name workspace sandbox _ <<<"${entry}"
     local who=""
     if [[ "${have_cli}" -eq 1 ]]; then
+      # `|| who=""` is load-bearing under lib-owl.sh's `set -euo pipefail`.
+      # A persona that is not logged in makes `openshell whoami` fail, and
+      # pipefail hands that status to the assignment, which `set -e` then
+      # treats as fatal -- so `list` printed its header and exited. Not
+      # logged in is the normal state before step 03 and the main thing
+      # this command is for.
       who="$(
         apply_scope "${name}" 2>/dev/null
         openshell whoami 2>/dev/null | sed -n 's/^ *Name: *//p' | head -1
-      )"
+      )" || who=""
     else
       who="(openshell not on PATH)"
     fi
@@ -156,6 +177,22 @@ case "${1:-whoami}" in
     exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" -- "${binary}"
     ;;
 
+  run)
+    shift
+    [[ $# -gt 0 ]] || die "nothing to run after 'run'"
+    need openshell
+    # Paths are relative to /sandbox/owl, which is where step 10 puts the
+    # scripts and the .env holding OWL_PLAYER_URL and OWL_ADMIN_TOKEN.
+    # `source .env` rather than passing them per-exec: a sandbox exec gets
+    # a fresh shell every time, so there is no session to export into --
+    # the same reason this script applies the XDG scope per invocation.
+    #
+    # printf %q quotes each argument for the remote bash, so a switch name
+    # or a time like 05:33Z survives the trip intact.
+    exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" -- \
+      bash -lc "cd /sandbox/owl && source .env && $(printf '%q ' "$@")"
+    ;;
+
   --)
     shift
     [[ $# -gt 0 ]] || die "nothing to run after --"
@@ -163,6 +200,8 @@ case "${1:-whoami}" in
     ;;
 
   *)
-    die "usage: scripts/persona.sh ${PERSONA} {whoami|shell|agent|export|-- <command>}"
+    die "usage: scripts/persona.sh ${PERSONA} {whoami|shell|agent|run <cmd>|export|-- <command>}
+  run <cmd>     inside ${OWL_SANDBOX}, where the demo scripts and the admin token are
+  -- <command>  on this laptop, in ${PERSONA}'s XDG scope"
     ;;
 esac

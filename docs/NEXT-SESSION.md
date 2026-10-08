@@ -1,8 +1,8 @@
 # Continue ABDS OWL
 
 > A handoff prompt. Paste this whole file into a fresh session.
-> Regenerated 2026-10-08 against commit `352e04b`. If the repository has
-> moved on, trust the repository.
+> Regenerated 2026-10-08. If the repository has moved on, trust the
+> repository.
 
 Repo: `/Users/cvicensa/Projects/openshift/alpha-hack-program/abds-owl`
 Remote: `git@github.com:alpha-hack-program/abds-owl.git`, `main` @ `352e04b`
@@ -36,13 +36,18 @@ automated with Playwright for an unattended test run.
 ### Done and verified on this machine
 
 - **195 tests** (`cargo test --workspace`), clippy clean, 4 Helm charts
-  lint, 19 scripts parse. Every expected value in build-spec section 11 is
+  lint (`audit-collector`, `audit-dashboard`, `owl`, `policies` —
+  `helm/openshell` is a values overlay, not a chart, and `helm lint` on it
+  correctly fails), 20 scripts parse. Every expected value in
+  build-spec section 11 is
   a test, driven through `Engine::call` so each also exercises
   authorization, the result-id store and the audit trail.
 - 12 crates: `owl-core` (every rule), six MCP servers, `owl-scenario-player`,
   `owl-sentinel-runner`, `owl-session-auditor`, `owl-console`, `owl-env`.
 - `owl-env` — stash/switch which cluster everything points at. Exercised
   for real.
+- **`openshell` 0.1.2 on PATH**, built from source because this is an
+  Intel Mac and no such build is published. See step 2 below.
 - Coexistence with the live `keycloak-oidc` demo on the same cluster:
   realm `owl`, namespace `owl`, cast `amaya`/`bruno`/`celia`/`diego`,
   SPIRE `owl-spire`. `scripts/00` checks it.
@@ -88,36 +93,49 @@ shells: **several characters acting in parallel against one shared
 clock**, each in its own workspace, sandbox and XDG scope. That is a
 property of the demo, not a convenience.
 
-Two open questions the user has not answered — **ask before building the
-UI**:
+Both open questions are now **answered**:
 
-1. Does the app **replace the web console** (`owl-console`: Bob's map,
-   sign / request fires / approve) or sit beside it?
-2. Should there be a **Playwright harness** for the browser logins, under
+1. **The app replaces the web console.** `owl-console` — the map, sign,
+   request fires, approve — is absorbed into the GPUI app. It still
+   exists and still deploys today; it is not to be extended.
+2. **Yes, build a Playwright harness** for the browser logins, under
    `abds-owl/`, mirroring upstream's
-   `$HOME/.local/state/openshell-demos/playwright-scratch/`?
+   `$HOME/.local/state/openshell-demos/playwright-scratch/`.
 
-### 2. Make the guide complete, and to the point
+Neither has been started.
 
-~2,846 lines across `README.md` (578), `docs/RUN-THE-DEMO.md` (468),
-`DECISIONS.md`, `UNVERIFIED.md`, `docs/SPIFFE.md`,
-`docs/SESSION-AUDITOR.md`, plus the given `docs/scene1-design.md` and
-`docs/BUILD-PROMPT.md`. Upstream's equivalent is a 3,967-line README plus
-18 `docs/` deep-dives — OWL should be as *complete* and far more direct.
+### 2. Make the guide complete, and to the point — **mostly done**
 
-Known problems:
+`docs/RUN-THE-DEMO.md` is now **the** guide (1,183 lines) and `README.md`
+is a front door (299, down from 578). Done in this pass:
 
-- **README and RUN-THE-DEMO overlap and compete.** Neither is clearly
-  *the* guide. Decide which is the single authoritative path.
-- **Facts go stale as the build grows.** Both still say "eleven images:
-  nine OWL, two sandbox bases" — it is **14** now (9 service binaries plus
-  5 sandbox images in `images/`). Sweep for others.
-- **No "what this deploys" inventory**, which is the first thing an
-  operator wants.
-- **No scene script you can read aloud** — what to say, what to click,
-  what should appear, what it proves.
-- Thin operational depth: verifying each step landed, resetting between
-  runs, what "working" looks like at each stage.
+- The split is decided and executed. README carries the *why* — the
+  scene, the security story, the cast, the architecture, the acceptance
+  values — and points at the runbook for every *how*. Nothing is
+  duplicated, and every cross-anchor resolves.
+- **"What this deploys"**, rendered from the charts rather than
+  remembered: namespaces, the 9 Deployments / 9 Services / 6
+  ServiceAccounts / 6 ConfigMaps / 1 Secret / 1 Route in `owl`, the
+  cluster-scoped grants, the realm's 4 clients and 24 roles, the
+  OpenShell workspaces, and the images.
+- **The image count is fixed**: 11 for a default run, 14 in total. The
+  old "eleven: nine OWL, two sandbox bases" was counting the minimum and
+  calling it the whole.
+- **Part III is a read-aloud script** — seven beats, each with what to
+  say, what to do, what should appear and what it proves.
+- **Every step ends with "Did it land?"**, including the thirty-second
+  rehearsal that proves amaya cannot `exec` into `bruno-tf1`.
+- **Resetting between runs**, and the three things `reset` does not
+  touch.
+- Switching clusters (`owl-env`) and getting the `openshell` CLI moved
+  into the runbook, where an operator is actually standing.
+
+Still open:
+
+- `DECISIONS.md`, `UNVERIFIED.md`, `docs/SPIFFE.md` and
+  `docs/SESSION-AUDITOR.md` have not been swept for stale facts.
+- Nothing in the guide has been walked on a cluster, so every
+  "Did it land?" is reasoned, not observed.
 
 Judge every page by: *does this help someone deploy OWL and run the scene?*
 
@@ -127,12 +145,22 @@ Judge every page by: *does this help someone deploy OWL and run the scene?*
 
 The cluster is **sandbox341**; `.env` is already set for it.
 
-1. **`oc login`** — the login does not persist between sessions; the
-   kubeconfig current-context reverts to a dead `sandbox1346`.
-   `owl-env` will warn about exactly this.
-   Target: `https://api.ocp.sandbox341.opentlc.com:6443`.
-   The matching kubeconfig is `~/.kube/config-35-agentops-openshell-admin`.
-2. **Get `openshell` v0.1.2 on PATH** — it is missing, and steps 03+ need it.
+1. **`oc login`** — still the blocker. The login does not persist between
+   sessions; the kubeconfig current-context reverts to a dead
+   `sandbox1346`, and the saved token in
+   `~/.kube/config-35-agentops-openshell-admin` now returns
+   `Unauthorized`. `owl-env` warns about exactly this.
+   Target: `https://api.ocp.sandbox341.opentlc.com:6443` (DNS resolves).
+2. ~~**Get `openshell` v0.1.2 on PATH**~~ — **done**, and it was not a
+   download. There is **no Intel-Mac build**: v0.1.2 publishes
+   `aarch64-apple-darwin` only, upstream's `install.sh` refuses
+   x86_64 darwin outright, the Homebrew formula is `arch: :arm64`, and
+   the `py3-none-any` wheel is the Python SDK, not the CLI. Built from
+   source instead — `cargo build --release -p openshell-cli` at tag
+   `v0.1.2`, toolchain 1.95.0, about six minutes — and installed to
+   `~/bin/openshell`. `openshell --version` reports `0.1.2`.
+   **This also answers the GPUI question**: `openshell-sdk` as a git dep
+   will compile on this host, because the whole workspace just did.
 3. Build and push **14 images**: `scripts/build-images.sh --push` for the
    9 service binaries, then the 5 in `images/` by hand. None has ever been
    built; expect the `Containerfile` dummy-crate cache layer and the UBI
@@ -165,10 +193,26 @@ Fix what breaks, in code and docs. Record anything unverifiable in
 `"approver": "hq"` in the seed is the **echelon**, not a person. Never
 rename it.
 
-**No `oc` at demo time.** `clock.sh`, `switch.sh`, `switch-ddil.sh`,
-`demo-approve.sh`, `audit.sh` run inside the `owl-admin` sandbox and talk
-HTTP to in-cluster Services. The scenario player has **no Route** on
-purpose: nothing an agent can reach should move the scenario clock.
+**No `oc` at demo time.** `clock.sh`, `switch.sh`, `demo-approve.sh` and
+`audit.sh` run inside the `owl-admin` sandbox and talk HTTP to in-cluster
+Services. The scenario player has **no Route** on purpose: nothing an
+agent can reach should move the scenario clock.
+
+> **`switch-ddil.sh` is the one hole, found this pass.** It is uploaded
+> into the admin sandbox by step 10 but cannot run there: it opens with
+> `need helm openshell` and calls `openshell policy set`, and the sandbox
+> image is the stock Claude Code image plus one `chmod` — no `helm`, no
+> CLI. It dies on its first line. Run `ddil` from the laptop for now.
+> `UNVERIFIED.md` §5a has three ways out; the appealing one is giving the
+> player its own `ddil` switch so the sandbox can `POST` it and
+> `clock.sh reset` can clear it.
+
+**`persona.sh run` vs `persona.sh --`.** `run <cmd>` executes inside that
+persona's sandbox; `-- <cmd>` executes on the laptop in their XDG scope.
+The demo-time scripts need `OWL_ADMIN_TOKEN`, which exists only inside
+the admin sandbox, so they need `run`. The guide used `--` for all of
+them and every one of those commands would have died at
+`OWL_ADMIN_TOKEN is not set`. Added `run`, and fixed the call sites.
 
 **One workspace per identity.** A `user`-role member of an OpenShell
 workspace can `exec` into every sandbox in it. Sharing one would let amaya
