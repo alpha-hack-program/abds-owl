@@ -16,7 +16,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use owl_core::player::release_due;
 use owl_core::seed::SWITCHES;
-use owl_core::{ClockState, ScenarioTime, Store, init_tracing, seed, store_from_env};
+use owl_core::{Claims, ClockState, ScenarioTime, Store, init_tracing, seed, store_from_env};
 use serde::Deserialize;
 
 /// How often the release loop wakes. Fast enough that a 4x clock never skips
@@ -76,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/switches", get(list_switches))
         .route("/switches/{name}", post(switch))
         .route("/reset", post(reset))
+        .route("/audit", get(audit))
         .with_state(player);
 
     let addr = std::env::var("BIND_ADDRESS").unwrap_or_else(|_| "0.0.0.0:8090".to_string());
@@ -132,6 +133,48 @@ fn unauthorized() -> axum::response::Response {
         axum::Json(serde_json::json!({ "error": "x-owl-admin-token is missing or wrong" })),
     )
         .into_response()
+}
+
+/// The realm role that may read the audit trail.
+///
+/// Build spec section 6.6: the trail is exposed read-only to
+/// `openshell-admin` for the after-action review. Deliberately a *role*
+/// rather than the player's shared admin token: reading who was denied
+/// what is a different authority from moving the scenario clock, and the
+/// reviewer should not need the operator's token to do it.
+const AUDIT_ROLE: &str = "openshell-admin";
+
+/// Decode the caller's bearer token and require a realm role.
+///
+/// Signature verification is Envoy's job in a deployment, exactly as it
+/// is for the six MCP servers; this decodes the same payload. The player
+/// has no sidecar today, which is why it is not exposed through a Route
+/// -- it is reachable from inside the cluster only.
+fn require_role(
+    headers: &HeaderMap,
+    role: &str,
+) -> Result<Claims, Box<axum::response::Response>> {
+    // Boxed: an axum Response is large, and an Err that big makes every
+    // caller's Result awkward.
+    let refuse = |message: &str| {
+        Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({ "error": message })),
+            )
+                .into_response(),
+        )
+    };
+    let raw = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| refuse("an Authorization bearer token is required"))?;
+    let claims = Claims::decode_unverified(raw)
+        .map_err(|e| refuse(&format!("bearer token is not usable: {}", e.message)))?;
+    if !claims.has_role(role) {
+        return Err(refuse(&format!("this identity does not hold {role}")));
+    }
+    Ok(claims)
 }
 
 fn oops(e: anyhow::Error) -> axum::response::Response {
@@ -301,6 +344,65 @@ async fn switch(
         }
         Err(e) => oops(e),
     }
+}
+
+/// The after-action review: who called what, and what was refused.
+///
+/// Read-only, and the only endpoint here gated by a Keycloak role rather
+/// than the operator's shared token. Exists so the review can be done
+/// from a sandbox like everything else, instead of by reaching into
+/// Postgres from outside the cluster.
+async fn audit(
+    State(p): State<Player>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<AuditQuery>,
+) -> axum::response::Response {
+    let claims = match require_role(&headers, AUDIT_ROLE) {
+        Ok(claims) => claims,
+        Err(response) => return *response,
+    };
+
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let result = async {
+        let mut rows = p.store.list_audit(limit).await?;
+        if let Some(outcome) = q.outcome.as_deref() {
+            let wanted = outcome.to_ascii_uppercase();
+            rows.retain(|r| r.outcome.as_str() == wanted);
+        }
+        if let Some(sub) = q.sub.as_deref() {
+            rows.retain(|r| r.sub == sub);
+        }
+        if let Some(tool) = q.tool.as_deref() {
+            rows.retain(|r| r.tool.contains(tool));
+        }
+        Ok::<_, anyhow::Error>(serde_json::json!({
+            "count": rows.len(),
+            "reviewer": claims.sub,
+            "scenario_now": p.store.now().await?,
+            "rows": rows,
+        }))
+    }
+    .await;
+
+    match result {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => oops(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    /// Newest first. Capped at 1000.
+    #[serde(default)]
+    limit: Option<i64>,
+    /// `ALLOWED`, `DENIED` or `ERROR`. The interesting one is DENIED.
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    sub: Option<String>,
+    /// Substring match on the qualified tool name.
+    #[serde(default)]
+    tool: Option<String>,
 }
 
 async fn reset(State(p): State<Player>, headers: HeaderMap) -> axum::response::Response {

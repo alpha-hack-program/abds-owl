@@ -13,7 +13,7 @@
 # finds the enemy 0.93 km out with 3.7 minutes to run, and returns
 # EXPIRED_INFEASIBLE. Nobody had to notice; the server did.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
-need oc jq curl
+need jq curl
 require_env KEYCLOAK_HOST
 
 AT="${1:-}"
@@ -25,20 +25,20 @@ fi
 
 APPROVER="${OWL_APPROVER:-celia}"
 say "Getting a token for ${APPROVER}"
-TOKEN="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
-  -X POST "https://${KEYCLOAK_HOST}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token" \
-  -d grant_type=password -d client_id=openshell-cli -d scope=openid \
-  -d "username=${APPROVER}" -d "password=${APPROVER}" | jq -r .access_token)"
-[[ -n "${TOKEN}" && "${TOKEN}" != "null" ]] || die "could not get a token for ${APPROVER}"
+TOKEN="$(keycloak_token_for "${APPROVER}")"
 
+# Straight at the server's own Service, through its Envoy sidecar, from
+# inside the sandbox. No `oc exec`: the sandbox can reach the Service, and
+# going through Envoy is the point -- this call is checked exactly as the
+# console's would be.
 mcp_call() {
   local server="$1" tool="$2" args="$3"
-  oc -n "${OPENSHELL_NAMESPACE}" exec "deployment/${server}" -c envoy -- \
-    curl -sS -X POST "http://localhost:8000/mcp" \
-      -H "Authorization: Bearer ${TOKEN}" \
-      -H 'Content-Type: application/json' \
-      -H 'Accept: application/json, text/event-stream' \
-      -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"${tool}\",\"arguments\":${args}}}"
+  curl -sS -X POST \
+    "http://${server}.${OPENSHELL_NAMESPACE}.svc.cluster.local:8000/mcp" \
+    -H "Authorization: Bearer ${TOKEN}" \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"${tool}\",\"arguments\":${args}}}"
 }
 
 say "Pending fire requests"

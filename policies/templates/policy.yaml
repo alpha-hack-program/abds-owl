@@ -4,8 +4,8 @@
 {{- if not .Values.llmHost }}
 {{- fail "llmHost is required, e.g. --set llmHost=api.anthropic.com" }}
 {{- end }}
-{{- if not (has .Values.role (list "sentinel" "staff")) }}
-{{- fail (printf "role must be sentinel or staff, got %q" .Values.role) }}
+{{- if not (has .Values.role (list "sentinel" "staff" "admin")) }}
+{{- fail (printf "role must be sentinel, staff or admin, got %q" .Values.role) }}
 {{- end }}
 {{- if not (has .Values.agent (list "claude-code" "codex")) }}
 {{- fail (printf "agent must be claude-code or codex, got %q" .Values.agent) }}
@@ -13,14 +13,16 @@
 {{- if and .Values.mcpGatewayHost .Values.mcpServers }}
 {{- fail "mcpServers and mcpGatewayHost are mutually exclusive -- set exactly one" }}
 {{- end }}
+{{- $isSentinel := eq .Values.role "sentinel" }}
+{{- $isAdmin := eq .Values.role "admin" }}
+{{- $isCodex := eq .Values.agent "codex" }}
 {{- $sentinelDefault := list "mcp-fusion" "mcp-j2-intel" "mcp-j3-ops" "mcp-j4-logistics" "mcp-maneuver" }}
 {{- $staffDefault := concat $sentinelDefault (list "mcp-fires") }}
 {{- $servers := .Values.mcpServers }}
 {{- if and (not $servers) (not .Values.mcpGatewayHost) }}
-{{- $servers = ternary $sentinelDefault $staffDefault (eq .Values.role "sentinel") }}
+{{/* sentinel gets five; staff and admin get all six */}}
+{{- $servers = ternary $sentinelDefault $staffDefault $isSentinel }}
 {{- end }}
-{{- $isSentinel := eq .Values.role "sentinel" }}
-{{- $isCodex := eq .Values.agent "codex" }}
 ## Rendered by `helm template` from policies/ -- do not hand-edit the output.
 ## Apply with:
 ##   openshell policy set <sandbox> --policy <this-file> --workspace <ws> --wait
@@ -99,6 +101,35 @@ network_policies:
       - host: sentry.io
         port: 443
 {{- end }}
+{{- if $isAdmin }}
+  ## The operator's terminal. It drives the scenario clock, the switches
+  ## and the after-action review -- all over the player's in-cluster
+  ## Service, because the player has no Route: nothing an agent can reach
+  ## should be able to move time, and a sandbox the operator controls is
+  ## not an agent.
+  ##
+  ## This is what replaces `oc exec` at demo time. Keycloak is reachable
+  ## too, for the token the audit endpoint's role check wants.
+  allow_owl_player:
+    name: allow_owl_player
+    binaries:
+      - path: /usr/bin/curl
+      - path: /usr/bin/jq
+      - path: /bin/bash
+    endpoints:
+      - host: {{ printf "owl-scenario-player.%s.svc.cluster.local" .Values.openshellNamespace | quote }}
+        port: 8090
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      {{- with .Values.keycloakHost }}
+      - host: {{ . | quote }}
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      {{- end }}
+{{- end }}
 {{- if .Values.auditor.enabled }}
   ## The session auditor's own egress: the classification endpoint and the
   ## OTLP collector. Scoped to the auditor binary and curl, never to the
@@ -138,6 +169,10 @@ network_policies:
     name: allow_mcp_gateway
     binaries:
       - path: /usr/bin/curl
+      {{- if $isAdmin }}
+      - path: /usr/bin/jq
+      - path: /bin/bash
+      {{- end }}
       {{- if eq $agent "codex" }}
       - path: /usr/bin/codex
       - path: /usr/local/bin/codex
@@ -159,6 +194,10 @@ network_policies:
     name: allow_{{ . | replace "-" "_" }}
     binaries:
       - path: /usr/bin/curl
+      {{- if $isAdmin }}
+      - path: /usr/bin/jq
+      - path: /bin/bash
+      {{- end }}
       {{- if eq $agent "codex" }}
       - path: /usr/bin/codex
       - path: /usr/local/bin/codex

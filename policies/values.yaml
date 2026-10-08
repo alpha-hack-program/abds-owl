@@ -29,7 +29,15 @@ llmHost: "api.anthropic.com"
 #             process cannot read its own SVID.
 #   staff     Amaya's or Bruno's sandbox. All six MCP servers; their realm
 #             roles decide what they can actually do on each.
+#   admin     The operator's terminal: all six servers plus the scenario
+#             player and Keycloak. This is what drives the clock, the
+#             switches and the after-action review, replacing `oc exec` at
+#             demo time.
 role: sentinel
+
+# Keycloak's hostname, for the admin role only: the audit endpoint is
+# gated by a realm role, so the operator needs a token.
+keycloakHost: ""
 
 # WHICH harness runs, which decides the binaries and LLM endpoints to
 # grant. Independent of `role` above: either harness can run either role.

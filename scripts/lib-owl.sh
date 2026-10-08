@@ -85,26 +85,46 @@ keycloak_user_id() {
     | jq -r '.[0].id // empty'
 }
 
-# The scenario player's admin API, which is cluster-internal only. Reached
-# by exec-ing into the pod rather than by exposing a Route: nothing outside
-# the cluster should be able to move the scenario clock.
+# The scenario player's admin API.
+#
+# Cluster-internal: the player has no Route, because nothing an agent can
+# reach should be able to move the scenario clock. It is reached over the
+# in-cluster Service, which means these scripts run FROM A SANDBOX -- the
+# admin one -- not from a laptop. The GPUI app drives them the same way,
+# through `openshell exec`.
+#
+# No `oc` anywhere. OWL_PLAYER_URL and OWL_ADMIN_TOKEN come from the
+# sandbox's environment; scripts/10-provision-admin-sandbox.sh puts them
+# there.
 player_api() {
   local method="$1" path="$2" body="${3:-}"
-  need oc
-  local token
-  token="$(oc -n "${OPENSHELL_NAMESPACE}" get secret owl-player-admin \
-    -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d)" \
-    || die "could not read the player admin token; is OWL deployed?"
-  local pod
-  pod="$(oc -n "${OPENSHELL_NAMESPACE}" get pod \
-    -l app.kubernetes.io/name=owl-scenario-player \
-    -o jsonpath='{.items[0].metadata.name}')" \
-    || die "the scenario player is not running"
+  need curl
+  : "${OWL_PLAYER_URL:=http://owl-scenario-player.${OPENSHELL_NAMESPACE}.svc.cluster.local:8090}"
+  [[ -n "${OWL_ADMIN_TOKEN:-}" ]] \
+    || die "OWL_ADMIN_TOKEN is not set. These scripts run inside the admin sandbox; see docs/RUN-THE-DEMO.md."
 
-  local args=(-sS -X "${method}" -H "x-owl-admin-token: ${token}")
+  local args=(-sS -X "${method}" -H "x-owl-admin-token: ${OWL_ADMIN_TOKEN}")
   [[ -n "${body}" ]] && args+=(-H 'content-type: application/json' -d "${body}")
-  oc -n "${OPENSHELL_NAMESPACE}" exec "${pod}" -- \
-    curl "${args[@]}" "http://localhost:8090${path}"
+  curl "${args[@]}" "${OWL_PLAYER_URL}${path}" \
+    || die "cannot reach the scenario player at ${OWL_PLAYER_URL}. Are you inside the admin sandbox?"
+}
+
+# A Keycloak access token for one of the scene identities, by password.
+#
+# Demo-only, and only usable where the password equals the username. The
+# real flows are a browser login (humans) or a provider-held refresh token
+# (sandboxes); this is for scripted steps that need a token inline.
+keycloak_token_for() {
+  local user="$1" password="${2:-$1}"
+  need curl jq
+  require_env KEYCLOAK_HOST
+  local token
+  token="$(curl -sS ${KEYCLOAK_INSECURE:+-k} \
+    -X POST "https://${KEYCLOAK_HOST}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id=openshell-cli -d scope=openid \
+    -d "username=${user}" -d "password=${password}" | jq -r '.access_token // empty')"
+  [[ -n "${token}" ]] || die "could not get a token for ${user}"
+  printf '%s' "${token}"
 }
 
 # Resolve OWL_AGENT into the image, provider profile, credential and LLM

@@ -211,6 +211,7 @@ The scenario clock starts **paused at 05:12Z**.
 ```bash
 scripts/05-onboard-human.sh amaya
 scripts/05-onboard-human.sh bruno
+scripts/10-provision-admin-sandbox.sh   # the operator's terminal
 
 # or, for the Codex harness:
 OWL_AGENT=codex scripts/05-onboard-human.sh amaya
@@ -325,21 +326,31 @@ invalidates every persona's login at once.
 
 ### Does the demo need `oc`?
 
-**Yes, throughout — and specifically the admin kubeconfig.** Worth knowing,
-because it is not obvious: the scenario player deliberately has no Route,
-so everything that drives the scene reaches it by `oc exec`.
+**No.** Setup does; running the scene does not.
 
-| | needs |
+The demo runs from inside an **admin sandbox** (`scripts/10-provision-admin-sandbox.sh`),
+which can reach the scenario player's in-cluster Service, Keycloak, and
+the six MCP servers. Every demo-time script — the clock, the switches, the
+fire approval, the after-action review — runs there and talks HTTP. The
+GPUI app drives that same sandbox over the OpenShell SDK, so a laptop
+needs no cluster credentials at all.
+
+| | needs `oc` |
 |---|---|
-| `scripts/clock.sh`, `switch.sh` | `oc` — reads the player's admin token from a Secret, then `oc exec` into its pod |
-| `scripts/demo-approve.sh` | `oc` and a Keycloak login |
-| `scripts/audit.sh` | `oc exec` into Postgres |
-| `scripts/switch-ddil.sh` | `openshell` only |
-| The console, and the agents themselves | neither — browser and sandbox |
+| `scripts/00`–`10` (deploy and provision) | yes — this is admin work |
+| `clock.sh`, `switch.sh`, `switch-ddil.sh`, `demo-approve.sh`, `audit.sh` | **no** |
+| The console, and the agents | no — browser and sandbox |
 
-So Terminal A keeps a working `oc` for the whole demo, with rights to read
-a Secret and exec in the OWL namespace. The personas' terminals need only
-`openshell`.
+Two things made that possible. The player's admin token is injected into
+the admin sandbox once at provisioning time, so the scripts never read the
+Secret themselves. And the audit trail is now served by the player at
+`GET /audit`, gated by the `openshell-admin` realm role — rather than read
+out of Postgres with `oc exec psql`, which was never what the build spec
+asked for.
+
+The player still has **no Route**: nothing an agent can reach should be
+able to move the scenario clock, and a sandbox the operator controls is
+not an agent.
 
 ---
 
