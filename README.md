@@ -275,11 +275,28 @@ owl-env use other-cluster   # put a different one back in place
 owl-env where               # the paths it would capture
 ```
 
+A slot captures everything that has to move together:
+
+| | |
+|---|---|
+| `.env` | cluster domain, Keycloak, realm, namespace, model keys |
+| `$XDG_CONFIG_HOME/openshell` | registered gateway, `active_gateway`, mTLS certificates |
+| `$XDG_STATE_HOME/openshell` | **the CLI's OIDC tokens** — without these a restore still needs a browser login |
+| every file in `KUBECONFIG` | cluster, context and credentials |
+
+Paths are resolved **through XDG**, not assumed: the OpenShell CLI follows
+the spec, and upstream uses per-terminal `XDG_CONFIG_HOME`/`XDG_STATE_HOME`
+as its whole identity-switching mechanism. `owl-env where` prints what it
+resolves to, and `OWL_ENV_EXTRA` takes anything it does not know about.
+A slot records the scope it was saved under, and `use` warns when you
+restore into a different one.
+
 Slots hold **live credentials** — model API keys, a Keycloak admin password,
-kubeconfig tokens, mTLS private keys. They live under
-`~/.config/abds-owl/envs`, owner-only, and the tool refuses a store path
-inside any git work tree. Its manifest records only non-secret identifying
-facts, and a test asserts no key or password can reach it.
+OIDC tokens, kubeconfig tokens, mTLS private keys. They live under
+`$XDG_CONFIG_HOME/abds-owl/envs`, owner-only, and the tool refuses a store
+path inside any git work tree. Its manifest records only non-secret
+identifying facts from an allow-list, and a test asserts no key or password
+can reach it.
 
 It also warns when the kubeconfig and `.env` disagree about which cluster
 this is, which is the state that otherwise fails three scripts later.
@@ -293,7 +310,7 @@ so it follows `.env` and the OpenShell config already captured.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 191 tests, including every value in section 11
+cargo test --workspace     # 194 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -477,7 +494,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 191 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 194 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

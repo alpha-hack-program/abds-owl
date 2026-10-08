@@ -27,6 +27,13 @@ confirmed the whole directory chain is owner-only, confirmed no secret from
 byte-identical. Its cluster-mismatch warning fired correctly, because the
 kubeconfig really was pointing at a dead sandbox.
 
+Its XDG handling was then checked against a simulated persona terminal
+(`XDG_CONFIG_HOME`/`XDG_STATE_HOME` under a scratch tree, two files in
+`KUBECONFIG`): all of it resolved and captured, including the mTLS key and
+the state directory, and restoring under a different scope warned twice --
+once for the scope change, once per item landing where this shell would not
+look for it.
+
 Confirmed present on that cluster, so the charts have somewhere to land:
 OpenTelemetry Operator, ServiceMonitor and PrometheusRule CRDs,
 cert-manager, the MCP Gateway CRDs, `enableUserWorkload: true`, and the
@@ -72,7 +79,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **191 passed, 0 failed** |
+| `cargo test --workspace` | **194 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -341,7 +348,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 191 green.
+1. `cargo test --workspace` — should stay at 194 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

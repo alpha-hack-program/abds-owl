@@ -45,7 +45,7 @@ Async trait objects would need boxing for no benefit at two implementations.
 
 The in-memory backend exists because the acceptance tests had to be runnable.
 There is no Docker and no Postgres on the machine this was built on, so
-testcontainers was not an option. `MemStore` lets all 191 tests exercise the
+testcontainers was not an option. `MemStore` lets all 194 tests exercise the
 real dispatch path — authorization, result ids, audit rows and all — with no
 database. `PgStore` is the deployment path and is **untested**; see
 `UNVERIFIED.md`.

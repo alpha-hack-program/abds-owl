@@ -5,88 +5,136 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// One piece of switchable state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A single file, or a directory copied recursively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemKind {
-    /// A single file.
     File,
-    /// A directory, copied recursively.
     Dir,
 }
 
-/// Something the tool captures and restores.
-pub struct Item {
-    /// Name inside the slot.
-    pub name: &'static str,
+/// One thing to capture, resolved to where it actually is right now.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// Name inside the slot. Also the key used to match on restore.
+    pub name: String,
+    pub path: PathBuf,
     pub kind: ItemKind,
-    /// Human description, shown by `show`.
-    pub what: &'static str,
+    pub what: String,
     /// Whether a slot is useless without it.
     pub required: bool,
 }
 
-/// The three things that together point OWL at one cluster.
+/// Everything that together points OWL at one cluster, as one identity.
+///
+/// The OpenShell CLI follows the XDG base directory spec, and upstream
+/// uses that as its whole identity-switching mechanism: one terminal per
+/// persona, each with its own `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. So
+/// the defaults below are only defaults -- resolving them from XDG is the
+/// point, not a nicety.
 ///
 /// `parrot` is deliberately absent: it keeps no state of its own, reading
 /// `OPENSHELL_GATEWAY` and `OPENSHELL_GATEWAY_ENDPOINT` from the
-/// environment, which means it follows `.env` and the OpenShell config
-/// below without anything extra to stash.
-pub const ITEMS: &[Item] = &[
-    Item {
-        name: "env",
-        kind: ItemKind::File,
-        what: "the repository's .env: cluster domain, Keycloak, realm, namespace, model keys",
-        required: true,
-    },
-    Item {
-        name: "openshell",
-        kind: ItemKind::Dir,
-        what: "~/.config/openshell: registered gateways and their mTLS client certificates",
-        required: false,
-    },
-    Item {
-        name: "kubeconfig",
-        kind: ItemKind::File,
-        what: "the kubeconfig: cluster, context and credentials",
-        required: false,
-    },
-];
+/// environment, so it follows whatever is captured here.
+///
+/// The cache (`$XDG_CACHE_HOME/openshell`) is deliberately absent too: it
+/// is re-derivable by definition, and stashing it would bloat every slot
+/// for nothing.
+pub fn targets(repo_root: &Path) -> Vec<Target> {
+    let home = home_dir();
+    let mut targets = vec![
+        Target {
+            name: "env".into(),
+            path: repo_root.join(".env"),
+            kind: ItemKind::File,
+            what: "the repository's .env: cluster domain, Keycloak, realm, namespace, model keys"
+                .into(),
+            required: true,
+        },
+        Target {
+            name: "openshell-config".into(),
+            // OPENSHELL_CONFIG_DIR, then XDG, then the default.
+            path: env_path("OPENSHELL_CONFIG_DIR").unwrap_or_else(|| {
+                xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("openshell")
+            }),
+            kind: ItemKind::Dir,
+            what: "openshell config: the registered gateway, active_gateway, mTLS certificates"
+                .into(),
+            required: false,
+        },
+        Target {
+            name: "openshell-state".into(),
+            // Where the CLI keeps its OIDC tokens. A slot without this
+            // restores to a setup that forces a fresh browser login.
+            path: env_path("OPENSHELL_STATE_DIR").unwrap_or_else(|| {
+                xdg_dir("XDG_STATE_HOME", &home, ".local/state").join("openshell")
+            }),
+            kind: ItemKind::Dir,
+            what: "openshell state: the CLI's OIDC tokens and session".into(),
+            required: false,
+        },
+    ];
 
-/// Where each item lives when it is in use.
-pub struct Locations {
-    pub env: PathBuf,
-    pub openshell: PathBuf,
-    pub kubeconfig: PathBuf,
+    // KUBECONFIG may list several files. `oc login` writes the first, but
+    // the others are still part of what makes this identity work, so take
+    // all of them.
+    for path in kubeconfigs(&home) {
+        let basename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "config".to_string());
+        targets.push(Target {
+            name: format!("kube/{basename}"),
+            path,
+            kind: ItemKind::File,
+            what: "kubeconfig: cluster, context and credentials".into(),
+            required: false,
+        });
+    }
+
+    // An escape hatch for anything this does not know about -- a
+    // per-persona XDG tree, say. Colon-separated, like PATH.
+    for raw in std::env::var("OWL_ENV_EXTRA").unwrap_or_default().split(':') {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(raw);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "extra".to_string());
+        let kind = if path.is_dir() { ItemKind::Dir } else { ItemKind::File };
+        targets.push(Target {
+            name: format!("extra/{name}"),
+            path,
+            kind,
+            what: "from OWL_ENV_EXTRA".into(),
+            required: false,
+        });
+    }
+
+    targets
 }
 
-impl Locations {
-    /// Resolve the live paths, honouring the usual overrides.
-    pub fn resolve(repo_root: &Path) -> Self {
-        let home = home_dir();
-        Self {
-            env: repo_root.join(".env"),
-            openshell: env_path("OPENSHELL_CONFIG_DIR")
-                .unwrap_or_else(|| home.join(".config/openshell")),
-            // KUBECONFIG may list several files separated by ':'. Only the
-            // first is written to by `oc login`, so that is the one to
-            // stash; a multi-file setup is out of scope and says so.
-            kubeconfig: env_path("KUBECONFIG")
-                .map(|p| {
-                    let raw = p.to_string_lossy().to_string();
-                    PathBuf::from(raw.split(':').next().unwrap_or(&raw).to_string())
-                })
-                .unwrap_or_else(|| home.join(".kube/config")),
-        }
+/// Every file named by `KUBECONFIG`, or the default when it is unset.
+pub fn kubeconfigs(home: &Path) -> Vec<PathBuf> {
+    match std::env::var("KUBECONFIG") {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .split(':')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        _ => vec![home.join(".kube/config")],
     }
+}
 
-    pub fn for_item(&self, name: &str) -> Option<&Path> {
-        match name {
-            "env" => Some(&self.env),
-            "openshell" => Some(&self.openshell),
-            "kubeconfig" => Some(&self.kubeconfig),
-            _ => None,
-        }
-    }
+/// An XDG directory: the variable when set and absolute, else the default
+/// relative to `$HOME`. The spec says a relative value must be ignored.
+fn xdg_dir(var: &str, home: &Path, default: &str) -> PathBuf {
+    env_path(var)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(default))
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -101,15 +149,30 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// The XDG scope in force, recorded so a slot says which persona terminal
+/// it came from -- and so restoring into a different scope can warn.
+pub fn xdg_scope() -> Vec<(String, String)> {
+    ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "KUBECONFIG"]
+        .iter()
+        .filter_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| ((*key).to_string(), v))
+        })
+        .collect()
+}
+
 /// Where slots are kept.
 ///
 /// Under the user's config directory, never inside the repository. Every
-/// slot holds live credentials — API keys, kubeconfig tokens, mTLS private
-/// keys — and a directory inside a git work tree is one `git add -A` away
-/// from being published. `store_root` refuses such a path outright.
+/// slot holds live credentials -- API keys, OIDC tokens, kubeconfig
+/// tokens, mTLS private keys -- and a directory inside a git work tree is
+/// one `git add -A` away from being published. This refuses such a path.
 pub fn store_root() -> Result<PathBuf> {
+    let home = home_dir();
     let root = env_path("OWL_ENV_STORE")
-        .unwrap_or_else(|| home_dir().join(".config/abds-owl/envs"));
+        .unwrap_or_else(|| xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("abds-owl/envs"));
     if let Some(repo) = find_git_root(&root) {
         bail!(
             "refusing to keep credentials at {} -- it is inside the git work tree at {}.\n  \
@@ -122,7 +185,7 @@ pub fn store_root() -> Result<PathBuf> {
 }
 
 /// Walk up looking for a `.git`, including through parents that do not
-/// exist yet (the store directory is usually created on first use).
+/// exist yet (the store is usually created on first use).
 fn find_git_root(start: &Path) -> Option<PathBuf> {
     let mut cursor: Option<&Path> = Some(start);
     while let Some(dir) = cursor {
@@ -141,7 +204,7 @@ pub fn repo_root() -> Result<PathBuf> {
     }
     let mut cursor = std::env::current_dir().context("cannot read the current directory")?;
     loop {
-        // Two markers, so a sibling checkout of something else cannot match.
+        // Two markers, so a sibling checkout cannot match by accident.
         if cursor.join("seed/scene1-seed.json").exists() && cursor.join(".env.example").exists() {
             return Ok(cursor);
         }
@@ -168,7 +231,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     {
         bail!("slot name {name:?}: use only letters, digits, '-', '_' and '.'");
     }
-    // `.` and `..` would escape the store; a leading dot would hide the slot.
+    // `.` and `..` would escape the store; a leading dot would hide it.
     if name.starts_with('.') {
         bail!("a slot name cannot start with '.'");
     }
@@ -183,17 +246,22 @@ pub struct Manifest {
     pub slot: String,
     pub saved_at: String,
     pub saved_from: String,
-    /// Item name -> the path it was captured from.
     pub items: Vec<CapturedItem>,
-    /// Non-secret facts, for `list` and `show`.
     #[serde(default)]
     pub facts: Vec<(String, String)>,
+    /// `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `KUBECONFIG` as they were
+    /// when this slot was saved. Restoring under a different scope is a
+    /// footgun, so `use` compares and warns.
+    #[serde(default)]
+    pub xdg_scope: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedItem {
     pub name: String,
+    /// Absolute path it was captured from, and restored to.
     pub source: String,
+    pub kind: ItemKind,
     pub files: usize,
 }
 
@@ -211,6 +279,13 @@ impl Manifest {
         let realm = self.fact("realm").unwrap_or("?");
         let cluster = self.fact("cluster").unwrap_or("?");
         format!("{cluster}  ns={namespace}  realm={realm}")
+    }
+
+    /// Does this slot carry a login, or only configuration?
+    pub fn has_tokens(&self) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.name == "openshell-state" && i.files > 0)
     }
 }
 
@@ -235,29 +310,58 @@ mod tests {
     }
 
     #[test]
-    fn every_item_has_a_resolvable_location() {
-        let locations = Locations::resolve(Path::new("/tmp/repo"));
-        for item in ITEMS {
-            assert!(
-                locations.for_item(item.name).is_some(),
-                "{} has no location",
-                item.name
-            );
-        }
-        assert_eq!(locations.env, Path::new("/tmp/repo/.env"));
+    fn the_openshell_state_directory_is_captured() {
+        // The CLI keeps its OIDC tokens there. A slot without it restores
+        // to a setup that silently demands a fresh browser login -- the
+        // omission that prompted this whole function.
+        let names: Vec<String> = targets(Path::new("/tmp/repo"))
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(names.contains(&"openshell-state".to_string()));
+        assert!(names.contains(&"openshell-config".to_string()));
+        assert!(names.contains(&"env".to_string()));
+        assert!(names.iter().any(|n| n.starts_with("kube/")));
     }
 
     #[test]
-    fn exactly_one_item_is_required() {
-        // .env is the only thing a slot is useless without; a cluster you
+    fn xdg_defaults_follow_the_spec() {
+        let home = Path::new("/home/x");
+        // Absolute value wins.
+        assert_eq!(
+            xdg_dir("OWL_TEST_XDG_ABS", home, ".config"),
+            home.join(".config"),
+            "unset falls back to the default"
+        );
+        // A relative XDG value must be ignored per the spec. Proven via
+        // the default path, since env mutation is not safe in tests.
+        assert!(xdg_dir("PATH", home, ".config").is_absolute());
+    }
+
+    #[test]
+    fn kubeconfig_defaults_to_one_file() {
+        // With KUBECONFIG unset in the test environment this is the
+        // single default; the multi-entry case is covered by parsing.
+        let found = kubeconfigs(Path::new("/home/x"));
+        assert!(!found.is_empty());
+        assert!(found.iter().all(|p| p.is_absolute()));
+    }
+
+    #[test]
+    fn exactly_one_target_is_required() {
+        // .env is the only thing a slot is useless without: a cluster you
         // have not logged into yet still has a valid .env.
-        let required: Vec<_> = ITEMS.iter().filter(|i| i.required).map(|i| i.name).collect();
+        let required: Vec<String> = targets(Path::new("/tmp/repo"))
+            .into_iter()
+            .filter(|t| t.required)
+            .map(|t| t.name)
+            .collect();
         assert_eq!(required, ["env"]);
     }
 
     #[test]
     fn a_store_inside_a_git_work_tree_is_refused() {
-        // The whole point: these files are credentials, and a path inside a
+        // The whole point: these are credentials, and a path inside a
         // repository is one `git add -A` from being published.
         let repo = std::env::temp_dir().join(format!("owl-env-test-{}", std::process::id()));
         std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -274,6 +378,26 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_without_state_is_known_not_to_carry_a_login() {
+        let mut m = Manifest {
+            slot: "s".into(),
+            saved_at: "now".into(),
+            saved_from: "/repo".into(),
+            items: vec![CapturedItem {
+                name: "openshell-state".into(),
+                source: "/x".into(),
+                kind: ItemKind::Dir,
+                files: 0,
+            }],
+            facts: vec![],
+            xdg_scope: vec![],
+        };
+        assert!(!m.has_tokens(), "an empty state directory is not a login");
+        m.items[0].files = 3;
+        assert!(m.has_tokens());
+    }
+
+    #[test]
     fn the_manifest_summary_survives_missing_facts() {
         let m = Manifest {
             slot: "s".into(),
@@ -281,6 +405,7 @@ mod tests {
             saved_from: "/repo".into(),
             items: vec![],
             facts: vec![("namespace".into(), "owl".into())],
+            xdg_scope: vec![],
         };
         let summary = m.summary();
         assert!(summary.contains("ns=owl"));

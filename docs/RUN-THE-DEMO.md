@@ -80,10 +80,12 @@ cargo build --release -p owl-env
 ./target/release/owl-env save <cluster-name>
 ```
 
-It captures `.env`, `~/.config/openshell` (gateway and mTLS certificates)
-and the kubeconfig together — see the README's "Switching between
-clusters". It also warns when the kubeconfig and `.env` disagree about
-which cluster this is.
+It captures `.env`, the OpenShell config and **state** directories (the
+latter holds the CLI's OIDC tokens) and every file named by `KUBECONFIG`,
+all resolved through XDG — see the README's "Switching between clusters".
+It warns when the kubeconfig and `.env` disagree about which cluster this
+is, and when you restore a slot under a different XDG scope than it was
+saved under.
 
 `00` checks the tools, the cluster, the Agent Sandbox CRD, your `.env`, that
 the seed and realm parse, and runs the Rust test suite if `cargo` is around.
