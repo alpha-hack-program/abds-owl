@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Run something as one of the scene's identities.
+#
+#   scripts/persona.sh list                     who exists, and who is logged in
+#   scripts/persona.sh <persona> whoami         confirm this scope's identity
+#   scripts/persona.sh <persona> shell          a shell in that persona's sandbox
+#   scripts/persona.sh <persona> agent          run the agent in that sandbox
+#   scripts/persona.sh <persona> -- <command>   run anything in that scope
+#   scripts/persona.sh <persona> export         print the exports, for `eval`
+#
+# WHY THIS EXISTS
+#
+# The OpenShell CLI holds one login per config directory, so the scene's
+# identities each need their own XDG_CONFIG_HOME/XDG_STATE_HOME. In a human
+# terminal you export those once and forget them. Two situations break that:
+#
+#   - Several sessions running in parallel, one per character, following the
+#     demo's timing. Each needs its own scope, and a session that forgets
+#     silently shares -- and clobbers -- another's login.
+#   - An agent driving the demo, whose shell state does NOT survive between
+#     commands. There is no "once" to export in.
+#
+# So the scope is applied per invocation rather than per terminal. Every
+# command below carries it, which makes forgetting impossible rather than
+# merely discouraged.
+#
+# Parallel sessions: one and only one should drive the clock (the `admin`
+# persona). The scenario clock is global -- that is the point, everyone is
+# watching the same time -- but two sessions setting it will fight.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
+
+# persona : workspace : sandbox : what it is
+PERSONAS=(
+  "admin:owl-admin:owl-admin:drives the clock, the switches and the after-action review"
+  "amaya:amaya:amaya-tf1:J2 officer, TF-1 -- runs the STAFF agent"
+  "bruno:bruno:bruno-tf1:commander, TF-1 -- signs orders, requests fires"
+  "sentinel:sentinel:sentinel-tf1:the watch loop"
+)
+
+# celia and diego decide from the console, which authenticates against
+# Keycloak directly and never touches OpenShell. They hold no workspace,
+# no sandbox and no openshell-user role, so they have no scope here.
+CONSOLE_ONLY="celia diego"
+
+# Resolved ONCE, before anything mutates XDG_STATE_HOME. Computing it
+# later would derive the root from the scope just applied and nest it
+# inside itself -- which is exactly what the first version did.
+PERSONA_ROOT="${OWL_PERSONA_ROOT:-${XDG_STATE_HOME:-${HOME}/.local/state}/abds-owl}"
+
+persona_field() {
+  local want="$1" index="$2" entry
+  for entry in "${PERSONAS[@]}"; do
+    IFS=: read -r name workspace sandbox what <<<"${entry}"
+    if [[ "${name}" == "${want}" ]]; then
+      case "${index}" in
+        workspace) printf '%s' "${workspace}" ;;
+        sandbox)   printf '%s' "${sandbox}" ;;
+        what)      printf '%s' "${what}" ;;
+      esac
+      return 0
+    fi
+  done
+  return 1
+}
+
+persona_scope() {
+  local persona="$1"
+  printf 'export XDG_CONFIG_HOME=%s/oc-%s/config\n' "${PERSONA_ROOT}" "${persona}"
+  printf 'export XDG_STATE_HOME=%s/oc-%s/state\n' "${PERSONA_ROOT}" "${persona}"
+  printf 'export OWL_WORKSPACE=%s\n' "$(persona_field "${persona}" workspace)"
+  printf 'export OWL_SANDBOX=%s\n' "$(persona_field "${persona}" sandbox)"
+}
+
+apply_scope() {
+  local persona="$1"
+  export XDG_CONFIG_HOME="${PERSONA_ROOT}/oc-${persona}/config"
+  export XDG_STATE_HOME="${PERSONA_ROOT}/oc-${persona}/state"
+  export OWL_WORKSPACE OWL_SANDBOX
+  OWL_WORKSPACE="$(persona_field "${persona}" workspace)"
+  OWL_SANDBOX="$(persona_field "${persona}" sandbox)"
+  mkdir -p "${XDG_CONFIG_HOME}" "${XDG_STATE_HOME}"
+}
+
+cmd_list() {
+  # Deliberately does NOT require openshell: listing who exists is useful
+  # before the CLI is installed, and a missing login is information, not
+  # a failure.
+  local have_cli=0
+  command -v openshell >/dev/null 2>&1 && have_cli=1
+  printf '%-10s %-12s %-14s %s\n' PERSONA WORKSPACE SANDBOX 'LOGGED IN AS'
+  local entry
+  for entry in "${PERSONAS[@]}"; do
+    IFS=: read -r name workspace sandbox _ <<<"${entry}"
+    local who=""
+    if [[ "${have_cli}" -eq 1 ]]; then
+      who="$(
+        apply_scope "${name}" 2>/dev/null
+        openshell whoami 2>/dev/null | sed -n 's/^ *Name: *//p' | head -1
+      )"
+    else
+      who="(openshell not on PATH)"
+    fi
+    printf '%-10s %-12s %-14s %s\n' \
+      "${name}" "${workspace}" "${sandbox}" "${who:-<not logged in>}"
+  done
+  printf '\nconsole only (no OpenShell scope): %s\n' "${CONSOLE_ONLY}"
+  printf 'Log a persona in with:  scripts/persona.sh <persona> -- scripts/03-connect-gateway.sh\n'
+}
+
+PERSONA="${1:-list}"
+if [[ "${PERSONA}" == "list" || "${PERSONA}" == "--help" ]]; then
+  cmd_list
+  exit 0
+fi
+shift || true
+
+if [[ " ${CONSOLE_ONLY} " == *" ${PERSONA} "* ]]; then
+  die "${PERSONA} works from the console, not a sandbox: they hold no openshell-user role.
+  Sign in at the console as ${PERSONA}/${PERSONA} instead."
+fi
+persona_field "${PERSONA}" workspace >/dev/null \
+  || die "unknown persona ${PERSONA}. Try: scripts/persona.sh list"
+
+apply_scope "${PERSONA}"
+
+case "${1:-whoami}" in
+  export)
+    # For a human terminal that wants the scope once:
+    #   eval "$(scripts/persona.sh amaya export)"
+    persona_scope "${PERSONA}"
+    ;;
+
+  whoami)
+    need openshell
+    say "${PERSONA} -- $(persona_field "${PERSONA}" what)"
+    printf '  scope     %s\n' "${XDG_CONFIG_HOME}"
+    printf '  workspace %s\n' "${OWL_WORKSPACE}"
+    printf '  sandbox   %s\n' "${OWL_SANDBOX}"
+    # Upstream's lesson, worth repeating: confirm the identity before
+    # acting, because a stale or shared login looks identical until it
+    # does the wrong thing under someone else's name.
+    openshell whoami 2>/dev/null \
+      || warn "not logged in. Run: scripts/persona.sh ${PERSONA} -- scripts/03-connect-gateway.sh"
+    ;;
+
+  shell)
+    need openshell
+    exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" -- bash
+    ;;
+
+  agent)
+    need openshell
+    local_agent="${OWL_AGENT:-claude-code}"
+    [[ "${local_agent}" == "codex" ]] && binary=codex || binary=claude
+    say "${PERSONA}'s agent (${binary}) in ${OWL_SANDBOX}"
+    exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" -- "${binary}"
+    ;;
+
+  --)
+    shift
+    [[ $# -gt 0 ]] || die "nothing to run after --"
+    exec "$@"
+    ;;
+
+  *)
+    die "usage: scripts/persona.sh ${PERSONA} {whoami|shell|agent|export|-- <command>}"
+    ;;
+esac

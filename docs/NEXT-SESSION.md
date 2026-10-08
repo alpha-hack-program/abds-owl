@@ -83,6 +83,11 @@ What it drives, all of which already exists and is `oc`-free:
 | `bruno-tf1` | `bruno` | the commander's own agent, if used |
 | `sentinel-tf1` | `sentinel` | the watch loop |
 
+The app should also support what `scripts/persona.sh` now does for
+shells: **several characters acting in parallel against one shared
+clock**, each in its own workspace, sandbox and XDG scope. That is a
+property of the demo, not a convenience.
+
 Two open questions the user has not answered — **ask before building the
 UI**:
 
@@ -172,7 +177,11 @@ lie.
 
 **Per-persona XDG.** One terminal per identity, scoped with
 `XDG_CONFIG_HOME`/`XDG_STATE_HOME` under `$HOME/.local/state/abds-owl/`.
-`owl-env` captures the whole root.
+`owl-env` captures the whole root. Use `scripts/persona.sh <who> -- <cmd>`
+rather than exporting: shell state does not survive between an agent's
+commands, so the scope must be applied per invocation. Only the `admin`
+persona drives the clock; only one session writes to the repository; and
+`owl-env use` must not run while other sessions are live.
 
 **Sandbox base images must be the rebuilds** in `images/` — the stock
 image's `/sandbox` is `0770` owned `1001:0` while OpenShell seeds it under

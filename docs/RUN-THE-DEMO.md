@@ -324,6 +324,52 @@ openshell whoami    # must be the persona you think it is, not a stale one
 `owl-env` captures this whole tree as one item, because changing cluster
 invalidates every persona's login at once.
 
+### Driving the scene from several sessions at once
+
+The scene is timed, and the characters act at different moments, so it is
+natural to run one session per character and let each follow the clock.
+That works — the identities are already separate all the way down (own
+workspace, own sandbox, own XDG scope) — with four rules.
+
+**Use `scripts/persona.sh`, do not export by hand.** It applies the scope
+*per invocation* rather than per terminal:
+
+```bash
+scripts/persona.sh list                      # who exists, and who is logged in
+scripts/persona.sh amaya whoami              # confirm before acting
+scripts/persona.sh amaya agent               # run her STAFF agent
+scripts/persona.sh admin -- scripts/clock.sh set 05:33Z
+```
+
+Per-invocation matters more than it looks. An agent driving a session has
+no shell that survives between commands, so there is no "once" in which to
+export anything; and a human session that forgets silently falls back to
+the *shared* default config and clobbers whichever persona logged in last.
+
+**One session owns the clock.** `admin`, and only `admin`. The scenario
+clock is global — that is the point, every character is watching the same
+time — but two sessions calling `clock.sh set` will fight.
+
+**One session owns the repository.** Several sessions committing to the
+same work tree will collide. Let one write code; the others drive the
+demo.
+
+**Do not run `owl-env use` while others are live.** It rewrites the
+OpenShell config and the kubeconfig globally, which pulls the rug from
+under every other session. Switch clusters between runs, not during one.
+
+| Session | Persona | Does |
+|---|---|---|
+| A | `admin` | clock, switches, `demo-approve.sh`, `audit.sh` |
+| B | `amaya` | the STAFF agent: assess, draft the COAs |
+| C | `bruno` | sign the order, request fires — console or sandbox |
+| D | `celia` | approve tier 1–2 — **console only**, no sandbox |
+| — | `sentinel` | the watch loop, already running detached |
+
+`celia` and `diego` hold no `openshell-user` role at all: they decide from
+the console, which authenticates against Keycloak directly. `persona.sh`
+refuses them with that explanation rather than a confusing failure.
+
 ### Does the demo need `oc`?
 
 **No.** Setup does; running the scene does not.
