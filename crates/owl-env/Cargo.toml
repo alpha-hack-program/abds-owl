@@ -1,0 +1,20 @@
+[package]
+name = "owl-env"
+description = "Stash and switch the credentials and config that point OWL at one cluster: .env, the OpenShell CLI state, and the kubeconfig."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "owl-env"
+path = "src/main.rs"
+
+# Deliberately small. This tool handles live credentials, so the less it
+# pulls in, the less there is to audit.
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true

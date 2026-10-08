@@ -21,6 +21,12 @@ clean, and it found three things:
   warning naming the step it is first needed at rather than a passing
   mention.
 
+`owl-env` was exercised for real on that machine: saved the live setup,
+confirmed the whole directory chain is owner-only, confirmed no secret from
+`.env` reaches the manifest, and round-tripped a modified `.env` back to
+byte-identical. Its cluster-mismatch warning fired correctly, because the
+kubeconfig really was pointing at a dead sandbox.
+
 Confirmed present on that cluster, so the charts have somewhere to land:
 OpenTelemetry Operator, ServiceMonitor and PrometheusRule CRDs,
 cert-manager, the MCP Gateway CRDs, `enableUserWorkload: true`, and the
@@ -66,7 +72,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **166 passed, 0 failed** |
+| `cargo test --workspace` | **191 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -335,7 +341,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 166 green.
+1. `cargo test --workspace` — should stay at 191 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

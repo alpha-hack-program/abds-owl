@@ -135,6 +135,7 @@ crates/
   owl-sentinel-runner/   the CCIR pre-filter that wakes the model
   owl-session-auditor/   the tamper-resistant hook that scores a session
   owl-console/           the commander's map and decision buttons
+  owl-env/               stash and switch which cluster everything points at
 migrations/              one schema per server, cross-reads through views
 seed/scene1-seed.json    the single source of truth for every value
 ```
@@ -256,12 +257,43 @@ The diagnosis is upstream's, kept rather than re-learned.
 with providers but no `--policy` has no usable policy at all and sits
 rejected as `ConfigurationInvalid`. Every script passes one.
 
+### Switching between clusters
+
+Pointing OWL at a different cluster means changing three things at once:
+`.env`, the OpenShell CLI's gateway and mTLS certificates
+(`~/.config/openshell`), and the kubeconfig. Change two of the three and you
+get a setup that looks fine and fails somewhere unhelpful — a token minted
+against the wrong realm, or a gateway whose certificate was issued by a
+cluster that no longer exists.
+
+```bash
+cargo build --release -p owl-env
+
+owl-env save sandbox341     # capture what is in use now
+owl-env list                # what is stashed, and which is active
+owl-env use other-cluster   # put a different one back in place
+owl-env where               # the paths it would capture
+```
+
+Slots hold **live credentials** — model API keys, a Keycloak admin password,
+kubeconfig tokens, mTLS private keys. They live under
+`~/.config/abds-owl/envs`, owner-only, and the tool refuses a store path
+inside any git work tree. Its manifest records only non-secret identifying
+facts, and a test asserts no key or password can reach it.
+
+It also warns when the kubeconfig and `.env` disagree about which cluster
+this is, which is the state that otherwise fails three scripts later.
+
+`parrot` needs no slot: it keeps no state of its own, reading
+`OPENSHELL_GATEWAY` and `OPENSHELL_GATEWAY_ENDPOINT` from the environment,
+so it follows `.env` and the OpenShell config already captured.
+
 ### Without a cluster
 
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 166 tests, including every value in section 11
+cargo test --workspace     # 191 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -445,7 +477,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 166 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 191 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

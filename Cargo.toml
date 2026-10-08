@@ -12,6 +12,7 @@ members = [
     "crates/owl-sentinel-runner",
     "crates/owl-session-auditor",
     "crates/owl-console",
+    "crates/owl-env",
 ]
 
 [workspace.package]

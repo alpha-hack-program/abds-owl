@@ -4,3 +4,8 @@
 .DS_Store
 # Rendered from keycloak/realm-export.json with the cluster's real hostnames.
 keycloak/realm-export.rendered.json
+
+# owl-env keeps its slots under ~/.config/abds-owl, never here -- but if
+# someone points OWL_ENV_STORE at the repo, the tool refuses and this is
+# the second line of defence.
+envs/

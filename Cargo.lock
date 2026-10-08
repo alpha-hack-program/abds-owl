@@ -1237,6 +1237,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "owl-env"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "owl-mcp-fires"
 version = "0.1.0"
 dependencies = [
