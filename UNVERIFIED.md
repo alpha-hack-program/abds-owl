@@ -27,6 +27,14 @@ confirmed the whole directory chain is owner-only, confirmed no secret from
 byte-identical. Its cluster-mismatch warning fired correctly, because the
 kubeconfig really was pointing at a dead sandbox.
 
+It then had two further gaps closed, both worth stating because they were
+wrong in a way that looked right: it captured the invoking shell's XDG
+scope rather than the whole per-persona root the guide uses, and it took
+whichever kubeconfig `KUBECONFIG` named rather than the one belonging to
+the cluster in `.env`. On this machine that is the difference between
+`~/.kube/config` (a cluster that no longer resolves) and
+`config-35-agentops-openshell-admin` (sandbox341), among 102 candidates.
+
 Its XDG handling was then checked against a simulated persona terminal
 (`XDG_CONFIG_HOME`/`XDG_STATE_HOME` under a scratch tree, two files in
 `KUBECONFIG`): all of it resolved and captured, including the mTLS key and
@@ -79,7 +87,7 @@ needs a cluster, a container runtime or a database was not.
 | Check | Result |
 |---|---|
 | `cargo build --workspace` | clean |
-| `cargo test --workspace` | **194 passed, 0 failed** |
+| `cargo test --workspace` | **195 passed, 0 failed** |
 | `cargo clippy --workspace --all-targets` | clean, no warnings |
 | Every expected value in build prompt section 11 | reproduced as a test — `crates/owl-core/tests/acceptance.rs` |
 | Authorization, compartments, leak rule, citations, audit | `crates/owl-core/tests/security.rs` |
@@ -348,7 +356,7 @@ an unattended demo, not a theoretical one, and the file says so inline.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 194 green.
+1. `cargo test --workspace` — should stay at 195 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

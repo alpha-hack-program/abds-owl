@@ -77,10 +77,11 @@ pub fn kube_servers(contents: &str) -> Vec<String> {
         .collect()
 }
 
-/// Everything after the first DNS label: `apps.ocp.sandbox341.example.com`
+/// Everything after the first DNS label, which is what identifies a
+/// cluster: `apps.ocp.sandbox341.example.com`
 /// and `api.ocp.sandbox341.example.com` share `ocp.sandbox341.example.com`,
 /// which is what makes them the same cluster.
-fn cluster_suffix(host: &str) -> Option<String> {
+pub fn cluster_suffix(host: &str) -> Option<String> {
     let host = host
         .trim_start_matches("https://")
         .trim_start_matches("http://");

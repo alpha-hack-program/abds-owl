@@ -55,4 +55,21 @@ openshell settings set --global --key providers_v2_enabled --value true
 
 openshell status
 say "You should now be doing a real OIDC login against Keycloak."
+
+if [[ -z "${XDG_CONFIG_HOME:-}" ]]; then
+  warn "This shell has no persona XDG scope, so the login just made is the shared one."
+  cat <<'EOF'
+     The scene runs several identities on one cluster and the CLI holds one
+     login per config directory. Before onboarding a persona, give its
+     terminal its own scope and re-run this script there:
+
+       export XDG_CONFIG_HOME=$HOME/.local/state/abds-owl/oc-<persona>/config               XDG_STATE_HOME=$HOME/.local/state/abds-owl/oc-<persona>/state
+       mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+
+     See docs/RUN-THE-DEMO.md, "Per-persona terminals".
+EOF
+else
+  say "Persona scope: ${XDG_CONFIG_HOME}"
+fi
+
 say "Next: scripts/04-deploy-owl.sh"

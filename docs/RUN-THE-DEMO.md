@@ -282,6 +282,67 @@ refresh token survive. See [`SESSION-AUDITOR.md`](SESSION-AUDITOR.md).
 
 ---
 
+## Per-persona terminals
+
+From here on the scene has several identities acting on the same cluster,
+and the OpenShell CLI holds **one login at a time** per config directory.
+Run each identity in its own terminal, scoped with `XDG_CONFIG_HOME` and
+`XDG_STATE_HOME` — the same mechanism upstream's guide uses, under OWL's
+own root:
+
+```bash
+# Terminal A — admin (deploys, drives the clock, reads the audit trail)
+export XDG_CONFIG_HOME=$HOME/.local/state/abds-owl/oc-admin/config \
+       XDG_STATE_HOME=$HOME/.local/state/abds-owl/oc-admin/state
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+
+# Terminal B — amaya, the J2 officer whose sandbox runs the STAFF agent
+export XDG_CONFIG_HOME=$HOME/.local/state/abds-owl/oc-amaya/config \
+       XDG_STATE_HOME=$HOME/.local/state/abds-owl/oc-amaya/state
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+
+# Terminal C — bruno, the commander
+export XDG_CONFIG_HOME=$HOME/.local/state/abds-owl/oc-bruno/config \
+       XDG_STATE_HOME=$HOME/.local/state/abds-owl/oc-bruno/state
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+```
+
+These live under `$HOME`, not `/tmp`: `/tmp` is cleared on restart, which
+would throw away every terminal's gateway registration and OIDC tokens and
+force the browser logins again.
+
+Run `scripts/03-connect-gateway.sh` **once per terminal**, logging in as
+that terminal's own persona — otherwise the CLI points at an empty config
+directory and every command fails with `No active gateway`. Then confirm
+before running anything:
+
+```bash
+openshell whoami    # must be the persona you think it is, not a stale one
+```
+
+`owl-env` captures this whole tree as one item, because changing cluster
+invalidates every persona's login at once.
+
+### Does the demo need `oc`?
+
+**Yes, throughout — and specifically the admin kubeconfig.** Worth knowing,
+because it is not obvious: the scenario player deliberately has no Route,
+so everything that drives the scene reaches it by `oc exec`.
+
+| | needs |
+|---|---|
+| `scripts/clock.sh`, `switch.sh` | `oc` — reads the player's admin token from a Secret, then `oc exec` into its pod |
+| `scripts/demo-approve.sh` | `oc` and a Keycloak login |
+| `scripts/audit.sh` | `oc exec` into Postgres |
+| `scripts/switch-ddil.sh` | `openshell` only |
+| The console, and the agents themselves | neither — browser and sandbox |
+
+So Terminal A keeps a working `oc` for the whole demo, with rights to read
+a Secret and exec in the OWL namespace. The personas' terminals need only
+`openshell`.
+
+---
+
 ## Part III — The scene
 
 ```bash

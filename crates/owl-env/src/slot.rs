@@ -41,43 +41,57 @@ pub struct Target {
 /// for nothing.
 pub fn targets(repo_root: &Path) -> Vec<Target> {
     let home = home_dir();
+    let env_path = repo_root.join(".env");
+    let apps_domain = std::fs::read_to_string(&env_path)
+        .map(|c| crate::facts::from_env_file(&c))
+        .ok()
+        .and_then(|f| {
+            f.into_iter()
+                .find(|(k, _)| k == "apps_domain")
+                .map(|(_, v)| v)
+        });
+
     let mut targets = vec![
         Target {
             name: "env".into(),
-            path: repo_root.join(".env"),
+            path: env_path,
             kind: ItemKind::File,
             what: "the repository's .env: cluster domain, Keycloak, realm, namespace, model keys"
                 .into(),
             required: true,
         },
         Target {
+            name: "personas".into(),
+            path: persona_root(&home),
+            kind: ItemKind::Dir,
+            what: "per-persona XDG trees (oc-<persona>/{config,state}): each terminal's \
+                   gateway registration and OIDC tokens"
+                .into(),
+            required: false,
+        },
+        Target {
             name: "openshell-config".into(),
-            // OPENSHELL_CONFIG_DIR, then XDG, then the default.
-            path: env_path("OPENSHELL_CONFIG_DIR").unwrap_or_else(|| {
+            path: env_path_var("OPENSHELL_CONFIG_DIR").unwrap_or_else(|| {
                 xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("openshell")
             }),
             kind: ItemKind::Dir,
-            what: "openshell config: the registered gateway, active_gateway, mTLS certificates"
+            what: "openshell config for a shell with no persona XDG set: gateway, \
+                   active_gateway, mTLS certificates"
                 .into(),
             required: false,
         },
         Target {
             name: "openshell-state".into(),
-            // Where the CLI keeps its OIDC tokens. A slot without this
-            // restores to a setup that forces a fresh browser login.
-            path: env_path("OPENSHELL_STATE_DIR").unwrap_or_else(|| {
+            path: env_path_var("OPENSHELL_STATE_DIR").unwrap_or_else(|| {
                 xdg_dir("XDG_STATE_HOME", &home, ".local/state").join("openshell")
             }),
             kind: ItemKind::Dir,
-            what: "openshell state: the CLI's OIDC tokens and session".into(),
+            what: "openshell state for that same shell: its OIDC tokens".into(),
             required: false,
         },
     ];
 
-    // KUBECONFIG may list several files. `oc login` writes the first, but
-    // the others are still part of what makes this identity work, so take
-    // all of them.
-    for path in kubeconfigs(&home) {
+    for path in select_kubeconfigs(&home, apps_domain.as_deref()).paths {
         let basename = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -86,13 +100,13 @@ pub fn targets(repo_root: &Path) -> Vec<Target> {
             name: format!("kube/{basename}"),
             path,
             kind: ItemKind::File,
-            what: "kubeconfig: cluster, context and credentials".into(),
+            what: "kubeconfig for the cluster named in .env".into(),
             required: false,
         });
     }
 
-    // An escape hatch for anything this does not know about -- a
-    // per-persona XDG tree, say. Colon-separated, like PATH.
+    // An escape hatch for anything this does not know about.
+    // Colon-separated, like PATH.
     for raw in std::env::var("OWL_ENV_EXTRA").unwrap_or_default().split(':') {
         let raw = raw.trim();
         if raw.is_empty() {
@@ -116,8 +130,91 @@ pub fn targets(repo_root: &Path) -> Vec<Target> {
     targets
 }
 
+/// Where the per-persona XDG trees live.
+///
+/// Upstream's guide runs each identity in its own terminal, scoped with
+/// `XDG_CONFIG_HOME`/`XDG_STATE_HOME` under one parent directory, so that
+/// each persona keeps its own gateway registration and OIDC tokens. OWL
+/// follows the same pattern under its own root -- see the per-persona
+/// terminals section of docs/RUN-THE-DEMO.md.
+///
+/// Capturing the whole root, rather than only the scope the invoking
+/// shell happens to have, is the point: changing cluster invalidates
+/// *every* persona's login at once, so they belong in one slot.
+pub fn persona_root(home: &Path) -> PathBuf {
+    env_path_var("OWL_PERSONA_ROOT")
+        .unwrap_or_else(|| xdg_dir("XDG_STATE_HOME", home, ".local/state").join("abds-owl"))
+}
+
+/// Which kubeconfigs were chosen, and whether they actually match.
+pub struct KubeSelection {
+    pub paths: Vec<PathBuf>,
+    /// False when nothing matched the cluster in `.env` and this is a
+    /// fallback, so the caller can say so.
+    pub matched_cluster: bool,
+}
+
+/// Pick the kubeconfig(s) for the cluster named in `.env`.
+///
+/// A developer's `~/.kube` accumulates: a hundred files here, most of them
+/// for clusters that no longer exist, and `~/.kube/config` itself pointing
+/// at whichever was used last. Capturing that one is how a slot ends up
+/// with a `.env` for one cluster and credentials for another.
+///
+/// So search instead: every candidate whose `server:` belongs to the same
+/// cluster as `.env`'s apps domain. Several matches are kept, because
+/// per-user kubeconfigs for one cluster are all part of the setup.
+pub fn select_kubeconfigs(home: &Path, apps_domain: Option<&str>) -> KubeSelection {
+    let explicit = kubeconfig_env(home);
+    let Some(wanted) = apps_domain.and_then(crate::facts::cluster_suffix) else {
+        // Nothing to match against; keep what the environment says.
+        return KubeSelection { paths: explicit, matched_cluster: false };
+    };
+
+    let mut candidates = explicit.clone();
+    candidates.push(home.join(".kube/config"));
+    if let Ok(entries) = std::fs::read_dir(home.join(".kube")) {
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("config"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        found.sort();
+        candidates.extend(found);
+    }
+    candidates.dedup();
+
+    let mut matching = Vec::new();
+    for candidate in &candidates {
+        if matching.contains(candidate) {
+            continue;
+        }
+        let Ok(contents) = std::fs::read_to_string(candidate) else {
+            continue;
+        };
+        if crate::facts::kube_servers(&contents)
+            .iter()
+            .filter_map(|s| crate::facts::cluster_suffix(s))
+            .any(|s| s == wanted)
+        {
+            matching.push(candidate.clone());
+        }
+    }
+
+    if matching.is_empty() {
+        KubeSelection { paths: explicit, matched_cluster: false }
+    } else {
+        KubeSelection { paths: matching, matched_cluster: true }
+    }
+}
+
 /// Every file named by `KUBECONFIG`, or the default when it is unset.
-pub fn kubeconfigs(home: &Path) -> Vec<PathBuf> {
+fn kubeconfig_env(home: &Path) -> Vec<PathBuf> {
     match std::env::var("KUBECONFIG") {
         Ok(raw) if !raw.trim().is_empty() => raw
             .split(':')
@@ -132,12 +229,12 @@ pub fn kubeconfigs(home: &Path) -> Vec<PathBuf> {
 /// An XDG directory: the variable when set and absolute, else the default
 /// relative to `$HOME`. The spec says a relative value must be ignored.
 fn xdg_dir(var: &str, home: &Path, default: &str) -> PathBuf {
-    env_path(var)
+    env_path_var(var)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(default))
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+fn env_path_var(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -171,7 +268,7 @@ pub fn xdg_scope() -> Vec<(String, String)> {
 /// one `git add -A` away from being published. This refuses such a path.
 pub fn store_root() -> Result<PathBuf> {
     let home = home_dir();
-    let root = env_path("OWL_ENV_STORE")
+    let root = env_path_var("OWL_ENV_STORE")
         .unwrap_or_else(|| xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("abds-owl/envs"));
     if let Some(repo) = find_git_root(&root) {
         bail!(
@@ -199,7 +296,7 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
 
 /// Find the OWL repository from the current directory, or `OWL_ROOT`.
 pub fn repo_root() -> Result<PathBuf> {
-    if let Some(root) = env_path("OWL_ROOT") {
+    if let Some(root) = env_path_var("OWL_ROOT") {
         return Ok(root);
     }
     let mut cursor = std::env::current_dir().context("cannot read the current directory")?;
@@ -339,12 +436,49 @@ mod tests {
     }
 
     #[test]
-    fn kubeconfig_defaults_to_one_file() {
-        // With KUBECONFIG unset in the test environment this is the
-        // single default; the multi-entry case is covered by parsing.
-        let found = kubeconfigs(Path::new("/home/x"));
-        assert!(!found.is_empty());
-        assert!(found.iter().all(|p| p.is_absolute()));
+    fn the_kubeconfig_is_chosen_by_cluster_not_by_happenstance() {
+        // A developer's ~/.kube accumulates: on the machine this was
+        // written, 102 files, with ~/.kube/config pointing at a cluster
+        // that no longer resolves while the live one sat in a differently
+        // named file. Picking by name would capture the wrong credentials.
+        let home = std::env::temp_dir().join(format!("owl-kube-{}", std::process::id()));
+        let kube = home.join(".kube");
+        std::fs::create_dir_all(&kube).unwrap();
+        std::fs::write(
+            kube.join("config"),
+            "clusters:\n- cluster:\n    server: https://api.ocp.dead.example.com:6443\n",
+        )
+        .unwrap();
+        std::fs::write(
+            kube.join("config-the-live-one"),
+            "clusters:\n- cluster:\n    server: https://api.ocp.live.example.com:6443\n",
+        )
+        .unwrap();
+
+        let chosen = select_kubeconfigs(&home, Some("apps.ocp.live.example.com"));
+        assert!(chosen.matched_cluster);
+        assert_eq!(chosen.paths, [kube.join("config-the-live-one")]);
+
+        // Nothing matching falls back, and says it did not match, so the
+        // caller can warn rather than pretend.
+        let none = select_kubeconfigs(&home, Some("apps.ocp.absent.example.com"));
+        assert!(!none.matched_cluster);
+        assert!(!none.paths.is_empty());
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn the_persona_root_holds_every_terminals_login() {
+        // Changing cluster invalidates every persona's login at once, so
+        // the whole root belongs in one slot rather than just whichever
+        // scope the invoking shell has.
+        let home = Path::new("/home/x");
+        assert_eq!(
+            persona_root(home),
+            home.join(".local/state/abds-owl"),
+            "default persona root"
+        );
     }
 
     #[test]

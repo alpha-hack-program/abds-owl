@@ -132,6 +132,11 @@ say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"
 
 say "Done."
+if [[ -z "${XDG_CONFIG_HOME:-}" ]]; then
+  warn "Run ${USER_ID}'s own terminal with its own XDG scope, or their login will share this shell's:"
+  printf '      export XDG_CONFIG_HOME=$HOME/.local/state/abds-owl/oc-%s/config \\\n' "${USER_ID}"
+  printf '             XDG_STATE_HOME=$HOME/.local/state/abds-owl/oc-%s/state\n' "${USER_ID}"
+fi
 printf '    open a shell:  openshell sandbox exec -n %s --workspace %s -- bash\n' "${SANDBOX}" "${WORKSPACE}"
 printf '    run the agent: openshell sandbox exec -n %s --workspace %s -- %s\n' \
   "${SANDBOX}" "${WORKSPACE}" "${AGENT_RECIPE/claude-code/claude}"

@@ -280,16 +280,28 @@ A slot captures everything that has to move together:
 | | |
 |---|---|
 | `.env` | cluster domain, Keycloak, realm, namespace, model keys |
-| `$XDG_CONFIG_HOME/openshell` | registered gateway, `active_gateway`, mTLS certificates |
-| `$XDG_STATE_HOME/openshell` | **the CLI's OIDC tokens** — without these a restore still needs a browser login |
-| every file in `KUBECONFIG` | cluster, context and credentials |
+| `$XDG_STATE_HOME/abds-owl/` | every **per-persona terminal's** config and OIDC tokens |
+| `$XDG_CONFIG_HOME/openshell` | gateway, `active_gateway`, mTLS certificates for an unscoped shell |
+| `$XDG_STATE_HOME/openshell` | that shell's OIDC tokens |
+| the kubeconfig **for the cluster in `.env`** | cluster, context and credentials |
 
-Paths are resolved **through XDG**, not assumed: the OpenShell CLI follows
-the spec, and upstream uses per-terminal `XDG_CONFIG_HOME`/`XDG_STATE_HOME`
-as its whole identity-switching mechanism. `owl-env where` prints what it
-resolves to, and `OWL_ENV_EXTRA` takes anything it does not know about.
-A slot records the scope it was saved under, and `use` warns when you
-restore into a different one.
+Two details that matter more than they look:
+
+**Paths resolve through XDG**, because the OpenShell CLI follows the spec
+and the scene runs [one terminal per persona](docs/RUN-THE-DEMO.md#per-persona-terminals),
+each with its own `XDG_CONFIG_HOME`/`XDG_STATE_HOME`. A slot captures the
+whole persona root, not just the invoking shell's scope — changing cluster
+invalidates every persona's login at once.
+
+**The kubeconfig is chosen by cluster, not by name.** A working `~/.kube`
+accumulates; on the machine this was written, 102 files, with
+`~/.kube/config` pointing at a cluster that no longer resolves while the
+live one sat in a differently named file. `owl-env` searches for the
+kubeconfig whose `server` belongs to the cluster in `.env`, and says so
+when it finds none.
+
+`owl-env where` prints everything it resolves to, and `OWL_ENV_EXTRA` takes
+anything it does not know about.
 
 Slots hold **live credentials** — model API keys, a Keycloak admin password,
 OIDC tokens, kubeconfig tokens, mTLS private keys. They live under
@@ -310,7 +322,7 @@ so it follows `.env` and the OpenShell config already captured.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 194 tests, including every value in section 11
+cargo test --workspace     # 195 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
@@ -494,7 +506,7 @@ Stable error codes: `FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `NOT_FOUND`,
 
 ## Verifying the numbers
 
-Every value the scene quotes is a test. `cargo test --workspace` runs 194 of
+Every value the scene quotes is a test. `cargo test --workspace` runs 195 of
 them, and they go through `Engine::call` rather than the arithmetic directly,
 so each also exercises authorization, the result-id store and the audit trail.
 

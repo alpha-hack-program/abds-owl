@@ -239,6 +239,7 @@ fn cmd_save(name: &str, force: bool) -> Result<()> {
     set_active(name)?;
     println!("\nsaved slot {name}  [{}]", manifest.summary());
     println!("  {}", display_home(&destination));
+    warn_on_unmatched_kubeconfig(&manifest);
     if !manifest.has_tokens() {
         println!(
             "  note: no openshell OIDC tokens captured, so restoring this slot still\n        \
@@ -380,6 +381,26 @@ fn warn_on_scope_change(manifest: &Manifest) {
         "     Files go back where they were captured from. If this shell resolves\n     \
          them elsewhere, openshell will not see them."
     );
+}
+
+/// Say so when no kubeconfig on this machine belongs to the cluster in
+/// `.env`.
+///
+/// Distinct from the mismatch warning below: that one fires when a
+/// kubeconfig exists but points elsewhere. This one fires when the search
+/// found nothing at all for this cluster, which usually means you have
+/// not logged in yet.
+fn warn_on_unmatched_kubeconfig(manifest: &Manifest) {
+    let home = slot::home_dir();
+    let selection = slot::select_kubeconfigs(&home, manifest.fact("apps_domain"));
+    if !selection.matched_cluster && manifest.fact("apps_domain").is_some() {
+        eprintln!(
+            "\n  !! no kubeconfig on this machine is for {}.\n     \
+             Captured whichever KUBECONFIG names instead. Log in to that cluster\n     \
+             and re-save, or this slot carries the wrong credentials.",
+            manifest.fact("apps_domain").unwrap_or("that cluster")
+        );
+    }
 }
 
 /// Say so when the kubeconfig and `.env` disagree about the cluster.
