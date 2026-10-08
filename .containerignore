@@ -1,0 +1,35 @@
+# What never reaches a build context.
+#
+# The whole context is copied to the container engine before the first
+# instruction runs, so anything listed here costs nothing to exclude and
+# can cost a build to include.
+#
+# target/ is the reason this file exists. It is 9.4 GB on a working
+# checkout, nothing COPYs it, and shipping it filled the podman VM's disk
+# -- every Rust image died at "no space left on device" partway through
+# the context transfer, before a single layer was built.
+target/
+**/target/
+
+# Secrets. No Containerfile copies these, and none ever should: a build
+# context is readable by every layer, and an image is published.
+.env
+.env.*
+!.env.example
+keycloak/realm-export.rendered.json
+
+# Not needed by any build, and large or noisy.
+.git/
+.github/
+docs/
+*.md
+!README.md
+helm/
+policies/
+spire/
+providers/
+scripts/
+.claude/
+.vscode/
+.idea/
+.DS_Store

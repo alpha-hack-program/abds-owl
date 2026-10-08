@@ -110,30 +110,41 @@ audit trail.
 
 ## Not verified
 
-### 1. Container images — **nothing was ever built**
+### 1. Container images — **first builds, 2026-10-08**
 
-`Containerfile`, `images/staff-sandbox/Containerfile`,
-`images/sentinel-sandbox/Containerfile` and `scripts/build-images.sh` are
-written but have **never been run**: both Podman and Docker were down.
+Podman came up and the images were built for the first time. Two bugs,
+both of which would have stopped every Rust image:
 
-The two sandbox images are the ones to build first. They are not optional
-on OpenShift — upstream confirmed live that the stock image fails to seed
-`/sandbox` under an arbitrary namespace UID — and the fix is a single
-`chmod`, so if they fail it will be for some other reason worth knowing
-early.
+- **`registry.access.redhat.com/ubi9/rust-toolset:latest` does not
+  exist.** The pull fails with `name unknown: Repo not found`, and so
+  does `ubi8/rust-toolset`, `rhel9/rust-toolset` and every other spelling
+  tried. Four Containerfiles named it: the root one and the three in
+  `images/` that compile a binary. Replaced with upstream's pattern —
+  plain `ubi9/ubi:9.6` plus `rustup`, which
+  `openshell-demos util/audit-dashboard/Containerfile` has been using
+  live. That also disposes of the old worry about whether the toolset
+  image was new enough for edition 2024: we pick the toolchain now.
+- **The root `Containerfile` copied 10 of 12 workspace manifests.**
+  `owl-session-auditor` and `owl-env` were missing, and cargo refuses to
+  load a workspace whose members are absent, so `cargo fetch --locked`
+  in the dependency-cache layer would have failed before compiling
+  anything. Neither crate ships in a service image; both still have to be
+  present for the manifest to parse.
 
-For the nine OWL images, expect to debug:
+System dependencies turned out to be small: `gcc`, `gcc-c++`, `make`,
+`pkg-config`, `perl`. Every TLS dependency in the workspace is rustls
+(`reqwest` with `rustls`, `sqlx` with `tls-rustls-ring`), so there is no
+OpenSSL to find.
 
-- The dummy-crate caching layer, which guesses which crates are libraries
-  and which are binaries.
-- `cargo fetch --locked` inside UBI, which needs network access at build
-  time.
-- Whether `ubi9/rust-toolset:latest` is new enough for `rust-version = 1.88`
-  and edition 2024. If not, install a toolchain in the builder stage.
-- Whether `ubi9/ubi-minimal` needs anything beyond `ca-certificates` for a
-  rustls binary.
+`images/staff-sandbox` — the one that matters most, because the stock
+image cannot seed `/sandbox` under an arbitrary namespace UID — built
+first try. It is `FROM claude-sandbox:0.4.0` plus one `chmod`, as
+intended.
 
-The nine binaries all build on the host, so this is packaging, not code.
+Still unverified: whether the images **run**, whether `ubi9/ubi-minimal`
+needs anything beyond `ca-certificates` for a rustls binary, and the
+dummy-crate caching layer's guess about which crates are libraries and
+which are binaries.
 
 ### 2. Postgres — **`PgStore` has never touched a database**
 

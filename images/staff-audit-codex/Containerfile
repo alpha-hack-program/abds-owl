@@ -16,7 +16,18 @@
 #     -t quay.io/<you>/owl-staff-audit-codex:0.4.0 \
 #     -f images/staff-audit-codex/Containerfile .
 
-FROM registry.access.redhat.com/ubi9/rust-toolset:latest AS builder
+# Plain ubi9 plus rustup, NOT ubi9/rust-toolset: that image does not exist
+# on registry.access.redhat.com and the pull fails with "Repo not found".
+# Upstream's pattern, verified live. Same stage as the root Containerfile,
+# so the binaries cannot drift apart in toolchain.
+FROM registry.access.redhat.com/ubi9/ubi:9.6 AS builder
+RUN dnf install -y gcc gcc-c++ make pkg-config perl \
+ && dnf clean all && rm -rf /var/cache/dnf
+ENV RUSTUP_HOME=/opt/rust \
+    CARGO_HOME=/opt/rust \
+    PATH=/opt/rust/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --default-toolchain stable --no-modify-path
 ARG OWL_OTLP_ENDPOINT=http://owl-audit-collector.owl.svc.cluster.local:4318
 WORKDIR /build
 USER 0

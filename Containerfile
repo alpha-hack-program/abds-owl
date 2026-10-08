@@ -8,7 +8,27 @@
 # scripts/build-images.sh builds all nine.
 
 # ---------------------------------------------------------------- builder
-FROM registry.access.redhat.com/ubi9/rust-toolset:latest AS builder
+#
+# Plain ubi9 plus rustup, NOT ubi9/rust-toolset: that image does not exist
+# on registry.access.redhat.com and the pull fails with "Repo not found".
+# This is upstream's pattern, verified live -- see
+# openshell-demos util/audit-dashboard/Containerfile.
+#
+# gcc and make are for `ring`, which sqlx and reqwest pull in through
+# tls-rustls-ring. Nothing here needs OpenSSL: every TLS dependency in the
+# workspace is rustls.
+FROM registry.access.redhat.com/ubi9/ubi:9.6 AS builder
+
+RUN dnf install -y gcc gcc-c++ make pkg-config perl \
+ && dnf clean all \
+ && rm -rf /var/cache/dnf
+
+ENV RUSTUP_HOME=/opt/rust \
+    CARGO_HOME=/opt/rust \
+    PATH=/opt/rust/bin:$PATH
+# edition 2024 needs 1.85 or newer; stable is well past that.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --default-toolchain stable --no-modify-path
 
 WORKDIR /build
 USER 0
@@ -26,6 +46,11 @@ COPY crates/owl-mcp-fires/Cargo.toml crates/owl-mcp-fires/
 COPY crates/owl-scenario-player/Cargo.toml crates/owl-scenario-player/
 COPY crates/owl-sentinel-runner/Cargo.toml crates/owl-sentinel-runner/
 COPY crates/owl-console/Cargo.toml crates/owl-console/
+# Not built into any image, but both are workspace members, and cargo
+# refuses to load a workspace whose members are missing -- so `cargo fetch
+# --locked` below fails without them.
+COPY crates/owl-session-auditor/Cargo.toml crates/owl-session-auditor/
+COPY crates/owl-env/Cargo.toml crates/owl-env/
 RUN set -eux; \
     for crate in crates/*/; do \
       mkdir -p "${crate}src"; \
@@ -37,7 +62,12 @@ RUN set -eux; \
     done; \
     # owl-core include_str!s the seed, so it must exist for this to compile.
     mkdir -p seed && echo '{}' > seed/scene1-seed.json; \
-    cargo fetch --locked
+    cargo fetch --locked; \
+    # Actually COMPILE the dependencies, do not merely download them. This
+    # layer is shared by all nine images, so the whole external dependency
+    # tree is built once rather than once per binary -- the difference
+    # measured here was about twelve minutes an image against three.
+    cargo build --release --locked
 
 # The real sources. The seed and the migrations are baked in: a server must
 # not depend on a file being mounted, and the migrations ship with the
