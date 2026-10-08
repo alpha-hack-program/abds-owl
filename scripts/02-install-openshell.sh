@@ -27,31 +27,54 @@ oc adm policy add-scc-to-user privileged \
 EXTRA=()
 if [[ "${CERT_MANAGER:-false}" == "true" ]]; then
   VALUES="${OWL_ROOT}/helm/openshell/values-oidc-certmanager.yaml"
-  EXTRA+=(
-    --set "certManager.serverDnsNames[2]=openshell.${OPENSHELL_NAMESPACE}.svc"
-    --set "certManager.serverDnsNames[3]=openshell.${OPENSHELL_NAMESPACE}.svc.cluster.local"
-  )
   say "cert-manager path: TLS managed by cert-manager, PKI job generates JWT keys only"
   if [[ -n "${LETSENCRYPT_CLUSTER_ISSUER:-}" ]]; then
+    # Let's Encrypt. `serverIssuerRef` makes the chart issue a SECOND,
+    # external certificate for the Route, and the internal one stays
+    # signed by the chart's own CA so mTLS client auth is unaffected --
+    # the gateway picks between them by SNI.
+    #
+    # The catch, and it is easy to get wrong: with serverIssuerRef set,
+    # serverDnsNames feeds ONLY the ACME certificate. It must therefore
+    # contain nothing but the externally resolvable Route FQDN. Internal
+    # names are rejected by the chart's own guard; an IP or a bare
+    # single-label name is accepted by the chart and then rejected by
+    # ACME. So this REPLACES the list rather than appending to it, which
+    # is the opposite of what the self-signed path below wants.
+    # See openshell-demos demos/keycloak-oidc/docs/tls-lets-encrypt.md.
+    say "Let's Encrypt issuer ${LETSENCRYPT_CLUSTER_ISSUER} for the Route certificate"
     EXTRA+=(
       --set "certManager.serverIssuerRef.name=${LETSENCRYPT_CLUSTER_ISSUER}"
       --set "certManager.serverIssuerRef.kind=ClusterIssuer"
       --set "certManager.serverIssuerRef.group=cert-manager.io"
+      --set-json "certManager.serverDnsNames=[\"${ROUTE_HOST}\"]"
+    )
+  else
+    # Self-signed, the chart's own CA: one certificate serves everything,
+    # so the Route FQDN is APPENDED to the internal SAN list.
+    say "Self-signed chart CA; appending ${ROUTE_HOST} to the server SANs"
+    EXTRA+=(
+      --set "certManager.serverDnsNames[2]=openshell.${OPENSHELL_NAMESPACE}.svc"
+      --set "certManager.serverDnsNames[3]=openshell.${OPENSHELL_NAMESPACE}.svc.cluster.local"
+      --set "certManager.serverDnsNames[4]=${ROUTE_HOST}"
     )
   fi
 else
   VALUES="${OWL_ROOT}/helm/openshell/values-oidc.yaml"
+  EXTRA+=(--set "pkiInitJob.serverDnsNames[0]=${ROUTE_HOST}")
 fi
 
-if [[ "${OPENSHELL_ROUTE:-false}" == "true" ]]; then
-  say "Passthrough Route path: server cert will include ${ROUTE_HOST}"
-  if [[ "${CERT_MANAGER:-false}" == "true" ]]; then
-    EXTRA+=(--set "certManager.serverDnsNames[4]=${ROUTE_HOST}")
-  else
-    EXTRA+=(--set "pkiInitJob.serverDnsNames[0]=${ROUTE_HOST}")
-  fi
-  EXTRA+=(--set "openshiftRoute.host=${ROUTE_HOST}")
-fi
+# The Route host goes in the server certificate's SANs ALWAYS, not only
+# when OPENSHELL_ROUTE=true.
+#
+# Both values files carry `openshiftRoute.enabled: true`, so the chart
+# creates the passthrough Route on every install whatever this flag says.
+# Gating the SAN on the flag therefore produced the worst case: a Route
+# that exists, resolves, and fails its TLS handshake, because the
+# certificate it presents does not name it. gRPC needs HTTP/2 end to end,
+# which is why it has to be passthrough and why the gateway -- not the
+# router -- terminates TLS. See openshell-demos docs/openshell-networking.md.
+EXTRA+=(--set "openshiftRoute.host=${ROUTE_HOST}")
 
 # SENTINEL's SPIFFE token grant. Off when running the client-secret
 # fallback, so a cluster with no SPIRE does not get a gateway waiting on a
