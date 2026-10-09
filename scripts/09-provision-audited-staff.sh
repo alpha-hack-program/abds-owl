@@ -100,7 +100,7 @@ trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
 say "Registering the ${STYLE} auditor provider profile in workspace ${WORKSPACE}"
 render_profile "${OWL_ROOT}/providers/${PROFILE_FILE}" "${PROFILE}" \
   "${LLM_HOST}" "${LLM_PORT}"
-openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
+profile_apply "${PROFILE}" "${WORKSPACE}"
 
 openshell provider create \
   --name owl-session-auditor \

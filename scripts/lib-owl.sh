@@ -183,6 +183,44 @@ realm_sanitize() {
   '
 }
 
+# Register a provider profile, whether or not it is already there.
+#
+# `provider profile import` refuses an id that exists: "custom provider
+# profile 'owl-sentinel-client-secret' already exists". Every one of
+# these scripts is meant to be re-runnable, and a profile left over from
+# an earlier, wronger run is exactly when you most want the new one to
+# take -- the first version of this repository's sentinel profile
+# registered without env_vars, and the import-only path could never have
+# replaced it.
+#
+# `update` takes the profile id as a positional and the file behind -f.
+profile_apply() {
+  local file="$1" workspace="$2"
+  need openshell
+  local id
+  id="$(sed -n 's/^id:[[:space:]]*//p' "${file}" | head -1)"
+  [[ -n "${id}" ]] || die "no 'id:' in ${file}"
+  if openshell provider profile import -f "${file}" --workspace "${workspace}" 2>/dev/null; then
+    return 0
+  fi
+
+  # It already exists, so update -- but `update` refuses a profile whose
+  # resource_version is absent or zero ("export the current profile
+  # before editing it"), which is optimistic concurrency: it wants proof
+  # you edited the version that is actually registered. The files in
+  # providers/ carry no resource_version, so read the live one and splice
+  # it in.
+  local rv updated
+  rv="$(openshell provider profile export "${id}" --workspace "${workspace}" 2>/dev/null \
+        | sed -n 's/^resource_version:[[:space:]]*//p' | head -1)"
+  [[ -n "${rv}" ]] || die "profile ${id} exists but could not be exported to read its resource_version"
+  say "Profile ${id} exists at version ${rv}; updating it"
+  updated="$(owl_tmpfile yaml "${id}-v${rv}")"
+  { printf 'resource_version: %s\n' "${rv}"; cat "${file}"; } > "${updated}"
+  openshell provider profile update "${id}" -f "${updated}" --workspace "${workspace}" \
+    || die "could not update provider profile ${id} from ${file}"
+}
+
 # Put the owl-claims client scope back, after the realm import has left it
 # out. See realm_sanitize for why it cannot travel in the import itself.
 #
@@ -361,7 +399,7 @@ create_agent_provider() {
   local rendered; rendered="$(owl_tmpfile yaml agent-profile)"
   render_profile "${OWL_ROOT}/providers/${AGENT_PROFILE}" "${rendered}" \
     "${AGENT_LLM_HOST}" "${AGENT_LLM_PORT}"
-  openshell provider profile import -f "${rendered}" --workspace "${workspace}" || true
+  profile_apply "${rendered}" "${workspace}"
   openshell provider create \
     --name owl-llm \
     --type "${AGENT_PROFILE_ID}" \

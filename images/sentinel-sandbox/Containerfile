@@ -40,7 +40,20 @@ FROM quay.io/aipcc/agentic-ci/claude-sandbox:0.4.0
 
 USER root
 COPY --from=builder /build/target/release/owl-sentinel-runner /usr/local/bin/owl-sentinel-runner
+
+# SENTINEL's standing orders, baked in -- the runner's default path for
+# them is /app/agents/sentinel/PROMPT.md.
+#
+# They cannot be uploaded there. /app is in the sandbox policy's
+# `read_only` list, so `sandbox create --upload` into it fails with
+# "ssh tar extract exited with status exit status: 2" -- and that error
+# was non-fatal, so the sandbox came up with no prompt at all and the
+# first sign of trouble was further downstream.
+#
+# Read-only is right for this file: what the watch agent is told it may
+# do should not be writable by the watch agent.
+COPY agents/sentinel/PROMPT.md /app/agents/sentinel/PROMPT.md
+
 RUN chmod 0755 /usr/local/bin/owl-sentinel-runner \
- && mkdir -p /app/agents/sentinel \
  && chmod -R a+rX /sandbox /app
 USER sandbox

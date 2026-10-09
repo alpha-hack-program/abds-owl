@@ -252,6 +252,58 @@ or run from a container, or driven from an arm64 Mac. The same question
 applies to `openshell-sdk` as a git dependency, which the planned GPUI app
 needs to compile on this host.
 
+### 5b. SENTINEL's long-running loop cannot use a provider credential
+
+**Open, and it blocks the watch agent.** Everything else about SENTINEL
+now works: the client-secret client imports, the provider is created,
+configured and rotated, the sandbox comes up Ready from
+`owl-sentinel-sandbox:0.4.1`, and `owl-sentinel-runner` starts and polls
+on a fifteen-second cycle — confirmed alive for twenty-six minutes, so
+`nohup` does survive the exec session that launched it (which is what
+UNVERIFIED asked, now that `sandbox exec --detach` turns out not to
+exist).
+
+What fails is every request it makes:
+
+```
+HTTP 500 {"error":"credential_unavailable",
+          "message":"Credential placeholder could not be resolved"}
+```
+
+The provider does not inject a token into the sandbox. It injects an
+opaque reference — `OWL_ACCESS_TOKEN` is 104 characters beginning
+`openshell:re…` — which OpenShell's egress proxy resolves to the real
+credential as the request passes through. That design is sound, and it
+works: the identical request, with the identical placeholder, made by
+`curl` from inside an interactive `sandbox exec`, gets a clean MCP
+`initialize` result from `mcp-fusion`.
+
+So the chain is proven end to end — placeholder resolution, Envoy's JWT
+check, the realm roles, the Rust server — and the only thing that
+distinguishes the runner is that its requests originate **outside any
+live exec session**. The working hypothesis is that resolution is scoped
+to a session, and a detached long-running process has none.
+
+Three ways out, none of them free:
+
+1. **Let the runner mint its own token.** It already supports this:
+   `OWL_KEYCLOAK_TOKEN_URL` plus `OWL_SENTINEL_CLIENT_SECRET`, which is
+   what `SENTINEL_AUTH=client-secret` is *for*. Costs two things — a
+   static secret in the sandbox environment, and a Keycloak egress rule
+   in `policies/`, which has none today (the comment there claims the
+   token endpoint is reachable "by the provider", and that is true
+   precisely because the provider reaches it from outside the sandbox).
+2. **Run the runner as the sandbox's supervised workload** rather than a
+   `nohup`'d child, so it has a session. `sandbox template` may be the
+   mechanism; unexplored.
+3. **Confirm the hypothesis with upstream** before building around it.
+   It may be a bug, or a known constraint with a documented answer.
+
+Option 1 is the smallest change and the one the client-secret fallback
+already implies. It should be weighed against what that fallback is for:
+it exists so the GA path needs no SPIFFE, and putting the secret in the
+sandbox rather than the supervisor weakens it further.
+
 ### 5a. The `ddil` switch cannot run where the guide puts it
 
 `scripts/10-provision-admin-sandbox.sh` uploads `switch-ddil.sh` into the

@@ -53,13 +53,19 @@ filesystem_policy:
     - /tmp
     - /dev/null
 {{- if $isSentinel }}
-  ## The SVID socket is NOT listed, in either list. The sandbox supervisor
-  ## reads it to mint SENTINEL's token; the agent process must not. Without
-  ## this, an agent could lift its own workload credential and replay it,
-  ## and the whole "no static secret" argument collapses.
-  deny:
-    - /run/spiffe
-    - /run/spire
+  ## /run/spiffe and /run/spire appear in NEITHER list, and that is the
+  ## whole mechanism. The sandbox supervisor reads the SVID socket to mint
+  ## SENTINEL's token; the agent process must not, because an agent that
+  ## can read its own workload credential can replay it and the "no static
+  ## secret" argument collapses.
+  ##
+  ## filesystem_policy is an ALLOW-LIST -- openshell-policy exposes
+  ## include_workdir, read_only and read_write and nothing else -- so
+  ## leaving a path out is how it is denied. There used to be an explicit
+  ## `deny:` block here, which 0.1.2 rejects outright with "unknown field
+  ## 'filesystem_policy.deny' in authored policy". It was redundant as
+  ## well as invalid: the comment above it already said the socket is not
+  ## listed, which was true and sufficient.
 {{- end }}
 
 landlock:

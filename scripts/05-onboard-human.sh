@@ -52,7 +52,7 @@ openshell workspace member add --workspace "${WORKSPACE}" \
 say "Registering the provider profile"
 PROFILE="$(owl_tmpfile yaml profile)"
 render_profile "${OWL_ROOT}/providers/staff-user-refresh-profile.yaml" "${PROFILE}"
-openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
+profile_apply "${PROFILE}" "${WORKSPACE}"
 
 say "Creating the provider and storing ${USER_ID}'s refresh token"
 openshell provider create \

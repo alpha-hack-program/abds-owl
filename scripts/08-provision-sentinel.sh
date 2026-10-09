@@ -33,14 +33,28 @@ case "${MODE}" in
     warn "Client-secret fallback: SENTINEL now holds a static secret."
     say "Importing the fallback client into Keycloak"
     TOKEN="$(keycloak_admin_token)"
-    jq --arg s "${OWL_SENTINEL_CLIENT_SECRET}" --arg r "${KEYCLOAK_REALM}" \
-      '.clients[0].secret = $s | .realm = $r' \
+    # ifResourceExists OVERWRITE, not the default SKIP.
+    #
+    # scripts/02 has already imported owl-sentinel-tf1 from the main realm
+    # export, where it is the SPIFFE client -- `clientAuthenticatorType:
+    # client-jwt-spiffe`, no secret. This step is what turns it into the
+    # client-secret variant, so finding it already there is the normal
+    # case, not an error. The default SKIP reported `partial import: 409`
+    # and changed nothing, leaving SENTINEL pointed at a preview
+    # authentication method the GA path is supposed to avoid.
+    PI_STATUS="$(jq --arg s "${OWL_SENTINEL_CLIENT_SECRET}" --arg r "${KEYCLOAK_REALM}" \
+      '.clients[0].secret = $s | .realm = $r | .ifResourceExists = "OVERWRITE"' \
       "${OWL_ROOT}/keycloak/realm-sentinel-client-secret.json" \
       | realm_sanitize \
-      | curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '    partial import: %{http_code}\n' \
+      | curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '%{http_code}' \
           -X POST "https://${KEYCLOAK_HOST}/admin/realms/${KEYCLOAK_REALM}/partialImport" \
           -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
-          --data-binary @-
+          --data-binary @-)"
+    printf '    partial import: %s\n' "${PI_STATUS}"
+    [[ "${PI_STATUS}" == "200" ]] \
+      || die "Keycloak returned ${PI_STATUS} importing the fallback client.
+  Without it owl-sentinel-tf1 keeps the SPIFFE authenticator and the
+  client-secret grant below cannot work."
     render_profile "${OWL_ROOT}/providers/sentinel-client-secret-profile.yaml" "${PROFILE}"
     sed -i.bak "s|<OWL_SENTINEL_CLIENT_SECRET>|${OWL_SENTINEL_CLIENT_SECRET}|g" "${PROFILE}" \
       && rm -f "${PROFILE}.bak"
@@ -53,8 +67,8 @@ say "Workspace ${WORKSPACE}"
 openshell workspace create --name "${WORKSPACE}" 2>/dev/null || true
 
 say "Importing the provider profile"
-openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" \
-  || warn "import failed. For the SPIFFE path this is the expected first failure: check the token_grant field names against your OpenShell version and record what you find in UNVERIFIED.md."
+profile_apply "${PROFILE}" "${WORKSPACE}" \
+  || warn "For the SPIFFE path this is the expected first failure: check the token_grant field names against your OpenShell version and record what you find in UNVERIFIED.md."
 
 say "Creating the provider"
 openshell provider create \
@@ -95,8 +109,13 @@ CREATE_ARGS=(
   --name "${SANDBOX}"
   --provider owl-sentinel
   --policy "${POLICY}"
-  --upload "${MCP_CONFIG}:/app/agents/sentinel/mcp.json"
-  --upload "${OWL_ROOT}/agents/sentinel/PROMPT.md:/app/agents/sentinel/PROMPT.md"
+  # Into /sandbox, which is writable. /app is read_only in the policy, so
+  # uploading there failed with "ssh tar extract exited with status 2" --
+  # non-fatally, so the sandbox came up with no MCP config and the first
+  # symptom was a 500 from the server several steps later. PROMPT.md is
+  # not uploaded at all now: it is baked into the image, where a
+  # read-only path is the right home for standing orders.
+  --upload "${MCP_CONFIG}:/sandbox/mcp.json"
   --workspace "${WORKSPACE}"
 )
 # The image carries owl-sentinel-runner as well as the agent harness.
@@ -105,19 +124,67 @@ openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
 openshell sandbox provider attach "${SANDBOX}" owl-sentinel --workspace "${WORKSPACE}" || true
 
 say "Substituting the access token into the MCP config"
-substitute_token "${SANDBOX}" "${WORKSPACE}" /app/agents/sentinel/mcp.json
+substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/mcp.json
 
+RUNNER_LOG=/sandbox/sentinel-runner.log
 say "Starting the pre-filter loop"
 [[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
   && warn "OWL_SENTINEL_DRY_RUN is set: the loop will log the model invocation instead of making it." \
   || warn "Set OWL_SENTINEL_DRY_RUN=1 to watch the loop match CCIRs without spending tokens."
 
-openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" --detach -- \
-  env OWL_FUSION_URL="http://mcp-fusion.${OPENSHELL_NAMESPACE}.svc.cluster.local:8000/mcp" \
-      OWL_SENTINEL_UNIT=TF-1 \
-      SENTINEL_AUTH="${MODE}" \
-      ${OWL_SENTINEL_DRY_RUN:+OWL_SENTINEL_DRY_RUN="${OWL_SENTINEL_DRY_RUN}"} \
-      RUST_LOG=info \
-      /usr/local/bin/owl-sentinel-runner
+# Output goes to a file in the sandbox, because there is nowhere else for
+# it to go: OpenShell 0.1.2 has NO `sandbox logs` subcommand -- create,
+# get, list, delete, stop, start, exec, connect, upload, download,
+# ssh-config, provider, template, and that is all. A detached exec's
+# stdout is simply lost. UNVERIFIED.md asked whether the runner's output
+# reached `sandbox logs`; the answer is that the command does not exist.
+#
+# Watch it with:
+#   scripts/persona.sh sentinel -- openshell sandbox exec -n sentinel-tf1 \
+#     --workspace sentinel -- tail -f /sandbox/sentinel-runner.log
+# `sandbox exec` has NO --detach flag on 0.1.2. Its flags are --name,
+# --workdir, --timeout, --tty/--no-tty, --no-login-shell and --env, and
+# nothing else -- so `--detach` was being read as part of the command and
+# the sandbox's shell answered "/bin/bash: --: invalid option" and dumped
+# its usage. The runner was never started, by this script, ever.
+#
+# Backgrounding therefore has to happen inside the sandbox: nohup, into
+# the log, with the shell released immediately. UNVERIFIED.md asked
+# whether --detach keeps the runner alive for a demo; the flag does not
+# exist, so the question is now whether nohup does.
+#
+# --env for the non-secret settings, which is what it is for. The token
+# is NOT passed this way: it arrives from the attached provider, and the
+# CLI's own help says not to put secrets here.
+#
+# OWL_SENTINEL_TOKEN is derived from OWL_ACCESS_TOKEN inside the sandbox,
+# rather than injected. The provider can only deliver ONE env var -- a
+# profile listing two records both, and `provider profile export` shows
+# both, but the sandbox receives only the first -- and that one has to be
+# OWL_ACCESS_TOKEN, because substitute_token reads it to fill the MCP
+# config. The runner reads OWL_SENTINEL_TOKEN (prefilter.rs), and without
+# it falls through to minting its own token and exits with
+# "OWL_KEYCLOAK_TOKEN_URL must be set". One assignment at launch is
+# cheaper than teaching either side about the other.
+EXEC_ENV=(
+  --env "OWL_FUSION_URL=http://mcp-fusion.${OPENSHELL_NAMESPACE}.svc.cluster.local:8000/mcp"
+  --env "OWL_SENTINEL_UNIT=TF-1"
+  --env "SENTINEL_AUTH=${MODE}"
+  --env "RUST_LOG=info"
+  # The runner defaults both of these to /app/agents/sentinel/. The
+  # prompt is there, baked into the image; the MCP config cannot be,
+  # because it carries a per-deployment token.
+  --env "OWL_SENTINEL_MCP_CONFIG=/sandbox/mcp.json"
+  --env "OWL_SENTINEL_PROMPT=/app/agents/sentinel/PROMPT.md"
+)
+[[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
+  && EXEC_ENV+=(--env "OWL_SENTINEL_DRY_RUN=${OWL_SENTINEL_DRY_RUN}")
+
+openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
+  --no-login-shell "${EXEC_ENV[@]}" -- \
+  sh -c "OWL_SENTINEL_TOKEN=\"\$OWL_ACCESS_TOKEN\" \
+         nohup /usr/local/bin/owl-sentinel-runner >> ${RUNNER_LOG} 2>&1 & echo \"runner pid \$!\""
+
+say "Runner log: ${RUNNER_LOG} (inside the sandbox)"
 
 printf '    follow it: openshell sandbox logs %s --workspace %s -f\n' "${SANDBOX}" "${WORKSPACE}"
