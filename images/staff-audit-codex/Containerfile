@@ -45,6 +45,12 @@ USER root
 COPY --from=builder --chmod=755 \
      /build/target/release/owl-session-auditor /usr/local/bin/owl-session-auditor
 COPY images/staff-audit-codex/requirements.toml /etc/codex/requirements.toml
+
+# The staff agent's standing orders, baked in -- see
+# images/staff-sandbox/Containerfile for why this cannot be an --upload.
+# AGENTS.md only; CLAUDE.md is the image's symlink to it.
+COPY agents/staff/CLAUDE.md /sandbox/AGENTS.md
+
 RUN chmod -R a+rX /sandbox /etc/codex
 USER sandbox
 

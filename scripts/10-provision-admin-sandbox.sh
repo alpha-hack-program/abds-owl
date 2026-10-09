@@ -30,7 +30,7 @@ PLAYER_URL="http://owl-scenario-player.${OPENSHELL_NAMESPACE}.svc.cluster.local:
 say "Workspace ${WORKSPACE}"
 openshell workspace create --name "${WORKSPACE}" 2>/dev/null || true
 
-POLICY="$(mktemp)"; trap 'rm -f "${POLICY}"' EXIT
+POLICY="$(owl_tmpfile yaml policy)"
 helm template owl-admin "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
   --set role=admin \
@@ -65,7 +65,7 @@ done
 # sandbox. Written to a file the shell sources, rather than passed on every
 # exec, so the GPUI app can run a bare `scripts/clock.sh start`.
 say "Writing the sandbox environment"
-ENVFILE="$(mktemp)"
+ENVFILE="$(owl_tmpfile env sandbox)"
 cat > "${ENVFILE}" <<EOF
 # Written by scripts/10-provision-admin-sandbox.sh. Sourced by the demo
 # scripts, which run here rather than on a laptop: the scenario player has

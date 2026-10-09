@@ -93,8 +93,8 @@ if [[ "${AUDIT_DASHBOARD_ENABLED:-true}" == "true" ]]; then
 fi
 
 # --- the auditor's own credential ---------------------------------------
-PROFILE="$(mktemp)"; POLICY="$(mktemp)"
-MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+PROFILE="$(owl_tmpfile yaml profile)"; POLICY="$(owl_tmpfile yaml policy)"
+MCP_CONFIG="$(owl_tmpfile json mcp)"
 trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
 
 say "Registering the ${STYLE} auditor provider profile in workspace ${WORKSPACE}"
@@ -144,8 +144,11 @@ openshell sandbox create \
   --policy "${POLICY}" \
   --from "${AGENT_IMAGE}" \
   --upload "${MCP_CONFIG}:${MCP_PATH}" \
-  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md" \
-  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/AGENTS.md" \
+  # The standing orders are NOT uploaded: they are baked into the sandbox
+  # image as /sandbox/AGENTS.md. `--upload` cannot overwrite a file that
+  # already exists, and the base image ships both AGENTS.md and a
+  # CLAUDE.md symlink to it, so this could never have worked. See
+  # images/staff-sandbox/Containerfile.
   --workspace "${WORKSPACE}" --detach || true
 
 for provider in "owl-${USER_ID}" owl-llm owl-session-auditor; do

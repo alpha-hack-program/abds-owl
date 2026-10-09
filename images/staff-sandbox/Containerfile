@@ -17,9 +17,10 @@
 # demos/keycloak-oidc/images/claude-sandbox/Containerfile and
 # docs/openshell-0.1.2-upgrade.md. Kept here rather than re-learned.
 #
-# Build and push:
+# Build and push -- NOTE the context is the repository root, because the
+# standing orders are copied in from agents/:
 #   podman build -t quay.io/<your-namespace>/owl-staff-sandbox:0.4.0 \
-#     -f images/staff-sandbox/Containerfile images/staff-sandbox/
+#     -f images/staff-sandbox/Containerfile .
 #   podman push quay.io/<your-namespace>/owl-staff-sandbox:0.4.0
 #
 # Then set STAFF_IMAGE in .env. Bump the FROM tag when a newer upstream
@@ -27,5 +28,27 @@
 FROM quay.io/aipcc/agentic-ci/claude-sandbox:0.4.0
 
 USER root
+
+# The staff agent's standing orders, baked in rather than uploaded.
+#
+# `sandbox create --upload src:dest` cannot overwrite a file that already
+# exists: the extract tries to mkdir the destination and fails with
+# "mkdir: cannot create directory '/sandbox/AGENTS.md': File exists",
+# retries four times, and takes the whole upload down with it. The base
+# image ships both /sandbox/AGENTS.md and /sandbox/CLAUDE.md -- the
+# latter a symlink to the former -- so the destination always exists and
+# the upload could never have worked.
+#
+# Baking it in is also the better answer on its own terms, for the same
+# reason the session auditor is baked into images/staff-audit: build time
+# is when the sandbox contents are decided, and what an agent is told it
+# may do should not be something a later `sandbox exec` can rewrite.
+#
+# AGENTS.md only. CLAUDE.md is the image's symlink to it, so Claude Code
+# and Codex both find the same file under the name each looks for.
+COPY agents/staff/CLAUDE.md /sandbox/AGENTS.md
+
+# After the COPY, so the orders are readable by the arbitrary namespace
+# UID OpenShell seeds the volume under.
 RUN chmod -R a+rX /sandbox
 USER sandbox

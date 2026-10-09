@@ -18,8 +18,8 @@ MODE="${SENTINEL_AUTH:-spiffe}"
 WORKSPACE="${OWL_SENTINEL_WORKSPACE:-sentinel}"
 SANDBOX="sentinel-tf1"
 
-PROFILE="$(mktemp)"; POLICY="$(mktemp)"
-MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+PROFILE="$(owl_tmpfile yaml profile)"; POLICY="$(owl_tmpfile yaml policy)"
+MCP_CONFIG="$(owl_tmpfile json mcp)"
 trap 'rm -f "${PROFILE}" "${POLICY}" "${MCP_CONFIG}"' EXIT
 
 case "${MODE}" in

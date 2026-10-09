@@ -17,7 +17,7 @@ case "${STATE}" in
   *)   die "usage: $0 on|off" ;;
 esac
 
-POLICY="$(mktemp)"; trap 'rm -f "${POLICY}"' EXIT
+POLICY="$(owl_tmpfile yaml policy)"
 helm template sentinel "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
   --set role=sentinel \

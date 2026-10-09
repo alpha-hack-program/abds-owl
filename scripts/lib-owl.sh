@@ -42,6 +42,29 @@ need() {
   done
 }
 
+# A temp file that KEEPS ITS EXTENSION, on macOS as well as Linux.
+#
+# The openshell CLI infers a file's format from its name. A profile handed
+# to `provider profile import -f` under a bare mktemp name is rejected
+# with `unsupported provider profile file format`, naming the field and
+# not the reason -- the YAML is never parsed, so every real error in it
+# stays hidden behind that one.
+#
+# `mktemp --suffix=.json` is GNU-only. BSD mktemp, which is what macOS
+# ships, rejects it, and the `|| mktemp` fallback these scripts used then
+# produced exactly the extensionless name that does not work. It failed
+# only on the platform it was written on.
+#
+# Everything lands under one per-run directory so a single trap cleans up.
+OWL_TMPROOT="$(mktemp -d)"
+trap 'rm -rf "${OWL_TMPROOT}"' EXIT
+owl_tmpfile() {
+  local ext="${1:?owl_tmpfile needs an extension}" name="${2:-tmp}"
+  local path="${OWL_TMPROOT}/${name}.$$.${RANDOM}.${ext}"
+  : > "${path}"
+  printf '%s' "${path}"
+}
+
 require_env() {
   for key in "$@"; do
     [[ -n "${!key:-}" ]] || die "$key must be set (put it in ${OWL_ROOT}/.env; see .env.example)"
@@ -265,6 +288,9 @@ resolve_agent() {
     claude-code)
       AGENT_PROFILE=byo-claude-profile.yaml
       AGENT_PROFILE_ID=owl-byo-claude
+      # The credential is keyed by its ENV VAR name, not the profile's
+      # credential name. See create_agent_provider.
+      AGENT_CRED_ENV=ANTHROPIC_AUTH_TOKEN
       AGENT_API_KEY="${ANTHROPIC_API_KEY:-}"
       AGENT_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
       AGENT_RECIPE=claude-code
@@ -277,6 +303,7 @@ resolve_agent() {
     codex)
       AGENT_PROFILE=byo-codex-profile.yaml
       AGENT_PROFILE_ID=owl-byo-codex
+      AGENT_CRED_ENV=OPENAI_API_KEY
       AGENT_API_KEY="${CODEX_API_KEY:-${OPENAI_API_KEY:-}}"
       # Codex needs the OpenAI *Responses* API, which is usually a
       # different endpoint from the Chat Completions one. See
@@ -321,16 +348,24 @@ split_host_port() {
 # This is a SEPARATE provider from the human's OWL token: one says which
 # model the sandbox may talk to, the other whose authority it carries into
 # the scene. Different questions, different blast radius, two providers.
+#
+# `--credential` is keyed by the ENV VAR the profile declares, not by the
+# profile's credential name. Passing `api_key=` -- the credential's name
+# in byo-claude-profile.yaml -- is rejected with "provider credentials are
+# not declared by profile 'owl-byo-claude': api_key", which reads like the
+# profile is missing a credential it plainly has. Upstream passes
+# ANTHROPIC_AUTH_TOKEN=, and the owl-user-scoped provider a few lines
+# earlier already passed OWL_ACCESS_TOKEN=, so this was the odd one out.
 create_agent_provider() {
   local workspace="$1"
-  local rendered; rendered="$(mktemp)"
+  local rendered; rendered="$(owl_tmpfile yaml agent-profile)"
   render_profile "${OWL_ROOT}/providers/${AGENT_PROFILE}" "${rendered}" \
     "${AGENT_LLM_HOST}" "${AGENT_LLM_PORT}"
   openshell provider profile import -f "${rendered}" --workspace "${workspace}" || true
   openshell provider create \
     --name owl-llm \
     --type "${AGENT_PROFILE_ID}" \
-    --credential "api_key=${AGENT_API_KEY}" \
+    --credential "${AGENT_CRED_ENV}=${AGENT_API_KEY}" \
     --workspace "${workspace}" || true
   rm -f "${rendered}"
 }

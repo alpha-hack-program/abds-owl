@@ -50,7 +50,7 @@ openshell workspace member add --workspace "${WORKSPACE}" \
   --subject "${KC_USER_ID}" --role user 2>/dev/null || true
 
 say "Registering the provider profile"
-PROFILE="$(mktemp)"; trap 'rm -f "${PROFILE}"' EXIT
+PROFILE="$(owl_tmpfile yaml profile)"
 render_profile "${OWL_ROOT}/providers/staff-user-refresh-profile.yaml" "${PROFILE}"
 openshell provider profile import -f "${PROFILE}" --workspace "${WORKSPACE}" || true
 
@@ -81,8 +81,8 @@ create_agent_provider "${WORKSPACE}"
 # All six servers. What this human may actually do on each is decided by
 # their realm roles, not by this list.
 SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
-MCP_CONFIG="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
-POLICY="$(mktemp)"
+MCP_CONFIG="$(owl_tmpfile json mcp)"
+POLICY="$(owl_tmpfile yaml policy)"
 trap 'rm -f "${PROFILE}" "${MCP_CONFIG}" "${POLICY}"' EXIT
 render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
 
@@ -111,8 +111,11 @@ CREATE_ARGS=(
   --provider owl-llm
   --policy "${POLICY}"
   --upload "${MCP_CONFIG}:${MCP_PATH}"
-  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/CLAUDE.md"
-  --upload "${OWL_ROOT}/agents/staff/CLAUDE.md:/sandbox/AGENTS.md"
+  # The standing orders are NOT uploaded: they are baked into the sandbox
+  # image as /sandbox/AGENTS.md. `--upload` cannot overwrite a file that
+  # already exists, and the base image ships both AGENTS.md and a
+  # CLAUDE.md symlink to it, so this could never have worked. See
+  # images/staff-sandbox/Containerfile.
   --workspace "${WORKSPACE}"
 )
 # The rebuilt image: the stock one fails to seed /sandbox under OpenShift's

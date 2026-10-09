@@ -22,5 +22,11 @@
 FROM quay.io/aipcc/agentic-ci/codex-sandbox:0.4.0
 
 USER root
+
+# The staff agent's standing orders, baked in -- see
+# images/staff-sandbox/Containerfile for why this cannot be an --upload.
+# AGENTS.md only; CLAUDE.md is the image's symlink to it.
+COPY agents/staff/CLAUDE.md /sandbox/AGENTS.md
+
 RUN chmod -R a+rX /sandbox
 USER sandbox
