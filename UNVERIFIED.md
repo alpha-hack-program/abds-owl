@@ -279,30 +279,42 @@ works: the identical request, with the identical placeholder, made by
 `initialize` result from `mcp-fusion`.
 
 So the chain is proven end to end — placeholder resolution, Envoy's JWT
-check, the realm roles, the Rust server — and the only thing that
-distinguishes the runner is that its requests originate **outside any
-live exec session**. The working hypothesis is that resolution is scoped
-to a session, and a detached long-running process has none.
+check, the realm roles, the Rust server — and the question is only why
+the runner is different.
 
-Three ways out, none of them free:
+**Ruled out, each by test rather than by reasoning:**
 
-1. **Let the runner mint its own token.** It already supports this:
+| Suspected | Result |
+|---|---|
+| The `oauth2-client-credentials` refresh strategy is unsupported | It is supported. `--strategy` accepts it, and §5's old doubt about it is now closed. |
+| The rotation never produced a credential | `provider refresh status` reports `refreshed` for both `owl-sentinel` and `owl-amaya`, no failure code, refreshing on schedule. |
+| Resolution is scoped to a live exec session | **No.** The same `curl`, `nohup`'d and firing ten seconds after its session closed, returned HTTP 200. |
+| `--no-login-shell` strips the injected credential | No. `OWL_ACCESS_TOKEN` is 104 characters with and without it. |
+| A startup race against `waiting_for_supervisor` | No. A fresh runner started half an hour later fails identically. |
+| The endpoint or method is wrong | No. `POST /mcp` returns 200; `GET /mcp` returns a plain 400 `Session ID is required` from the server, not a credential error. |
+
+What is left is the HTTP client itself: `curl` succeeds and rmcp's
+streamable-HTTP transport does not, from the same sandbox, the same
+environment variable and the same URL. The next step is to see what the
+two actually put on the wire — most cheaply by pointing the runner at a
+local echo rather than by reading rmcp.
+
+Three ways out, in the order they are worth trying:
+
+1. **Find the difference in the request.** Cheapest, and the only one
+   that does not change the design. Everything else is a workaround for
+   a cause not yet established.
+2. **Let the runner mint its own token.** It already supports this:
    `OWL_KEYCLOAK_TOKEN_URL` plus `OWL_SENTINEL_CLIENT_SECRET`, which is
    what `SENTINEL_AUTH=client-secret` is *for*. Costs two things — a
    static secret in the sandbox environment, and a Keycloak egress rule
    in `policies/`, which has none today (the comment there claims the
    token endpoint is reachable "by the provider", and that is true
    precisely because the provider reaches it from outside the sandbox).
-2. **Run the runner as the sandbox's supervised workload** rather than a
-   `nohup`'d child, so it has a session. `sandbox template` may be the
-   mechanism; unexplored.
-3. **Confirm the hypothesis with upstream** before building around it.
-   It may be a bug, or a known constraint with a documented answer.
-
-Option 1 is the smallest change and the one the client-secret fallback
-already implies. It should be weighed against what that fallback is for:
-it exists so the GA path needs no SPIFFE, and putting the secret in the
-sandbox rather than the supervisor weakens it further.
+   It also weakens the fallback: the point of it is that the GA path
+   needs no SPIFFE, not that the sandbox holds the secret.
+3. **Run the runner as the sandbox's supervised workload** rather than a
+   `nohup`'d child. `sandbox template` may be the mechanism; unexplored.
 
 ### 5a. The `ddil` switch cannot run where the guide puts it
 
