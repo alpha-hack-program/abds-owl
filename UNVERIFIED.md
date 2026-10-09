@@ -266,15 +266,49 @@ substitutes the credential only for the process that opens the socket
 (`require_binary_identity:true`), and that process has to be one the
 profile lists. An in-process rmcp client is not `curl`.
 
-**Still unknown, and worth asking upstream:** *why* an in-process client
-fails. The runner's binary was listed in the profile and in every policy
-group, so it should have been attributable. The only wire-level
-asymmetry observed is the supervisor repeatedly logging `sandbox network
-notification denied (syscall=52): Not supported` — syscall 52 on x86_64
-is `getpeername` — during the rmcp poll cycle. If that is the mechanism,
-every Rust hyper/reqwest client in a sandbox has the same problem, and
-it is a broker bug rather than a design constraint. The workaround costs
-us nothing, so this is curiosity rather than a blocker.
+**Why an in-process client fails: a defect in 0.1.2, on this kernel.**
+
+OpenShell's own [support matrix][sm] says
+`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` needs Linux 5.19, and that on
+older kernels — "notably RHEL 9.x and RHCOS, which ship a 5.14 kernel" —
+the sandbox falls back to a `legacy_read_only` broker that fails any
+operation writing results back into workload memory closed with
+`EOPNOTSUPP`. It names `getpeername` first. `EOPNOTSUPP` on x86_64 is
+**errno 95**, and the supervisor here logs exactly
+`sandbox network notification denied (syscall=52): Not supported (os
+error 95)` on the rmcp poll cycle. Syscall 52 is `getpeername`.
+
+This cluster is **kernel 5.14.0-687.48.1.el9_8, RHCOS 9.8**, on every
+node. So the fallback is active.
+
+The support matrix then reassures that "outbound-oriented workloads run
+unchanged", and for 0.1.2 that is **wrong**. Upstream PR #4087 says so:
+"getpeername(2) was always answered by writing the sockaddr into the
+workload's address space from the broker… so getpeername failed for
+every socket", and "outbound sockets stayed broken under legacy mode
+until a follow-up commit". The `LegacyReadOnly` mode landed in #3420 on
+22 Sep 2026 and v0.1.2 released on the 28th, so **0.1.2 contains the
+regression and not the fix** — that arrived 5–8 Oct in #4058, #4087,
+#4150 and #4279.
+
+Upstream has seen the same split by client elsewhere (#4058): Node, Bun,
+CPython and Go differ purely by whether the library happens to call
+`getpeername`. A Rust client reaching for `TcpStream::peer_addr()`
+during connection setup gets `Os { code: 95, kind: Unsupported }`; curl
+treats the peer address as best-effort informational and carries on.
+
+**One honest gap in that account.** What we observed was a well-formed
+HTTP 500 `credential_unavailable` *from the proxy*, which means the
+request reached it — not a connection that died at setup. So
+`getpeername` is either not the whole story or it breaks resolution
+downstream of the connect. Worth reporting upstream with both
+observations rather than asserting a mechanism we have not proven.
+
+Either way the remedies are the same and the curl workaround costs
+nothing: upgrade past 0.1.2 when the broker fix ships, or run on a
+5.19+ node kernel.
+
+[sm]: https://docs.nvidia.com/openshell/v0.1.2/about/support-matrix
 
 The investigation, kept because the eliminations are the useful part:
 
