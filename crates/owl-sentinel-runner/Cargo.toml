@@ -9,13 +9,17 @@ repository.workspace = true
 
 [dependencies]
 # The runner needs the rules, not a database or a server transport.
+#
+# No rmcp. It spoke MCP in-process until that turned out not to work from
+# inside a sandbox: OpenShell resolves a credential placeholder only for
+# the process that opens the socket, so an in-process client gets
+# `credential_unavailable` where curl succeeds. The MCP calls are three
+# curl invocations now -- see prefilter.rs::call_tool and UNVERIFIED.md 5b.
 owl-core.workspace = true
 anyhow.workspace = true
+# Still used by the client-secret token grant, which talks to Keycloak
+# rather than to an MCP server and is not on the sandbox egress path.
 reqwest.workspace = true
-rmcp = { workspace = true, features = [
-    "client",
-    "transport-streamable-http-client-reqwest",
-] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

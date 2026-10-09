@@ -2,11 +2,6 @@
 
 use owl_core::ccir::{self, CcirMatch, TrackFacts};
 use owl_core::seed;
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, ClientConfig};
-use rmcp::service::RunningService;
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
 /// Where the bearer token on every MCP call comes from.
 pub enum TokenSource {
@@ -132,42 +127,182 @@ impl Fusion {
     /// has a short life, and a long-lived session would keep using the one it
     /// opened with.
     pub async fn get_tracks(&self) -> anyhow::Result<Vec<serde_json::Value>> {
-        let mut config = StreamableHttpClientTransportConfig::with_uri(self.endpoint.clone());
-        config.auth_header = self.token.header().await?;
-        config.allow_stateless = true;
-
-        let client: RunningService<rmcp::RoleClient, ClientConfig> = ClientConfig::default()
-            .serve(StreamableHttpClientTransport::from_config(config))
-            .await?;
-
-        let result = client
-            .call_tool(CallToolRequestParams::new("get_tracks"))
-            .await;
-        let _ = client.cancel().await;
-        let result = result?;
-
-        if result.is_error.unwrap_or(false) {
-            anyhow::bail!("get_tracks returned an error: {}", render(&result.content));
-        }
-        let payload: serde_json::Value = serde_json::from_str(&render(&result.content))
-            .map_err(|e| anyhow::anyhow!("get_tracks did not return JSON: {e}"))?;
+        let payload = self.call_tool("get_tracks").await?;
         Ok(payload
             .get("tracks")
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default())
     }
+
+    /// One MCP tool call, over three `curl` invocations.
+    ///
+    /// WHY CURL, AND NOT AN HTTP CLIENT IN THIS PROCESS
+    ///
+    /// OpenShell does not give a sandbox a token. It gives it an opaque
+    /// placeholder, and the supervisor's egress proxy swaps in the real
+    /// bearer token as the request leaves -- but only for the process that
+    /// actually opens the socket, because 0.1.2 sets
+    /// `require_binary_identity: true`. An in-process HTTP client gets
+    /// `HTTP 500 {"error":"credential_unavailable"}` where curl, over the
+    /// identical URL with the identical placeholder, gets a clean result.
+    ///
+    /// Upstream reached the same place from the other direction:
+    /// `openshell-demos`' session-auditor shells out to curl too, and its
+    /// provider profile has to list `/usr/bin/curl` for exactly this reason.
+    /// Nothing upstream has ever run an in-process MCP client inside a
+    /// sandbox. See UNVERIFIED.md section 5b.
+    ///
+    /// The placeholder does appear in curl's argv, which is visible in the
+    /// sandbox's own process list. That is acceptable precisely because it
+    /// is a placeholder: the real credential never enters the sandbox, and
+    /// anything that could read argv here could read the environment anyway.
+    async fn call_tool(&self, tool: &str) -> anyhow::Result<serde_json::Value> {
+        let auth = self.token.header().await?;
+
+        // The servers are stateful, so the session has to be established
+        // before a tool can be called: a bare tools/call is answered
+        // "Unexpected message, expect initialize request".
+        let init = self
+            .curl(
+                auth.as_deref(),
+                None,
+                true,
+                &serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "owl-sentinel-runner", "version": "0.1.0"}
+                    }
+                }),
+            )
+            .await?;
+        let session = session_id(&init).ok_or_else(|| {
+            anyhow::anyhow!("no mcp-session-id in the initialize response: {init:.400}")
+        })?;
+
+        self.curl(
+            auth.as_deref(),
+            Some(&session),
+            false,
+            &serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await?;
+
+        let body = self
+            .curl(
+                auth.as_deref(),
+                Some(&session),
+                false,
+                &serde_json::json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": tool, "arguments": {}}
+                }),
+            )
+            .await?;
+
+        let response = jsonrpc_response(&body)
+            .ok_or_else(|| anyhow::anyhow!("no JSON-RPC response for {tool}: {body:.400}"))?;
+        if let Some(error) = response.get("error") {
+            anyhow::bail!("{tool} failed: {error}");
+        }
+        let result = response
+            .get("result")
+            .ok_or_else(|| anyhow::anyhow!("{tool} returned no result"))?;
+        if result.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
+            anyhow::bail!("{tool} returned an error: {}", render(result));
+        }
+        serde_json::from_str(&render(result))
+            .map_err(|e| anyhow::anyhow!("{tool} did not return JSON: {e}"))
+    }
+
+    async fn curl(
+        &self,
+        auth: Option<&str>,
+        session: Option<&str>,
+        include_headers: bool,
+        body: &serde_json::Value,
+    ) -> anyhow::Result<String> {
+        let mut cmd = tokio::process::Command::new("curl");
+        cmd.arg("-sS").arg("--max-time").arg("30");
+        if include_headers {
+            cmd.arg("-i");
+        }
+        cmd.arg("-X").arg("POST").arg(&self.endpoint);
+        cmd.arg("-H").arg("Content-Type: application/json");
+        // Both, because the server answers tool calls as an SSE frame.
+        cmd.arg("-H").arg("Accept: application/json, text/event-stream");
+        if let Some(auth) = auth {
+            cmd.arg("-H").arg(format!("Authorization: {auth}"));
+        }
+        if let Some(session) = session {
+            cmd.arg("-H").arg(format!("Mcp-Session-Id: {session}"));
+        }
+        cmd.arg("-d").arg(body.to_string());
+
+        let out = cmd.output().await.map_err(|e| {
+            anyhow::anyhow!("could not run curl (it must exist in the sandbox image): {e}")
+        })?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "curl exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
 }
 
-fn render(content: &[rmcp::model::ContentBlock]) -> String {
-    content
-        .iter()
-        .filter_map(|c| match c {
-            rmcp::model::ContentBlock::Text(t) => Some(t.text.clone()),
-            _ => None,
+/// The session the server minted, from an `-i` response.
+fn session_id(response: &str) -> Option<String> {
+    response
+        .lines()
+        .take_while(|l| !l.trim().is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("mcp-session-id")
+                .then(|| value.trim().to_string())
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .filter(|s| !s.is_empty())
+}
+
+/// The first JSON-RPC object in a response, which may be SSE-framed.
+///
+/// A tool call comes back as `text/event-stream`, so the payload is on a
+/// `data:` line rather than being the whole body. Keep-alive frames carry an
+/// empty `data:`, hence the parse-and-skip rather than taking the first one.
+fn jsonrpc_response(body: &str) -> Option<serde_json::Value> {
+    for line in body.lines() {
+        let candidate = line.strip_prefix("data:").map_or(line, str::trim);
+        let candidate = candidate.trim();
+        if !candidate.starts_with('{') {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate)
+            && (value.get("result").is_some() || value.get("error").is_some())
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// The text blocks of an MCP tool result, joined.
+fn render(result: &serde_json::Value) -> String {
+    result
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(serde_json::Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// Run the track-driven CCIR rules over a `get_tracks` payload.
