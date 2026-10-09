@@ -125,7 +125,8 @@ cmd_list() {
       "${name}" "${workspace}" "${sandbox}" "${who:-<not logged in>}"
   done
   printf '\nconsole only (no OpenShell scope): %s\n' "${CONSOLE_ONLY}"
-  printf 'Log a persona in with:  scripts/persona.sh <persona> -- scripts/03-connect-gateway.sh\n'
+  printf 'Log everyone in with:   scripts/headless-login.sh        (no browser needed)\n'
+  printf 'Or one by hand:        scripts/persona.sh <persona> -- scripts/03-connect-gateway.sh\n'
 }
 
 PERSONA="${1:-list}"

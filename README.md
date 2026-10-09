@@ -179,6 +179,8 @@ it.
 | run the scene in front of people | [Part III, the read-aloud script](docs/RUN-THE-DEMO.md#part-iii--the-scene) |
 | show the security properties | [Part IV, the six switches](docs/RUN-THE-DEMO.md#part-iv--the-switches) |
 | run it twice | [Resetting between runs](docs/RUN-THE-DEMO.md#resetting-between-runs) |
+| run it with nobody at a browser | [docs/HEADLESS.md](docs/HEADLESS.md) |
+| work on the repository itself | [AGENTS.md](AGENTS.md) |
 | point it at a different cluster | [Switching between clusters](docs/RUN-THE-DEMO.md#switching-between-clusters) |
 
 Two things worth knowing before you open it:
