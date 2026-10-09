@@ -32,6 +32,35 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   ${MCP_GATEWAY_REG_NAMESPACE:+--set "mcpGateway.registrationNamespace=${MCP_GATEWAY_REG_NAMESPACE}"} \
   --wait --timeout 5m
 
+# The audit stack: the collector that receives the session auditor's
+# metrics and traces, and the dashboard that reads them back.
+#
+# These charts existed from the start and nothing installed them, so
+# scripts/09 had nowhere to send a signal -- the auditor is a hook that
+# fires inside the sandbox and POSTs OTLP to
+# owl-audit-collector.<namespace>.svc.cluster.local:4318, baked into its
+# image at build time. Without the collector the hook still exits 0 and
+# the only symptom is metrics that never arrive.
+#
+# Needs the Red Hat build of the OpenTelemetry Operator, and
+# enableUserWorkload: true on the cluster monitoring config, for the
+# ServiceMonitor and PrometheusRule to mean anything.
+if [[ "${AUDIT_DASHBOARD_ENABLED:-false}" == "true" ]]; then
+  if oc get crd opentelemetrycollectors.opentelemetry.io >/dev/null 2>&1; then
+    say "Deploying the audit collector"
+    helm upgrade --install owl-audit "${OWL_ROOT}/helm/audit-collector" \
+      --namespace "${OPENSHELL_NAMESPACE}" --wait --timeout 5m
+
+    say "Deploying the audit dashboard"
+    helm upgrade --install owl-audit-dashboard "${OWL_ROOT}/helm/audit-dashboard" \
+      --namespace "${OPENSHELL_NAMESPACE}" --wait --timeout 5m
+  else
+    warn "No OpenTelemetryCollector CRD; skipping the audit stack. Install the Red Hat build of the OpenTelemetry Operator, then re-run."
+  fi
+else
+  say "AUDIT_DASHBOARD_ENABLED is not true; skipping the audit collector and dashboard"
+fi
+
 say "Waiting for the servers"
 oc -n "${OPENSHELL_NAMESPACE}" rollout status deployment/owl-postgres --timeout=3m
 for server in mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires; do

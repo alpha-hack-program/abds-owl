@@ -439,6 +439,29 @@ agent_env() {
     || AGENT_ENV+=(--env "${AGENT_CFG_BASE_ENV}=${AGENT_BASE_URL}")
   [[ -z "${AGENT_MODEL:-}" ]] \
     || AGENT_ENV+=(--env "${AGENT_CFG_MODEL_ENV}=${AGENT_MODEL}")
+
+  # The session auditor's settings, when one is configured.
+  #
+  # The auditor is a hook, so nothing launches it directly -- but it is a
+  # CHILD of the agent process and inherits this environment, which is
+  # why they belong on the agent's exec rather than on its provider.
+  # Provider `--config` would be the obvious home and does not work:
+  # 0.1.2 registers those keys and never injects them.
+  #
+  # Only the Stop hook (the compliance classification) needs a model.
+  # SessionStart and UserPromptSubmit need nothing, so a missing
+  # AUDITOR_LLM_BASE_URL degrades to "no classification", not to a
+  # broken agent.
+  if [[ -n "${AUDITOR_LLM_BASE_URL:-}" ]]; then
+    local style="${AUDITOR_PROVIDER_STYLE:-anthropic}"
+    local model_key
+    [[ "${style}" == "openai" ]] \
+      && model_key=AUDITOR_OPENAI_MODEL || model_key=AUDITOR_ANTHROPIC_MODEL
+    AGENT_ENV+=(--env "AUDITOR_API_STYLE=${style}")
+    AGENT_ENV+=(--env "AUDITOR_LLM_BASE_URL=${AUDITOR_LLM_BASE_URL}")
+    [[ -z "${AUDITOR_MODEL:-}" ]] \
+      || AGENT_ENV+=(--env "${model_key}=${AUDITOR_MODEL}")
+  fi
 }
 
 # Substitute every placeholder a provider profile can carry.

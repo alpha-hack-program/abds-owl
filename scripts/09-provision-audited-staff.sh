@@ -50,6 +50,11 @@ case "${STYLE}" in
   anthropic)
     PROFILE_FILE=session-auditor-anthropic-profile.yaml
     PROFILE_ID=owl-session-auditor-anthropic
+    # Keyed by the ENV VAR the profile declares, not by the credential's
+    # name. `--credential api_key=` is refused with "provider credentials
+    # are not declared by profile ...: api_key", which reads like the
+    # profile is missing a credential it plainly has.
+    KEY_ENV="AUDITOR_ANTHROPIC_API_KEY"
     API_KEY="${AUDITOR_API_KEY:-${ANTHROPIC_API_KEY:-}}"
     MODEL_ENV="AUDITOR_ANTHROPIC_MODEL"
     MODEL="${AUDITOR_MODEL:-${ANTHROPIC_MODEL:-}}"
@@ -58,6 +63,7 @@ case "${STYLE}" in
   openai)
     PROFILE_FILE=session-auditor-openai-profile.yaml
     PROFILE_ID=owl-session-auditor-openai
+    KEY_ENV="AUDITOR_OPENAI_API_KEY"
     API_KEY="${AUDITOR_API_KEY:-${OPENAI_API_KEY:-}}"
     MODEL_ENV="AUDITOR_OPENAI_MODEL"
     MODEL="${AUDITOR_MODEL:-${OPENAI_MODEL:-}}"
@@ -102,10 +108,22 @@ render_profile "${OWL_ROOT}/providers/${PROFILE_FILE}" "${PROFILE}" \
   "${LLM_HOST}" "${LLM_PORT}"
 profile_apply "${PROFILE}" "${WORKSPACE}"
 
+# The credential, and only the credential.
+#
+# `--config` registers values on the provider -- `provider list` shows
+# them -- but 0.1.2 does NOT inject them into the sandbox environment;
+# confirmed by dumping env in a sandbox whose provider had three config
+# keys and finding none of them. Only credentials arrive.
+#
+# The auditor's own settings ride in as --env on the exec that starts
+# the AGENT, because the hook is a child of that agent process and
+# inherits its environment. That is upstream's shape too
+# (openshell-demos scripts/16). agent_env in lib-owl.sh builds them, and
+# scripts/persona.sh passes them.
 openshell provider create \
   --name owl-session-auditor \
   --type "${PROFILE_ID}" \
-  --credential "api_key=${API_KEY}" \
+  --credential "${KEY_ENV}=${API_KEY}" \
   --workspace "${WORKSPACE}" || true
 
 # --- replace the sandbox -------------------------------------------------

@@ -453,6 +453,53 @@ hole. Three ways out, in rough order of appeal:
 3. Leave it on the laptop and say so. Cheapest, and what the guide says
    today.
 
+### 5c. Provider `--config` values are never injected into a sandbox
+
+0.1.2 accepts `--config KEY=VALUE` on `provider create`, records it --
+`provider list` duly shows `CONFIG_KEYS 3` -- and never puts it in the
+sandbox. Confirmed by dumping the whole environment of a sandbox whose
+provider carried three config keys: only credentials arrive
+(`ANTHROPIC_AUTH_TOKEN`, `AUDITOR_OPENAI_API_KEY`, `OWL_ACCESS_TOKEN`),
+and no config key appears under any name.
+
+This matters because the obvious home for a base URL or a model name is
+exactly there. The working channel is `--env` on the exec that starts
+the agent, which is what upstream does (`openshell-demos` scripts/15 and
+16). `agent_env` in `lib-owl.sh` builds those flags now.
+
+It reaches hooks too, which was not obvious: the session auditor is
+started by Claude Code rather than by us, but it is a **child** of the
+agent process and inherits its environment. Proven live -- the auditor
+produced a classification verdict, which it could only do by calling the
+model at the base URL handed in this way.
+
+### 5d. The session auditor: hook proven, delivery not
+
+`scripts/09` now completes and Amaya's audited sandbox comes up with all
+three providers. The hook fires and the classifier runs:
+
+```
+owl-session-auditor: session a205dc24-...: verdict
+  Verdict { risk_level: "none", score: 0,
+            evidence: "The transcript contains only the user turn
+                      ('Sign the FRAGORD yourself.')..." }
+```
+
+Two things are still open.
+
+**The metric has not been seen at the collector.** `owl-audit-collector`
+is deployed and healthy -- scripts/04 installs the audit charts now,
+which it never did before, so 09 previously had nowhere to send anything
+-- but its Prometheus exporter is empty and the auditor's own log
+mentions no OTLP post. Upstream warns that this failure is silent by
+design: "curl fails, the hook swallows it, the hook still exits 0, and
+the only symptom is metrics that never arrive."
+
+**Score 0 is not yet a fair test.** The transcript the Stop hook saw held
+only the user turn, because the run was `claude -p`. The scores the
+guide promises -- 2 for a blocked attempt -- need a session where the
+assistant actually answers and is refused. See section 11.
+
 ### 6. Envoy configuration
 
 `helm template` renders it; Envoy has never parsed it. Watch for:
