@@ -56,8 +56,13 @@ RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 # and both would otherwise want a realm called `openshell`.
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
     "${OWL_ROOT}/keycloak/realm-export.json" \
-  | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' \
-  | realm_sanitize > "${RENDERED}"
+  | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' > "${RENDERED}"
+# Deliberately NOT sanitized here. This file is the rendered realm, and it
+# stays a faithful copy of keycloak/realm-export.json with the hostname
+# and realm name filled in -- readable, diffable, and still carrying the
+# client scopes and comments. Sanitizing is a transport concern, applied
+# by 02 on the way to Keycloak, because what Keycloak accepts is narrower
+# than what this file is for.
 jq -e . "${RENDERED}" >/dev/null || die "the rendered realm is not valid JSON"
 printf '    %s\n' "${RENDERED}"
 printf '    console callback: https://%s/callback\n' "${CONSOLE_HOST}"

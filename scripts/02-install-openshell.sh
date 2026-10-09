@@ -95,12 +95,14 @@ say "Importing the ${KEYCLOAK_REALM} realm"
 RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 [[ -f "${RENDERED}" ]] || die "no rendered realm; run scripts/01-deploy-keycloak.sh first"
 TOKEN="$(keycloak_admin_token)"
-STATUS="$(curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '%{http_code}' \
-  -X POST "https://${KEYCLOAK_HOST}/admin/realms" \
-  -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
-  --data-binary "@${RENDERED}")"
+STATUS="$(realm_sanitize < "${RENDERED}" \
+  | curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '%{http_code}' \
+      -X POST "https://${KEYCLOAK_HOST}/admin/realms" \
+      -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
+      --data-binary @-)"
 case "${STATUS}" in
-  201) say "Realm created" ;;
+  201) say "Realm created"
+       keycloak_apply_client_scopes "${KEYCLOAK_REALM}" "${RENDERED}" ;;
   409) warn "The realm already exists; delete it first to pick up changes to realm-export.json" ;;
   *)   die "Keycloak returned ${STATUS} importing the realm" ;;
 esac

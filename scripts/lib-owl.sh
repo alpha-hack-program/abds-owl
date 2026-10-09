@@ -121,6 +121,30 @@ realm_sanitize() {
 
     strip_comments
     | clamp_descriptions
+    # A realm import that carries `clientScopes` REPLACES the built-in
+    # set rather than adding to it. Proved against RHBK 26.6: a
+    # bare realm gets acr, address, basic, email, microprofile-jwt,
+    # offline_access, organization, phone, profile, role_list, roles,
+    # saml_organization, service_account and web-origins; the same realm
+    # with OWL`s one-element clientScopes array gets owl-claims and
+    # offline_access and nothing else.
+    #
+    # Losing `roles` is the serious half: it is the scope that emits
+    # realm_access.roles, which is precisely what the gateway authorizes
+    # on (`rolesClaim: realm_access.roles`). No token from such a realm
+    # can carry a single role. Losing the realm`s default OPTIONAL scopes
+    # takes offline_access with it, so `gateway add --oidc-scopes "openid
+    # offline_access"` fails with invalid_scope -- the visible symptom,
+    # and much the smaller problem.
+    #
+    # So these three keys are stripped here and re-applied afterwards
+    # through the admin API by keycloak_apply_client_scopes. The files
+    # keep them: they are the declarative statement of intent, and
+    # crates/owl-core/tests/realm.rs reads them.
+    | del(.clientScopes, .defaultDefaultClientScopes)
+    | if (.clients | type) == "array"
+      then .clients = [ .clients[] | del(.defaultClientScopes, .optionalClientScopes) ]
+      else . end
     | (.clients // []) as $clients
     | .users = ((.users // []) + [
         $clients[]
@@ -134,6 +158,56 @@ realm_sanitize() {
       then .clients = [ $clients[] | del(.serviceAccountsRealmRoles) ]
       else . end
   '
+}
+
+# Put the owl-claims client scope back, after the realm import has left it
+# out. See realm_sanitize for why it cannot travel in the import itself.
+#
+# Three steps, because Keycloak treats them separately: create the scope,
+# make it a realm default so any client created later picks it up, and
+# attach it to the clients that already exist -- the import created those
+# before the scope did, so the realm default does not reach them.
+keycloak_apply_client_scopes() {
+  local realm="$1" src="$2"
+  need jq curl
+  local scope token scope_id code
+  scope="$(jq -c '.clientScopes[]? | select(.name == "owl-claims")' "${src}")"
+  [[ -n "${scope}" ]] || { warn "no owl-claims scope in ${src}"; return 0; }
+  token="$(keycloak_admin_token)"
+
+  local api="https://${KEYCLOAK_HOST}/admin/realms/${realm}"
+  local auth=(-H "Authorization: Bearer ${token}")
+
+  say "Creating the owl-claims client scope"
+  code="$(curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null -w '%{http_code}' \
+    -X POST "${api}/client-scopes" "${auth[@]}" \
+    -H 'Content-Type: application/json' --data-binary "${scope}")"
+  case "${code}" in
+    201) : ;;
+    409) warn "owl-claims already exists; leaving it as it is" ;;
+    *)   die "Keycloak returned ${code} creating the owl-claims scope" ;;
+  esac
+
+  scope_id="$(curl -sS ${KEYCLOAK_INSECURE:+-k} "${api}/client-scopes" "${auth[@]}" \
+    | jq -r '.[] | select(.name == "owl-claims") | .id')"
+  [[ -n "${scope_id}" ]] || die "owl-claims was not created and cannot be found"
+
+  # A realm default, for anything created from here on.
+  curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null \
+    -X PUT "${api}/default-default-client-scopes/${scope_id}" "${auth[@]}"
+
+  # And every client the import already made. Without this the humans'
+  # tokens carry no unit, nation or compartments, and every scope and
+  # releasability check downstream sees an identity with no unit at all.
+  local cid cname n=0
+  while read -r cid cname; do
+    [[ -n "${cid}" ]] || continue
+    curl -sS ${KEYCLOAK_INSECURE:+-k} -o /dev/null \
+      -X PUT "${api}/clients/${cid}/default-client-scopes/${scope_id}" "${auth[@]}"
+    n=$((n + 1))
+  done < <(curl -sS ${KEYCLOAK_INSECURE:+-k} "${api}/clients" "${auth[@]}" \
+            | jq -r '.[] | "\(.id) \(.clientId)"')
+  printf '    owl-claims attached to %s clients\n' "${n}"
 }
 
 # The scenario player's admin API.
