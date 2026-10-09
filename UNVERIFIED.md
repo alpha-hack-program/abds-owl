@@ -293,11 +293,61 @@ the runner is different.
 | A startup race against `waiting_for_supervisor` | No. A fresh runner started half an hour later fails identically. |
 | The endpoint or method is wrong | No. `POST /mcp` returns 200; `GET /mcp` returns a plain 400 `Session ID is required` from the server, not a credential error. |
 
-What is left is the HTTP client itself: `curl` succeeds and rmcp's
-streamable-HTTP transport does not, from the same sandbox, the same
-environment variable and the same URL. The next step is to see what the
-two actually put on the wire — most cheaply by pointing the runner at a
-local echo rather than by reading rmcp.
+Also ruled out since: it is not detachment (the runner fails identically
+in the foreground under `sandbox exec --timeout`), and it is not the
+policy (`openshell policy get --full -o json` shows
+`/usr/local/bin/owl-sentinel-runner` present in the provider-composed
+`_provider_owl_sentinel` group *and* in every `allow_mcp_*` group, with
+all five MCP hosts).
+
+**The finding that reframes this.** A sweep of upstream's
+`openshell-demos` found that **nothing there has ever run a long-lived
+MCP client inside a sandbox.** Every in-sandbox MCP call upstream makes
+is made by `claude`, by `codex`, or by `curl`. The one custom binary
+that makes credentialed outbound calls — `session-auditor` — does not
+open the socket itself: it shells out to `/usr/bin/curl`, and its
+profile has to list curl for that reason, because 0.1.2 sets
+`require_binary_identity:true` and "the supervisor attributes egress to
+the process that actually connects"
+(`providers/session-auditor-anthropic-profile.yaml:79-88`).
+
+So OWL's design — a Rust binary holding a persistent rmcp
+streamable-HTTP client inside a sandbox — is **unprecedented on this
+platform**, and the thing that works everywhere upstream is curl.
+
+Two further upstream notes bear on it:
+
+- The supervisor's own log, during the runner's poll cycle, repeats
+  `sandbox network notification denied (tid=…, syscall=52): Not
+  supported (os error 95)`. Syscall 52 on x86_64 is `getpeername`. The
+  seccomp network broker is refusing it. Whether a hyper/reqwest
+  connection needs it and curl does not is unconfirmed, but it is the
+  only wire-level asymmetry observed so far.
+- Upstream starts its one long-lived in-sandbox process
+  (`util/agent-proxy`) with a **foreground `sandbox exec` backgrounded
+  on the operator's machine**, explicitly *not* `nohup &` inside the
+  sandbox, because the latter "never requests [a pty] and tears the exec
+  channel down" (`docs/evalhub-redteam.md:591-597,723`, confirmed live
+  2026-08-18). OWL uses the pattern they warn against.
+
+Ways out, reordered by what the evidence now supports:
+
+1. **Make the runner shell out to `curl`**, as `session-auditor` does
+   and for the same reason. It is the only in-sandbox egress pattern
+   upstream has ever made work with a provider credential, curl is
+   already in every `binaries:` list, and a `curl` POST from this
+   sandbox is confirmed to return a clean MCP `initialize`. Costs a
+   change to `owl-sentinel-runner`'s transport.
+2. **Start the runner the way upstream starts agent-proxy** — foreground
+   exec, held open from outside, possibly `--tty`. Cheap to test and
+   would also tell us whether the pty matters.
+3. **Report it upstream.** A long-lived Rust MCP client in a sandbox is
+   a reasonable thing to want, and if `getpeername` is the cause it is a
+   broker bug rather than a design constraint.
+4. **Let the runner mint its own token** — still possible, still costs a
+   Keycloak egress rule and a static secret in the sandbox, and still
+   weakens the fallback. Now clearly the last resort rather than the
+   obvious fix.
 
 Three ways out, in the order they are worth trying:
 
