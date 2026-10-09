@@ -10,7 +10,7 @@
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
@@ -223,14 +223,23 @@ pub async fn callback(
     };
 
     let max_age = tokens.expires_in.unwrap_or(900).clamp(60, 36_000);
+    // AppendHeaders, NOT a plain array.
+    //
+    // An array of header pairs OVERWRITES same-named headers, so of the
+    // two Set-Cookie lines below only the last one was ever sent -- the
+    // PKCE clear. The session cookie was dropped on the floor on every
+    // single login, the redirect to / looked perfectly healthy, and the
+    // console then answered 401 on /api/me with nothing in its log,
+    // because none of its error paths had been taken. Nobody had ever
+    // signed in to this console.
     (
-        [
+        AppendHeaders([
             (
                 header::SET_COOKIE,
                 console.oidc.cookie(SESSION_COOKIE, &tokens.access_token, max_age),
             ),
             (header::SET_COOKIE, console.oidc.cookie(VERIFIER_COOKIE, "", 0)),
-        ],
+        ]),
         Redirect::to("/"),
     )
         .into_response()
@@ -302,5 +311,25 @@ mod tests {
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("state=st"));
         assert!(url.contains("redirect_uri=https%3A%2F%2Fconsole%2Fcallback"));
+    }
+
+    /// The callback must send TWO Set-Cookie headers.
+    ///
+    /// An array of header pairs overwrites same-named headers, so the
+    /// first version of this sent only the PKCE clear and silently
+    /// dropped the session. Every login looked fine and nobody was ever
+    /// signed in. This pins the idiom rather than the symptom.
+    #[test]
+    fn the_callback_sends_both_cookies() {
+        let response = (
+            AppendHeaders([
+                (header::SET_COOKIE, "owl_session=t; Path=/".to_string()),
+                (header::SET_COOKIE, "owl_pkce=; Path=/; Max-Age=0".to_string()),
+            ]),
+            Redirect::to("/"),
+        )
+            .into_response();
+        let cookies: Vec<_> = response.headers().get_all(header::SET_COOKIE).iter().collect();
+        assert_eq!(cookies.len(), 2, "both cookies must survive: {cookies:?}");
     }
 }
