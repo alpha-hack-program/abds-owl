@@ -252,18 +252,44 @@ or run from a container, or driven from an arm64 Mac. The same question
 applies to `openshell-sdk` as a git dependency, which the planned GPUI app
 needs to compile on this host.
 
-### 5b. SENTINEL's long-running loop cannot use a provider credential
+### 5b. SENTINEL's in-process MCP client could not use a provider credential — **fixed**
 
-**Open, and it blocks the watch agent.** Everything else about SENTINEL
-now works: the client-secret client imports, the provider is created,
-configured and rotated, the sandbox comes up Ready from
-`owl-sentinel-sandbox:0.4.1`, and `owl-sentinel-runner` starts and polls
+**Resolved 2026-10-09 by having the runner shell out to `curl`.** The
+watch loop now works end to end on sandbox341: at 05:12 paused it polls
+cleanly and logs CCIR-3 as a readiness condition; set the clock to 05:33
+and the next poll produces `CCIR match ccir=CCIR-1 tracks=[T-101,
+T-102]`, hands it to the model (logged, under dry run), and does not
+re-fire on the following tick.
+
+The cause was the last line of the investigation below: OpenShell
+substitutes the credential only for the process that opens the socket
+(`require_binary_identity:true`), and that process has to be one the
+profile lists. An in-process rmcp client is not `curl`.
+
+**Still unknown, and worth asking upstream:** *why* an in-process client
+fails. The runner's binary was listed in the profile and in every policy
+group, so it should have been attributable. The only wire-level
+asymmetry observed is the supervisor repeatedly logging `sandbox network
+notification denied (syscall=52): Not supported` — syscall 52 on x86_64
+is `getpeername` — during the rmcp poll cycle. If that is the mechanism,
+every Rust hyper/reqwest client in a sandbox has the same problem, and
+it is a broker bug rather than a design constraint. The workaround costs
+us nothing, so this is curiosity rather than a blocker.
+
+The investigation, kept because the eliminations are the useful part:
+
+---
+
+Everything else about SENTINEL
+already worked: the client-secret client imports, the provider is
+created, configured and rotated, the sandbox comes up Ready, and
+`owl-sentinel-runner` starts and polls
 on a fifteen-second cycle — confirmed alive for twenty-six minutes, so
 `nohup` does survive the exec session that launched it (which is what
 UNVERIFIED asked, now that `sandbox exec --detach` turns out not to
 exist).
 
-What fails is every request it makes:
+What failed was every request it made:
 
 ```
 HTTP 500 {"error":"credential_unavailable",
