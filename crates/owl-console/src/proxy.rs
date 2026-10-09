@@ -174,7 +174,13 @@ async fn call_tool(
     args: serde_json::Value,
 ) -> anyhow::Result<(serde_json::Value, bool)> {
     let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"));
-    config.auth_header = Some(format!("Bearer {}", token.trim_start_matches("Bearer ")));
+    // WITHOUT the "Bearer " prefix. rmcp adds the scheme itself -- its
+    // own doc says "a bearer token without the `Bearer ` prefix" -- so
+    // passing one produced `Authorization: Bearer Bearer eyJ...`, and
+    // Envoy rejected every call with
+    // `jwt_authn_access_denied{Jwt_header_is_an_invalid_Base64url_encoded}`
+    // because it was base64-decoding the word "Bearer".
+    config.auth_header = Some(token.trim().trim_start_matches("Bearer ").trim().to_string());
     config.allow_stateless = true;
 
     let client = ClientConfig::default()

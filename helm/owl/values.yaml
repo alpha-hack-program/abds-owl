@@ -26,7 +26,7 @@ image:
   registry: "quay.io"
   # Replace with your own namespace before pushing.
   repository: "alpha-hack-program/abds-owl"
-  tag: "0.1.1"
+  tag: "0.1.2"
   pullPolicy: IfNotPresent
 
 # The Envoy sidecar: the actual token/role enforcement point.

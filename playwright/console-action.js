@@ -68,6 +68,15 @@ if (!url || !username || !password || !(action in ACTIONS)) {
       await page.fill('#password', password);
       await page.click('#kc-login');
       await page.waitForURL((u) => !u.href.includes('/realms/'), { timeout: 30000 });
+      // The redirect lands before the SPA has fetched /api/me, so
+      // #whoami still reads "not signed in" for a moment. Waiting for
+      // the element is not enough; wait for the STATE.
+      await page
+        .waitForFunction(
+          () => !/not signed in/i.test(document.querySelector('#whoami')?.textContent || ''),
+          { timeout: 30000 }
+        )
+        .catch(() => {});
     }
 
     await page.waitForSelector('#whoami', { timeout: 30000 });
@@ -85,8 +94,19 @@ if (!url || !username || !password || !(action in ACTIONS)) {
         process.exit(3);
       }
       await button.click();
-      // The console writes every tool reply into #out, refusals included.
-      await page.waitForTimeout(6000);
+      // The console writes every tool reply into #out, refusals
+      // included. Evaluating the courses of action fans out to six tool
+      // calls and takes about twenty seconds, so wait for the text to
+      // CHANGE rather than for a fixed interval -- six seconds looked
+      // exactly like "nothing happened".
+      const before = (await page.textContent('#out').catch(() => '')) || '';
+      await page
+        .waitForFunction(
+          (prev) => ((document.querySelector('#out')?.textContent) || '') !== prev,
+          before,
+          { timeout: Number(process.env.OWL_CONSOLE_TIMEOUT_MS || 45000) }
+        )
+        .catch(() => {});
     }
 
     const out = (await page.textContent('#out').catch(() => '')) || '';
