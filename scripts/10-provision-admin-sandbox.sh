@@ -53,19 +53,38 @@ openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
 say "Uploading the demo scripts"
 openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" -- \
   mkdir -p /sandbox/owl/scripts
+# `openshell sandbox upload <NAME> <LOCAL_PATH> [DEST]`, and DEST is a
+# DIRECTORY -- the file keeps its own basename inside it.
+#
+# Two ways to get this wrong, both of which happened. There is no
+# `sandbox cp`; and upload does not take a `sandbox:/path` destination --
+# given one it reports "local path does not exist: owl-admin:/sandbox/..."
+# because it is reading that argument as the local file. Naming the file
+# in DEST is the subtler one: it silently produced
+# /sandbox/owl/scripts/clock.sh/clock.sh, a directory where the script
+# should be, and the first thing to notice was `bash: scripts/clock.sh:
+# Is a directory` at demo time.
+#
+# Re-uploading into a tree from a previous run would nest further, so
+# clear it first and make this re-runnable.
+openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" -- \
+  rm -rf /sandbox/owl/scripts
+openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" -- \
+  mkdir -p /sandbox/owl/scripts
 for script in lib-owl.sh clock.sh switch.sh switch-ddil.sh demo-approve.sh audit.sh; do
-  openshell sandbox cp "${OWL_ROOT}/scripts/${script}" \
-    "${SANDBOX}:/sandbox/owl/scripts/${script}" 2>/dev/null \
-    || openshell sandbox upload "${OWL_ROOT}/scripts/${script}" \
-         "${SANDBOX}:/sandbox/owl/scripts/${script}" \
-    || warn "could not upload ${script}; check your openshell version's copy command"
+  openshell sandbox upload "${SANDBOX}" "${OWL_ROOT}/scripts/${script}" \
+    /sandbox/owl/scripts --workspace "${WORKSPACE}" \
+    || die "could not upload ${script} to ${SANDBOX}"
 done
 
 # The scripts need two values and a marker that they are inside the admin
 # sandbox. Written to a file the shell sources, rather than passed on every
 # exec, so the GPUI app can run a bare `scripts/clock.sh start`.
 say "Writing the sandbox environment"
-ENVFILE="$(owl_tmpfile env sandbox)"
+# Named exactly `.env`, in a directory of its own, because upload keeps
+# the local basename and DEST is a directory.
+ENVDIR="${OWL_TMPROOT}/admin-env"; mkdir -p "${ENVDIR}"
+ENVFILE="${ENVDIR}/.env"
 cat > "${ENVFILE}" <<EOF
 # Written by scripts/10-provision-admin-sandbox.sh. Sourced by the demo
 # scripts, which run here rather than on a laptop: the scenario player has
@@ -78,9 +97,12 @@ export KEYCLOAK_HOST='${KEYCLOAK_HOST}'
 export KEYCLOAK_REALM='${KEYCLOAK_REALM}'
 export OWL_ROOT=/sandbox/owl
 EOF
-openshell sandbox cp "${ENVFILE}" "${SANDBOX}:/sandbox/owl/.env" 2>/dev/null \
-  || openshell sandbox upload "${ENVFILE}" "${SANDBOX}:/sandbox/owl/.env" \
-  || warn "could not upload the sandbox environment"
+# --no-git-ignore: upload applies .gitignore filtering by default, and a
+# file called .env is exactly what a .gitignore excludes.
+openshell sandbox upload "${SANDBOX}" "${ENVFILE}" /sandbox/owl \
+  --workspace "${WORKSPACE}" --no-git-ignore \
+  || die "could not upload the sandbox environment; without it every
+  demo-time script dies at 'OWL_ADMIN_TOKEN is not set'"
 rm -f "${ENVFILE}"
 
 cat <<EOF
