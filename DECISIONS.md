@@ -390,3 +390,86 @@ keep a server-side session and hand the browser an opaque id.
   alphabet; the banking demo has A-B-C. `hq` became `diego` as a person,
   while `"approver": "hq"` stays as the *echelon* in the fires tiers --
   those were always two different things sharing a spelling.
+
+## 6. Open: how a remote approver actually approves
+
+Not decided. Written down because the question has a good answer and the
+scene currently ducks it.
+
+Celia and Diego hold **no `openshell-user` role**. They are not OpenShell
+users at all: they authenticate straight to Keycloak through the
+`owl-console` public client, have no workspace and no sandbox. That is
+deliberate, and it is also a statement about geography. Bruno and Amaya
+are forward, next to the compute -- a truck with a small OpenShift in
+it. Celia and Diego are rear, on whatever link they have.
+
+That split is why the GPUI app takes Bruno and the operator controls
+while approval stays in the browser. The app authenticates through
+`openshell-sdk`, which works only for identities the gateway knows; it
+cannot authenticate someone who deliberately has no OpenShell identity.
+Two surfaces, and the echelon boundary is visible on screen rather than
+being a role-switch inside one window.
+
+### The problem that leaves
+
+A rear approver on a thin link is the normal case, not the exception.
+Real practice has four answers and only the first is the one people
+picture:
+
+1. **Voice over the net.** Request goes up, authority comes back
+   verbally, somebody logs it.
+2. **Delegated authority, granted in advance** -- this target set, this
+   box, up to this collateral tier, for this window. The main answer to
+   latency: you do not ask at the moment of need, you were already
+   cleared.
+3. **Pre-cleared targets**, worked through in planning, so execution
+   confirms that conditions still hold rather than seeking fresh
+   approval.
+4. **Procedural control when positive control fails** -- no-fire areas,
+   restricted-fire areas, a coordination line. Geometry and rule, nobody
+   in the loop. This is the DDIL fallback.
+
+### Why a human relay is not acceptable here
+
+If Celia says "approved" on voice and someone forward types it in, the
+audit trail records **Bruno** approving. That is exactly the failure
+this demo exists to show: the signature says one thing and the authority
+came from somewhere else. A human relay launders authority, and OWL
+would be demonstrating the problem rather than the control.
+
+So any escape hatch has to carry Celia's authority across the voice
+channel explicitly, and land in the trail as hers.
+
+### The shape to build, in order
+
+1. **Browser approval.** What the console does today, and the baseline.
+2. **An out-of-band authorization code.** Celia reads a short code aloud;
+   Bruno enters it. `approve_fire_request` takes the code, checks it was
+   issued to a holder of the role that this CDE tier requires, and the
+   audit row records three things rather than one: the **approver**
+   (celia, the authority), who **entered** it (bruno, the channel), and
+   the **method** (out-of-band). For this to mean anything the code must
+   be bound to one `request_id`, short-lived, and single-use -- otherwise
+   it is a bearer token Bruno can replay.
+3. **Delegation as a first-class, audited act.** Celia delegates tier 1-2
+   to Bruno, bounded by TAI and time window. The delegation is itself a
+   call carrying her identity, and later approvals say "under delegated
+   authority" and name it.
+
+State the limit honestly when demonstrating (2): a code read aloud is a
+shared secret over an unauthenticated channel. It proves possession, not
+identity. In the real world Celia's *voice* is part of the
+authentication, and the code binds that recognition to a specific
+request -- it does not replace it.
+
+### Where it belongs in the scene
+
+The `ddil` switch is the natural home. Today it only cuts SENTINEL off
+from fusion, and the visible effect is track ages climbing. The sharper
+version is losing the link to rear and asking what Bruno is still
+allowed to do -- which is the question an audience actually has.
+
+`"approver": "hq"` in the seed is already an echelon rather than a
+person, and `evaluate_target_area` derives the approver role from the
+CDE tier, so authority is modelled positionally already. Delegation is a
+move between echelons, not a special case bolted on.

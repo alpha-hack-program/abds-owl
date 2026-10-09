@@ -271,6 +271,53 @@ keycloak_apply_client_scopes() {
   printf '    owl-claims attached to %s clients\n' "${n}"
 }
 
+# One MCP tool call, with the handshake the servers require.
+#
+#   mcp_tool_call <server> <bearer-token> <tool> <json-args>
+#
+# OWL's MCP servers are STATEFUL. A bare tools/call is answered
+# "Unexpected message, expect initialize request" -- so every call needs
+# initialize first, the mcp-session-id read off the response headers,
+# and a notifications/initialized before the tool itself. Upstream's
+# servers run stateless and their one-shot curl recipe does not
+# transfer.
+#
+# The reply is an SSE frame, so the JSON-RPC object is on a `data:`
+# line. Prints the tool's text content, or dies with the error.
+mcp_tool_call() {
+  local server="$1" token="$2" tool="$3" args="${4:-\{\}}"
+  need curl jq
+  local url="http://${server}.${OPENSHELL_NAMESPACE}.svc.cluster.local:8000/mcp"
+  local hdrs; hdrs="$(owl_tmpfile txt mcp-headers)"
+  local auth="Authorization: Bearer ${token}"
+  local ct='Content-Type: application/json'
+  local ac='Accept: application/json, text/event-stream'
+
+  curl -sS --max-time 30 -D "${hdrs}" -o /dev/null -X POST "${url}" \
+    -H "${auth}" -H "${ct}" -H "${ac}" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"owl-scripts","version":"0.1.0"}}}' \
+    || die "cannot reach ${server}"
+  local session
+  session="$(sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d:[[:space:]]*//p' "${hdrs}" | tr -d '\r' | head -1)"
+  [[ -n "${session}" ]] || die "${server} returned no mcp-session-id"
+
+  curl -sS --max-time 30 -o /dev/null -X POST "${url}" \
+    -H "${auth}" -H "${ct}" -H "${ac}" -H "Mcp-Session-Id: ${session}" \
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+  local body
+  body="$(curl -sS --max-time 60 -X POST "${url}" \
+    -H "${auth}" -H "${ct}" -H "${ac}" -H "Mcp-Session-Id: ${session}" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"${tool}\",\"arguments\":${args}}}")"
+
+  local rpc
+  rpc="$(printf '%s\n' "${body}" | sed -n 's/^data: //p' | grep '^{' | tail -1)"
+  [[ -n "${rpc}" ]] || die "${server}.${tool} returned no JSON-RPC response: ${body:0:300}"
+  printf '%s\n' "${rpc}" | jq -r '.error // empty' | grep -q . \
+    && die "${server}.${tool} failed: $(printf '%s\n' "${rpc}" | jq -c .error)"
+  printf '%s\n' "${rpc}" | jq -r '.result.content[0].text // empty'
+}
+
 # The scenario player's admin API.
 #
 # Cluster-internal: the player has no Route, because nothing an agent can
