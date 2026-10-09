@@ -172,10 +172,17 @@ case "${1:-whoami}" in
 
   agent)
     need openshell
-    local_agent="${OWL_AGENT:-claude-code}"
-    [[ "${local_agent}" == "codex" ]] && binary=codex || binary=claude
-    say "${PERSONA}'s agent (${binary}) in ${OWL_SANDBOX}"
-    exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" -- "${binary}"
+    # resolve_agent picks the harness and its endpoint; agent_env turns
+    # that into --env flags. Without them the harness targets its
+    # vendor's public endpoint, which the sandbox policy does not allow,
+    # and the agent simply hangs -- no error, just silence until it gives
+    # up. The credential arrives separately, from the attached provider.
+    resolve_agent plain
+    agent_env
+    [[ "${AGENT_RECIPE}" == "codex" ]] && binary=codex || binary=claude
+    say "${PERSONA}'s agent (${binary}) in ${OWL_SANDBOX} against ${AGENT_BASE_URL:-the vendor default}"
+    exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" \
+      "${AGENT_ENV[@]}" -- "${binary}"
     ;;
 
   run)

@@ -135,6 +135,21 @@ fi
 say "Re-creating the agent's LLM provider"
 create_agent_provider "${WORKSPACE}"
 
+# Everything the sandbox needs is attached AT CREATION: all three
+# providers, the policy, and the MCP config. A sandbox created without a
+# policy sits rejected as ConfigurationInvalid on 0.1.2, and --upload
+# does not re-apply to an existing sandbox -- so there is no second
+# chance for any of it.
+#
+# The standing orders are NOT uploaded: they are baked into the image as
+# /sandbox/AGENTS.md, because --upload cannot overwrite a file that
+# already exists and the base image ships both AGENTS.md and a CLAUDE.md
+# symlink to it. See images/staff-sandbox/Containerfile.
+#
+# No `provider attach` afterwards. It is redundant when the provider is
+# already named here, and re-attaching rotates the attachment -- which
+# regenerates the credential placeholder and would invalidate the one
+# substitute_token is about to write into the MCP config.
 say "Creating the audited sandbox"
 openshell sandbox create \
   --name "${SANDBOX}" \
@@ -144,16 +159,7 @@ openshell sandbox create \
   --policy "${POLICY}" \
   --from "${AGENT_IMAGE}" \
   --upload "${MCP_CONFIG}:${MCP_PATH}" \
-  # The standing orders are NOT uploaded: they are baked into the sandbox
-  # image as /sandbox/AGENTS.md. `--upload` cannot overwrite a file that
-  # already exists, and the base image ships both AGENTS.md and a
-  # CLAUDE.md symlink to it, so this could never have worked. See
-  # images/staff-sandbox/Containerfile.
   --workspace "${WORKSPACE}" --detach || true
-
-for provider in "owl-${USER_ID}" owl-llm owl-session-auditor; do
-  openshell sandbox provider attach "${SANDBOX}" "${provider}" --workspace "${WORKSPACE}" || true
-done
 
 say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"

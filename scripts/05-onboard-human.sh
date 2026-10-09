@@ -126,10 +126,11 @@ openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
 # Harmless no-ops if already attached; the fallback for a sandbox that
 # predates this script, where `sandbox create || true` silently did nothing
 # and would have left the agent with no credentials at all.
-openshell sandbox provider attach "${SANDBOX}" "owl-${USER_ID}" \
-  --workspace "${WORKSPACE}" || true
-openshell sandbox provider attach "${SANDBOX}" owl-llm \
-  --workspace "${WORKSPACE}" || true
+# No `provider attach` here. Both providers are named in CREATE_ARGS
+# above, so this was redundant -- and re-attaching rotates the
+# attachment, which regenerates the credential placeholder and would
+# invalidate the one substitute_token is about to write into the MCP
+# config.
 
 say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"

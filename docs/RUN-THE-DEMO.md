@@ -560,8 +560,8 @@ SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh
 **Did it land?**
 
 ```bash
-scripts/persona.sh sentinel -- openshell sandbox logs sentinel-tf1 \
-  --workspace sentinel --tail 20
+scripts/persona.sh sentinel -- openshell sandbox exec -n sentinel-tf1 \
+  --workspace sentinel -- tail -n 20 /sandbox/sentinel-runner.log
 ```
 
 You want to see the runner **polling** — a line per cycle, no alert yet,
@@ -811,8 +811,8 @@ scripts/persona.sh admin run scripts/clock.sh set 05:33Z
 Watch the pre-filter while it happens:
 
 ```bash
-scripts/persona.sh sentinel -- openshell sandbox logs sentinel-tf1 \
-  --workspace sentinel -f
+scripts/persona.sh sentinel -- openshell sandbox exec -n sentinel-tf1 \
+  --workspace sentinel -- tail -f /sandbox/sentinel-runner.log
 ```
 
 **Say:**

@@ -329,6 +329,11 @@ resolve_agent() {
       # The credential is keyed by its ENV VAR name, not the profile's
       # credential name. See create_agent_provider.
       AGENT_CRED_ENV=ANTHROPIC_AUTH_TOKEN
+      # Non-secret, delivered as provider CONFIG rather than --env, so
+      # the sandbox has them however it is entered.
+      AGENT_CFG_BASE_ENV=ANTHROPIC_BASE_URL
+      AGENT_CFG_MODEL_ENV=ANTHROPIC_MODEL
+      AGENT_MODEL="${ANTHROPIC_MODEL:-}"
       AGENT_API_KEY="${ANTHROPIC_API_KEY:-}"
       AGENT_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
       AGENT_RECIPE=claude-code
@@ -342,6 +347,9 @@ resolve_agent() {
       AGENT_PROFILE=byo-codex-profile.yaml
       AGENT_PROFILE_ID=owl-byo-codex
       AGENT_CRED_ENV=OPENAI_API_KEY
+      AGENT_CFG_BASE_ENV=OPENAI_BASE_URL
+      AGENT_CFG_MODEL_ENV=OPENAI_MODEL
+      AGENT_MODEL="${CODEX_MODEL:-${OPENAI_MODEL:-}}"
       AGENT_API_KEY="${CODEX_API_KEY:-${OPENAI_API_KEY:-}}"
       # Codex needs the OpenAI *Responses* API, which is usually a
       # different endpoint from the Chat Completions one. See
@@ -400,12 +408,37 @@ create_agent_provider() {
   render_profile "${OWL_ROOT}/providers/${AGENT_PROFILE}" "${rendered}" \
     "${AGENT_LLM_HOST}" "${AGENT_LLM_PORT}"
   profile_apply "${rendered}" "${workspace}"
-  openshell provider create \
-    --name owl-llm \
-    --type "${AGENT_PROFILE_ID}" \
-    --credential "${AGENT_CRED_ENV}=${AGENT_API_KEY}" \
-    --workspace "${workspace}" || true
+  local create=(
+    --name owl-llm
+    --type "${AGENT_PROFILE_ID}"
+    --credential "${AGENT_CRED_ENV}=${AGENT_API_KEY}"
+    --workspace "${workspace}"
+  )
+  # The base URL and model are NOT passed here. `--config` registers them
+  # on the provider -- `provider list` duly shows CONFIG_KEYS 2 -- but
+  # they are not injected into the sandbox environment, confirmed live:
+  # the sandbox still saw an empty ANTHROPIC_BASE_URL. They are non-secret
+  # settings and go in as `--env` at exec time, which is what upstream
+  # does too (openshell-demos scripts/15, "base URL/model are non-secret
+  # config, passed via --env at exec"). See agent_env below.
+  openshell provider create "${create[@]}" || true
   rm -f "${rendered}"
+}
+
+# The non-secret settings an agent harness needs at exec time.
+#
+# Without a base URL Claude Code and codex-cli target their vendor's
+# public endpoint, which the sandbox policy does not allow, and the only
+# symptom is the agent hanging until it times out -- confirmed live, at
+# 180s, with no error from the harness at all.
+#
+# Usage: `openshell sandbox exec ... "${AGENT_ENV[@]}" -- claude`
+agent_env() {
+  AGENT_ENV=()
+  [[ -z "${AGENT_BASE_URL:-}" ]] \
+    || AGENT_ENV+=(--env "${AGENT_CFG_BASE_ENV}=${AGENT_BASE_URL}")
+  [[ -z "${AGENT_MODEL:-}" ]] \
+    || AGENT_ENV+=(--env "${AGENT_CFG_MODEL_ENV}=${AGENT_MODEL}")
 }
 
 # Substitute every placeholder a provider profile can carry.

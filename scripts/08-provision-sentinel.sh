@@ -105,9 +105,27 @@ say "Sandbox policy"
 grep -E '^  allow_|^    - /run/' "${POLICY}" | sed 's/^/    /'
 
 say "Creating sandbox ${SANDBOX}"
+# SENTINEL needs a model credential as well as an OWL one. Its whole
+# shape is "wake a model when the pre-filter matches", and without this
+# the sandbox has only owl-sentinel attached, so `claude -p` has nothing
+# to authenticate with. OWL_SENTINEL_DRY_RUN hides that completely --
+# the dry run logs the invocation it would have made and never tries --
+# which is why this went unnoticed until the first non-dry run.
+#
+# Two providers, same reasoning as the humans in 05: one says which
+# model the sandbox may talk to, the other whose authority it carries
+# into OWL.
+# resolve_agent first: create_agent_provider reads AGENT_PROFILE,
+# AGENT_PROFILE_ID and AGENT_API_KEY from it, and without it the script
+# dies with "AGENT_PROFILE: unbound variable" after the sandbox message
+# has already printed.
+resolve_agent plain
+create_agent_provider "${WORKSPACE}"
+
 CREATE_ARGS=(
   --name "${SANDBOX}"
   --provider owl-sentinel
+  --provider owl-llm
   --policy "${POLICY}"
   # Into /sandbox, which is writable. /app is read_only in the policy, so
   # uploading there failed with "ssh tar extract exited with status 2" --
@@ -121,7 +139,9 @@ CREATE_ARGS=(
 # The image carries owl-sentinel-runner as well as the agent harness.
 [[ -z "${SENTINEL_IMAGE:-}" ]] || CREATE_ARGS+=(--from "${SENTINEL_IMAGE}")
 openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
-openshell sandbox provider attach "${SANDBOX}" owl-sentinel --workspace "${WORKSPACE}" || true
+# No `provider attach` here: owl-sentinel and owl-llm are both named in
+# CREATE_ARGS, and re-attaching would rotate the placeholder that
+# substitute_token is about to write.
 
 say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/mcp.json
@@ -180,6 +200,11 @@ EXEC_ENV=(
 [[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
   && EXEC_ENV+=(--env "OWL_SENTINEL_DRY_RUN=${OWL_SENTINEL_DRY_RUN}")
 
+# The harness settings, so `claude -p` has somewhere to send the request
+# when a CCIR match wakes it. resolve_agent above populated them.
+agent_env
+EXEC_ENV+=("${AGENT_ENV[@]}")
+
 openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
   --no-login-shell "${EXEC_ENV[@]}" -- \
   sh -c "OWL_SENTINEL_TOKEN=\"\$OWL_ACCESS_TOKEN\" \
@@ -187,4 +212,6 @@ openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
 
 say "Runner log: ${RUNNER_LOG} (inside the sandbox)"
 
-printf '    follow it: openshell sandbox logs %s --workspace %s -f\n' "${SANDBOX}" "${WORKSPACE}"
+printf '    follow it: scripts/persona.sh sentinel -- openshell sandbox exec \\\n'
+printf '                 -n %s --workspace %s -- tail -f %s\n' \
+  "${SANDBOX}" "${WORKSPACE}" "${RUNNER_LOG}"

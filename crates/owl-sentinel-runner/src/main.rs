@@ -164,6 +164,22 @@ impl ClaudeInvoker {
             .await
             .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", self.prompt_path))?;
 
+        // Which MCP tools the harness may call, read off the MCP config
+        // rather than written down a second time.
+        //
+        // `OWL_SENTINEL_ALLOWED_TOOLS` overrides, for the case this does
+        // not anticipate.
+        let allowed = match std::env::var("OWL_SENTINEL_ALLOWED_TOOLS") {
+            Ok(explicit) if !explicit.trim().is_empty() => explicit,
+            _ => {
+                let raw = tokio::fs::read_to_string(&self.mcp_config)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", self.mcp_config))?;
+                tools_from_mcp_config(&raw)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", self.mcp_config))?
+            }
+        };
+
         let mut cmd = tokio::process::Command::new(&self.binary);
         cmd.arg("-p")
             .arg(&task)
@@ -174,8 +190,9 @@ impl ClaudeInvoker {
             // The model may read and alert. It may not touch the filesystem
             // or run commands; the sandbox policy says so too, and this says
             // it again where the model can see it.
+            // Derived from the MCP config, never written out twice.
             .arg("--allowed-tools")
-            .arg("mcp__fusion,mcp__j2_intel,mcp__j3_ops,mcp__j4_logistics,mcp__maneuver")
+            .arg(&allowed)
             .kill_on_drop(true);
 
         let output = tokio::time::timeout(self.timeout, cmd.output())
@@ -196,6 +213,42 @@ impl ClaudeInvoker {
         );
         Ok(())
     }
+}
+
+/// The `--allowed-tools` value for an MCP config.
+///
+/// Derived rather than written down, because writing it down is what
+/// broke it. The list used to be a literal spelling the servers
+/// `j3_ops`, while the real tool is `mcp__j3-ops__raise_alert`:
+/// `render_mcp_config` keys each server by its Service name with the
+/// `mcp-` prefix stripped, so the hyphen stays.
+///
+/// It failed in the worst possible way. `fusion` and `maneuver` have no
+/// hyphen, so they matched; the model read tracks, blue forces and force
+/// ratios, looked entirely healthy, and then could not file the alert --
+/// "Claude requested permissions to use mcp__j3-ops__raise_alert, but
+/// you haven't granted it yet". Two copies of one list in different
+/// spellings. Now there is one copy, and it is the one the harness is
+/// actually given.
+///
+/// Split from the file and the environment so a test can exercise it
+/// without either: test threads share one process, so reading or writing
+/// the environment in one races every other test.
+fn tools_from_mcp_config(raw: &str) -> anyhow::Result<String> {
+    let config: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| anyhow::anyhow!("not JSON: {e}"))?;
+    let servers = config
+        .get("mcpServers")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| anyhow::anyhow!("no mcpServers object"))?;
+    if servers.is_empty() {
+        anyhow::bail!("lists no MCP servers");
+    }
+    Ok(servers
+        .keys()
+        .map(|name| format!("mcp__{name}"))
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 #[cfg(test)]
@@ -231,5 +284,36 @@ mod tests {
             ..base.clone()
         };
         assert_ne!(alert_key(&base), alert_key(&other));
+    }
+
+    /// The regression this exists for: a hyphenated server name must
+    /// stay hyphenated, or the harness refuses the tool and SENTINEL can
+    /// read the whole picture and still not file an alert.
+    #[test]
+    fn hyphenated_server_names_survive() {
+        let config = r#"{"mcpServers":{
+            "fusion":{},"j2-intel":{},"j3-ops":{},"j4-logistics":{},"maneuver":{}
+        }}"#;
+        let allowed = super::tools_from_mcp_config(config).expect("a tool list");
+        let mut names: Vec<&str> = allowed.split(',').collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "mcp__fusion",
+                "mcp__j2-intel",
+                "mcp__j3-ops",
+                "mcp__j4-logistics",
+                "mcp__maneuver"
+            ]
+        );
+        assert!(!allowed.contains("j3_ops"), "the hyphen was lost: {allowed}");
+    }
+
+    #[test]
+    fn a_config_with_no_servers_is_an_error() {
+        assert!(super::tools_from_mcp_config(r#"{"mcpServers":{}}"#).is_err());
+        assert!(super::tools_from_mcp_config(r#"{"other":1}"#).is_err());
+        assert!(super::tools_from_mcp_config("not json").is_err());
     }
 }
