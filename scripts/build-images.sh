@@ -10,7 +10,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
 REGISTRY="${OWL_IMAGE_REGISTRY:-quay.io}"
 REPOSITORY="${OWL_IMAGE_REPOSITORY:-alpha-hack-program/abds-owl}"
-TAG="${OWL_IMAGE_TAG:-0.1.0}"
+# Default must track helm/owl/values.yaml's image.tag. They drifted once
+# -- this said 0.1.0 while the chart deployed 0.1.2 -- and the only
+# reason it did not bite is that .env sets OWL_IMAGE_TAG explicitly.
+# Anyone building without .env would have pushed to the wrong tag.
+TAG="${OWL_IMAGE_TAG:-0.1.2}"
 
 if command -v podman >/dev/null 2>&1; then ENGINE=podman
 elif command -v docker >/dev/null 2>&1; then ENGINE=docker

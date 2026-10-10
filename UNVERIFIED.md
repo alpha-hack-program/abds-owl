@@ -146,12 +146,28 @@ needs anything beyond `ca-certificates` for a rustls binary, and the
 dummy-crate caching layer's guess about which crates are libraries and
 which are binaries.
 
-### 2. Postgres — **`PgStore` has never touched a database**
+### 2. Postgres — **`PgStore` works; the migrations ran**
 
-`migrations/0001_owl_schemas.sql` has never been applied and `crates/owl-core/src/pg.rs`
-has never run a query. Every test uses `MemStore`.
+Updated 2026-10-09, on sandbox341. `owl-scenario-player` logs `using
+postgres`, `_sqlx_migrations` exists, and all seven schemas are present:
+`fires fusion j2 j3 j4 maneuver shared`. The audit trail is read back
+through `GET /audit` from the admin sandbox and has carried every call
+made since -- ALLOWED rows, `FORBIDDEN_ROLE` refusals, `LEAK_RISK` and
+`EXPIRED_INFEASIBLE` -- so writes, reads and the scenario-time column
+are all exercised.
 
-Likely first failures:
+What is still NOT exercised: the acceptance suite against `Store::Pg`.
+Every test still uses `MemStore`, so the two backends have never been
+compared on the same assertions. That is the remaining item here, and
+it is the one that would catch a behavioural difference rather than a
+connection failure.
+
+Note the clock column `EXTRACT(EPOCH FROM (now() - set_at))` IS now
+exercised: the scene has been set to 05:33Z and 06:10Z repeatedly and
+`now()` came back correct each time.
+
+The original worries, kept because they were reasonable and only some
+of them were wrong:
 
 - Column type mismatches between the SQL and the `try_get::<T, _>` calls,
   especially `jsonb` → `serde_json::Value` and `text[]` → `Vec<String>`.
