@@ -280,6 +280,40 @@ Two more found the same way, after the first pass:
 - Node kernel is `5.14.0-687.48.1.el9_8`. Landlock enforcement still
   unconfirmed; `/sys/kernel/security/lsm` is not readable from a pod.
 
+**Deployed and verified, 2026-10-11:**
+
+- **Keycloak now has a database.** It ran on in-memory H2, so any restart
+  wiped every realm -- which made enabling a feature flag a one-way door
+  and put the banking demo's `openshell` realm at risk of being destroyed
+  for OWL's benefit. `keycloak/keycloak-postgres.yaml` (PVC-backed) and a
+  `db:` block on the CR. `scripts/01` creates the credential and waits for
+  the database before applying the CR, because a Keycloak that cannot
+  reach its database CrashLoopBackOffs rather than waiting.
+- **RHBK 26.6.7 runs with `spiffe:v1` enabled.** Confirmed in the startup
+  log: `Preview features enabled: spiffe:v1`.
+- **SPIRE issues SENTINEL's SVID.** Three agents attested under
+  `k8s_psat`; `spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1` is registered
+  with a `k8s:pod-uid` selector resolved by the controller manager from
+  our own pod label, and a 600s JWT TTL.
+- **Keycloak accepts the whole corrected configuration.** The identity
+  provider is live with `providerId: spiffe`, `types: [CLIENT_ASSERTION]`,
+  `trustDomain: spiffe://esp.owl`; the client is `federated-jwt` carrying
+  `jwt.credential.issuer` and `jwt.credential.sub`. Every string §3a
+  corrected is now confirmed against a running server rather than against
+  upstream source.
+
+**Known broken by the migration, and expected:**
+
+- Both realms were re-imported from source, so their signing keys are new
+  and every stored offline refresh token is void. **Every persona needs
+  re-onboarding** (`scripts/05`, `scripts/headless-login.sh`), and the
+  banking demo's owner needs to do the same for theirs.
+- The banking realm was restored from
+  `../openshell-demos/demos/keycloak-oidc/keycloak/realm-export.json`
+  with its three placeholders rendered from the pre-migration backup in
+  `~/.local/state/abds-owl/keycloak-backup-*`, including the openclaw
+  proxy's original client secret.
+
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
 3. `federation.bundleEndpoint` key path against the actual SPIRE chart --

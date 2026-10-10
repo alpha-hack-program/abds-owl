@@ -1,0 +1,100 @@
+# Postgres for Keycloak.
+#
+# WHY THIS EXISTS, and it is not a nicety.
+#
+# The Keycloak CR shipped with no `db:` block, which means H2 held in the
+# server process's memory. Every restart of keycloak-0 -- a node drain, an
+# OOM, an automatic operator upgrade from the Subscription, or simply
+# changing a field on the CR -- wiped every realm with no warning.
+#
+# That made enabling a feature flag a one-way door. It also put the
+# `keycloak-oidc` banking demo's `openshell` realm at risk, which shares
+# this Keycloak and which OWL is told never to touch: a restart for OWL's
+# benefit would have destroyed someone else's demo along with it.
+#
+# Users and offline refresh tokens are the part that hurts. Realms can be
+# re-imported from source; a human's stored OpenShell credential cannot,
+# so every persona has to be onboarded again.
+#
+# The PVC is what makes it worth having. `emptyDir` would survive a
+# Keycloak restart but not a pod reschedule, which is the case that
+# actually bites on a cluster that drains nodes.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: keycloak-postgres
+  namespace: keycloak
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak-postgres
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak-postgres
+spec:
+  replicas: 1
+  strategy:
+    # One writer, one volume: never run two against the same PVC.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: keycloak-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: keycloak-postgres
+    spec:
+      containers:
+        - name: postgresql
+          image: registry.redhat.io/rhel9/postgresql-16:latest
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          env:
+            - name: POSTGRESQL_DATABASE
+              value: keycloak
+            - name: POSTGRESQL_USER
+              valueFrom:
+                secretKeyRef: { name: keycloak-db, key: username }
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: keycloak-db, key: password }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "keycloak"]
+            initialDelaySeconds: 5
+          livenessProbe:
+            tcpSocket: { port: postgresql }
+            initialDelaySeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/pgsql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: keycloak-postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-postgres
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak-postgres
+spec:
+  selector:
+    app.kubernetes.io/name: keycloak-postgres
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql

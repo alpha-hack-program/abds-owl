@@ -87,20 +87,21 @@ spec:
       secret:
         name: spire-bundle-ca
   #
-  # NO DATABASE IS CONFIGURED, so this runs on ephemeral in-memory H2.
+  # A REAL DATABASE. See keycloak/keycloak-postgres.yaml for why.
   #
-  # Any restart of keycloak-0 -- a node drain, an OOM, or an automatic
-  # operator upgrade from the Subscription above -- wipes the entire
-  # `openshell` realm with no warning. That breaks every workspace
-  # membership and every stored refresh token, and the only way back is to
-  # re-import the realm and re-run onboarding for every human.
+  # This used to be commented out, and the comment said a restart "wipes
+  # the entire realm with no warning" -- which was true, and meant that
+  # changing any field on this CR destroyed both OWL's realm and the
+  # banking demo's. Enabling a feature flag was a one-way door.
   #
-  # Fine for a demo you are watching. For anything left running, add a real
-  # db: block pointing at a persistent Postgres. This is upstream's warning
-  # and it is worth repeating.
-  #
-  # db:
-  #   vendor: postgres
-  #   host: keycloak-postgres
-  #   usernameSecret: { name: keycloak-db, key: username }
-  #   passwordSecret: { name: keycloak-db, key: password }
+  # scripts/01 creates the `keycloak-db` secret and applies the Postgres
+  # before this CR, because the operator will start Keycloak as soon as it
+  # sees the db block and a Keycloak that cannot reach its database
+  # CrashLoopBackOffs rather than waiting.
+  db:
+    vendor: postgres
+    host: keycloak-postgres
+    port: 5432
+    database: keycloak
+    usernameSecret: { name: keycloak-db, key: username }
+    passwordSecret: { name: keycloak-db, key: password }

@@ -21,6 +21,24 @@ CONSOLE_HOST="${OWL_CONSOLE_HOST:-owl-console-${OPENSHELL_NAMESPACE}.${APPS}}"
 if [[ -z "${KEYCLOAK_SKIP_DEPLOY:-}" ]]; then
   say "Deploying the rhbk-operator and a Keycloak instance"
   warn "Uses the rhbk-operator package from Red Hat Operators, NOT the community keycloak-operator."
+
+  # Postgres FIRST, and its secret before that. The operator starts
+  # Keycloak as soon as the CR names a database, and a Keycloak that
+  # cannot reach one CrashLoopBackOffs instead of waiting.
+  oc get ns keycloak >/dev/null 2>&1 || oc create ns keycloak
+  if ! oc -n keycloak get secret keycloak-db >/dev/null 2>&1; then
+    say "Generating the Keycloak database credential"
+    oc -n keycloak create secret generic keycloak-db \
+      --from-literal=username=keycloak \
+      --from-literal=password="$(openssl rand -hex 24)"
+  else
+    say "Reusing the existing keycloak-db secret"
+  fi
+  oc apply -f "${OWL_ROOT}/keycloak/keycloak-postgres.yaml"
+  say "Waiting for the Keycloak database"
+  oc -n keycloak rollout status deployment/keycloak-postgres --timeout=5m \
+    || die "keycloak-postgres did not become ready; Keycloak will not start without it"
+
   sed "s|<cluster-apps-domain>|${APPS}|g" \
     "${OWL_ROOT}/keycloak/keycloak-instance.yaml" | oc apply -f -
 
