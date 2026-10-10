@@ -479,3 +479,114 @@ fn only_the_two_sandbox_identities_can_reach_openshell() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// The SPIFFE identity is written out in three places that cannot see each
+// other: the realm export, the registration script, and the provider
+// profile. Every one of them has to say the same thing, and a mismatch
+// does not fail loudly -- SPIRE issues an SVID nobody asked for, or
+// Keycloak rejects an assertion for an issuer it does not know, and
+// neither names the real cause. See docs/SPIFFE.md.
+
+const REGISTER_SH: &str = include_str!("../../../scripts/07-register-spire-entries.sh");
+const SPIFFE_PROFILE: &str = include_str!("../../../providers/sentinel-spiffe-profile.yaml");
+
+/// The SPIFFE ID the realm expects the assertion's `sub` to carry.
+fn realm_spiffe_sub() -> String {
+    realm()["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-sentinel-tf1")
+        .unwrap()["attributes"]["jwt.credential.sub"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_registration_script_builds_the_spiffe_id_the_realm_expects() {
+    // scripts/07 composes the ID from environment variables; this checks
+    // the SHAPE it composes, against the realm's literal string, using the
+    // documented defaults (esp.owl, owl).
+    assert!(
+        REGISTER_SH.contains(
+            r#"SPIFFE_ID="spiffe://${TRUST_DOMAIN}/ns/${OPENSHELL_NAMESPACE}/sandbox/sentinel-tf1""#
+        ),
+        "scripts/07 no longer composes the SPIFFE ID the way this test \
+         assumes; check it against the realm's jwt.credential.sub"
+    );
+    assert_eq!(
+        realm_spiffe_sub(),
+        "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1",
+        "the realm and scripts/07 disagree about SENTINEL's SPIFFE ID"
+    );
+}
+
+#[test]
+fn the_registration_script_will_not_run_on_namespace_and_service_account_alone() {
+    // Every sandbox in the namespace shares the service account, so those
+    // two selectors identify "some OWL sandbox" and nothing more. Without a
+    // third, Amaya's sandbox would receive SENTINEL's identity and could
+    // raise alerts, with nothing appearing to be wrong.
+    assert!(
+        REGISTER_SH.contains("OWL_SENTINEL_POD_SELECTOR"),
+        "scripts/07 must require a pod-level selector"
+    );
+    let guard = REGISTER_SH
+        .find("OWL_SENTINEL_POD_SELECTOR is unset")
+        .expect("scripts/07 must refuse, not warn, when the selector is missing");
+    let create = REGISTER_SH
+        .find("spire-server entry create")
+        .expect("scripts/07 creates an entry");
+    assert!(guard < create, "the refusal must come before the entry is created");
+}
+
+#[test]
+fn the_provider_profile_asks_for_the_assertion_keycloak_accepts() {
+    // Both strings are upstream's, from
+    // keycloak-playground/federated-client-authentication/spiffe: the
+    // client_assertion_type the token endpoint matches on, and an SVID
+    // audience equal to the realm URL, which is what its fetch-jwt-svid.sh
+    // asks SPIRE to mint.
+    assert!(
+        SPIFFE_PROFILE
+            .contains("client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-spiffe"),
+        "the profile must use the SPIFFE client assertion type, not jwt-bearer"
+    );
+    assert!(
+        SPIFFE_PROFILE
+            .contains(r#"jwt_svid_audience: "https://<keycloak-host>/realms/<realm>""#),
+        "jwt_svid_audience must be the realm URL"
+    );
+    // An SVID minted for one audience and presented to another is refused,
+    // and the message names neither.
+    let aud = SPIFFE_PROFILE
+        .lines()
+        .find(|l| l.trim_start().starts_with("audience:"))
+        .expect("the profile sets an audience");
+    let svid_aud = SPIFFE_PROFILE
+        .lines()
+        .find(|l| l.trim_start().starts_with("jwt_svid_audience:"))
+        .expect("the profile sets jwt_svid_audience");
+    assert_eq!(
+        aud.split_once(':').unwrap().1.trim(),
+        svid_aud.split_once(':').unwrap().1.trim(),
+        "audience and jwt_svid_audience must match"
+    );
+}
+
+#[test]
+fn the_fallback_and_the_spiffe_client_are_the_same_client() {
+    // SENTINEL_AUTH switches between them by OVERWRITING the client in
+    // Keycloak. Different client ids would leave two clients, one of them
+    // stale, and the roles would silently come from whichever the provider
+    // profile happened to name.
+    const FALLBACK: &str = include_str!("../../../keycloak/realm-sentinel-client-secret.json");
+    let fallback: serde_json::Value = serde_json::from_str(FALLBACK).unwrap();
+    assert_eq!(fallback["clients"][0]["clientId"], "owl-sentinel-tf1");
+    assert!(
+        realm_spiffe_sub().ends_with("/sandbox/sentinel-tf1"),
+        "the SPIFFE path and the fallback must describe the same sandbox"
+    );
+}

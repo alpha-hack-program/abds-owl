@@ -39,7 +39,19 @@ SPIRE attests the pod: namespace, service account, image
 ```
 
 The agent process never sees the SVID or the token. The sandbox policy denies
-it `/run/spiffe` and `/run/spire`; the injection happens outside it.
+it `/run/spiffe` and `/run/spire` -- by omission, because
+`filesystem_policy` is an allow-list -- and the injection happens outside it.
+
+**With one caveat worth checking on the day.** The policy sets
+`landlock: compatibility: best_effort`. If the node's kernel does not
+enforce Landlock, the denial silently does not happen, and the agent can
+read its own credential -- at which point it can replay it and the "no
+static secret" argument collapses without any error anywhere. One command
+settles it:
+
+```
+scripts/persona.sh sentinel run ls /run/spiffe    # must fail
+```
 
 ## What this buys
 

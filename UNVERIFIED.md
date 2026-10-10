@@ -798,7 +798,7 @@ cluster run.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 236 green.
+1. `cargo test --workspace` — should stay at 240 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

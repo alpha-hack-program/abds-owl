@@ -548,13 +548,66 @@ export OWL_SENTINEL_DRY_RUN=1          # log the model call, do not make it
 scripts/08-provision-sentinel.sh
 ```
 
-For the SPIFFE path (**preview** — read [`SPIFFE.md`](SPIFFE.md) first):
+Then the SPIFFE path, which is the one this design is actually arguing
+for — SENTINEL has no person behind it, so its identity comes from
+attestation and there is no secret anywhere to steal. Read
+[`SPIFFE.md`](SPIFFE.md) first; it is **preview**, deliberately.
+
+**Answer this before anything else.** The whole path rests on one
+feature that a Red Hat build may carry, gate, or omit:
+
+```bash
+oc -n keycloak exec keycloak-0 -- \
+  /opt/keycloak/bin/kc.sh show-config 2>/dev/null | grep -i feature
+# or, once it is running with the CR's features block:
+curl -s https://${KEYCLOAK_HOST}/realms/master/.well-known/openid-configuration \
+  | jq -r '.token_endpoint_auth_methods_supported'
+```
+
+If `spiffe` is unavailable, go to the hedge in
+[`SPIFFE.md`](SPIFFE.md#the-hedge-if-the-preview-is-not-there) — plain
+external-OIDC federated client auth *is* supported in 26.6, and only the
+identity provider's `providerId` and config change.
 
 ```bash
 scripts/06-deploy-spire.sh
-oc -n owl get pods --show-labels       # CONFIRM the selectors before the next step
-scripts/07-register-spire-entries.sh
+
+# CONFIRM the pod selector. scripts/07 refuses without it, and for a
+# reason: every sandbox here shares namespace and service account, so
+# ns+sa alone would hand Amaya's sandbox SENTINEL's identity.
+oc -n owl get pods --show-labels | grep sentinel
+
+OWL_SENTINEL_POD_SELECTOR=k8s:pod-name:<the-pod> \
+  scripts/07-register-spire-entries.sh
+
 SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh
+```
+
+**Did the attestation actually do anything?** Three checks, in order —
+each one fails differently and the error messages do not name the cause:
+
+```bash
+# 1. The agent joined the trust domain at all. (The allowlist named the
+#    wrong service account until 2026-10-11; nothing could attest.)
+oc -n owl-spire logs ds/spire-agent | grep -i 'attest\|svid'
+
+# 2. The entry exists, with THREE selectors.
+oc -n owl-spire exec deployment/spire-server -c spire-server -- \
+  spire-server entry show
+
+# 3. Keycloak fetched the bundle. Without the truststore it cannot, and
+#    every assertion is then rejected for want of a key.
+oc -n keycloak logs keycloak-0 | grep -i 'spiffe\|bundle'
+```
+
+And one the policy claims but `best_effort` may not deliver:
+
+```bash
+# The agent must NOT be able to read its own credential. If Landlock is
+# not enforcing on this kernel, compatibility: best_effort means it
+# silently is not -- and "the agent never sees the SVID" stops being true
+# without anything saying so.
+scripts/persona.sh sentinel run ls /run/spiffe   # must fail
 ```
 
 **Did it land?**
