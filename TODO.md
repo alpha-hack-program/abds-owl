@@ -15,9 +15,53 @@
         2 = the server refused it. Only 2 proves the control
   - [] The metric has never been seen at `owl-audit-collector`; the verdict is
         produced, the OTLP post is unconfirmed (upstream says this fails silently)
+- [] Add keycloak-oidc dashboard
+- [] Add to console the capability of seen which agents are alive (sending heart beat). This is solved in a dashboard so listing should be easy.
+- [] GPUI app that resembles the L&f (adding a night (red) mode)
+- [] GPUI and Web console should refresh live
 
 
  # Questions
 
 - Who generates the data now?
+
+  **Nobody. It is authored, and merely released on the clock.**
+  `seed/scene1-seed.json` holds eight `sensor_events` (E1-E9), each with a
+  scenario timestamp `t`, a sensor, an INT discipline, a position and
+  `pos_err_km`, an observation count, a confidence, a releasability, an
+  optional compartment, and a `store` (`fusion` or `j2`, which is what keeps
+  the HUMINT report out of the fused picture).
+
+  `owl-scenario-player` owns the clock and runs `release_due`: when scenario
+  time passes an event's `t`, the event is written into the store. Tracks
+  work the same way, via `release_at`. Set the clock back and `reset` and the
+  same events release again, identically.
+
+  So there is no sensor simulator, no stochastic process and no live feed --
+  which is exactly what the MQTT item at the top of this list would add.
+
 - How does fusion work to give a fusioned report? time window to fusion?
+
+  **There is no correlation algorithm and no time window.** The three
+  `fused_tracks` are authored in the seed, each with an explicit
+  `associated_reports` list -- T-101 names E1, E2, E5, E6, E7 -- plus `pos`,
+  `heading_deg`, `speed_kmh`, `pid`, `pid_basis` and `as_of`. The association
+  is a decision the seed makes, not one the code derives.
+
+  `docs/scene1-design.md` row 4 says so deliberately: counts come from
+  association so that double counting is visible and preventable (E1 is one
+  of three sightings of the same tanks), and "a real correlation algorithm
+  (gating plus nearest neighbor)" is named as later-phase work.
+
+  Two things ARE computed at read time, in `world.rs`:
+  - `predicted_pos = dead_reckon(pos, heading_deg, speed_kmh, age_min)`,
+    where `age_min = now - as_of`. Position is extrapolated from the last
+    fix at constant heading and speed.
+  - `associated_reports` is filtered to the reports actually released yet,
+    so a track early in the scene honestly cites fewer sources than later.
+
+  And the uncertainty that grows on the map is
+  `uncertainty_km = speed_kmh * (age_min / 60)` (`tools/maneuver.rs`) -- the
+  circle widens at the track's own speed as the fix ages. That is the
+  honesty the display is making visible, and it is the thing the `ddil`
+  switch makes obvious when no new fixes arrive.
