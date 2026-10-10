@@ -25,10 +25,36 @@ pub const INDEX_HTML: &str = include_str!("../static/index.html");
 pub struct Console {
     pub oidc: Arc<oidc::Oidc>,
     pub http: reqwest::Client,
+    /// A second client for the SSE relay, with NO total request timeout.
+    ///
+    /// `Client::timeout` covers reading the body too, and an SSE body never
+    /// ends: the relay was being cut every 30 seconds and the map froze for
+    /// the three seconds it took to reconnect. A read timeout is the right
+    /// shape of limit here — fusion sends a frame a second, so silence means
+    /// a dead link, which is what the DDIL switch is meant to look like.
+    pub stream_http: reqwest::Client,
     /// Base URLs of the six MCP servers, by short name.
     pub servers: Arc<std::collections::BTreeMap<String, String>>,
     /// Fusion's SSE feed, which the map subscribes to.
     pub events_url: String,
+    /// The audit dashboard's graph endpoint: which agents are still beating.
+    pub agents_url: String,
+}
+
+/// Where agent heartbeats come from.
+///
+/// The session auditor pushes them to Thanos and the audit dashboard already
+/// aggregates them, so the console reads that aggregate rather than learning
+/// to speak PromQL. Taking a lookup rather than reading the environment keeps
+/// this testable; `OWL_AUDIT_DASHBOARD_URL` overrides the in-cluster Service.
+pub fn resolve_agents_url(namespace: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let base = get("OWL_AUDIT_DASHBOARD_URL")
+        .map(|raw| raw.trim().trim_end_matches('/').to_string())
+        .filter(|raw| !raw.is_empty())
+        .unwrap_or_else(|| {
+            format!("http://owl-audit-dashboard.{namespace}.svc.cluster.local:8080")
+        });
+    format!("{base}/api/graph")
 }
 
 #[tokio::main]
@@ -51,7 +77,12 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()?,
+        stream_http: reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(30))
+            .build()?,
         events_url: format!("{}/events", servers["mcp-fusion"]),
+        agents_url: resolve_agents_url(&namespace, |k| std::env::var(k).ok()),
         servers: Arc::new(servers),
     };
 
@@ -63,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", get(oidc::logout))
         .route("/api/me", get(proxy::me))
         .route("/api/events", get(proxy::events))
+        .route("/api/agents", get(proxy::agents))
         .route("/api/call/{server}/{tool}", post(proxy::call))
         .with_state(console);
 
@@ -75,4 +107,34 @@ async fn main() -> anyhow::Result<()> {
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No test may read the process environment, so the lookup is injected.
+    #[test]
+    fn the_agents_url_defaults_to_the_in_cluster_dashboard() {
+        assert_eq!(
+            resolve_agents_url("owl", |_| None),
+            "http://owl-audit-dashboard.owl.svc.cluster.local:8080/api/graph"
+        );
+    }
+
+    #[test]
+    fn a_configured_dashboard_wins_and_keeps_one_slash() {
+        let url = resolve_agents_url("owl", |k| {
+            (k == "OWL_AUDIT_DASHBOARD_URL").then(|| "https://dash.example/ ".to_string())
+        });
+        assert_eq!(url, "https://dash.example/api/graph");
+    }
+
+    /// The page polls these; a rename here with none in the HTML is a map
+    /// that stops moving and says nothing.
+    #[test]
+    fn the_page_subscribes_to_the_feed_and_polls_the_heartbeats() {
+        assert!(INDEX_HTML.contains("/api/events"));
+        assert!(INDEX_HTML.contains("/api/agents"));
+    }
 }

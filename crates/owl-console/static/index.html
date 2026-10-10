@@ -63,6 +63,7 @@
   <span class="tagline">Decision advantage at the speed of the battlespace.</span>
   <span class="spacer"></span>
   <span id="clock" class="label">--:--Z</span>
+  <span id="feed" class="label">feed —</span>
   <span id="whoami">not signed in</span>
   <a href="/login"><button id="loginBtn">Sign in</button></a>
   <a href="/logout"><button>Sign out</button></a>
@@ -75,6 +76,7 @@
     <div class="legend">
       <span>■ friendly (blue)</span>
       <span>▲ hostile track (red)</span>
+      <span>✚ last fix, dashed to where it is reckoned to be now</span>
       <span>○ uncertainty / direct-fire envelope</span>
       <span>◆ high-value asset</span>
       <span>⬡ NAI</span>
@@ -112,6 +114,11 @@
       <div id="decideNote" class="label"></div>
       <pre id="out">Sign in to begin.</pre>
     </section>
+
+    <section>
+      <h2>Agents — heartbeat</h2>
+      <div id="agents" class="label">—</div>
+    </section>
   </div>
 </main>
 
@@ -128,6 +135,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
 
 let me = null, graphics = null, blue = [], tracks = new Map(), alerts = new Map();
 let deadline = null, deadlineBasis = '', scenarioNow = null, lastOrderId = null, lastRequestId = null;
+/* A display that has stopped must say so. These drive the header's feed
+   indicator: a map that silently freezes is worse than no map. */
+let lastTickAt = 0, feedTrouble = null;
+const BLUE_REFRESH_MS = 30000, AGENTS_REFRESH_MS = 10000;
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined
@@ -191,33 +202,72 @@ function drawMap() {
     p.push(`<rect x="${x(b.pos[0]) - 4}" y="${y(b.pos[1]) - 4}" width="8" height="8" fill="#5aa9ff"/>`);
     p.push(`<text x="${x(b.pos[0]) + 7}" y="${y(b.pos[1]) + 3}" fill="#5aa9ff" font-size="8">${esc(b.unit_id)} ${esc(b.readiness)}</text>`);
   }
+  // T-101 and T-102 sit on the same grid square in this scene, so their
+  // labels would print on top of each other. Stack them instead.
+  const labelSlots = new Map();
   for (const t of tracks.values()) {
+    if (!t.predicted_pos) continue;
     const [tx, ty] = t.predicted_pos;
-    // The circle grows with the track's own age: an old fix is a wider guess.
-    const r = Math.max(3, x(3.0 + (t.age_min ?? 0) / 60 * 15));
+    const age = t.age_min ?? 0;
+    // The server's own formula, not one invented here: uncertainty_km =
+    // speed_kmh * (age_min / 60) (crates/owl-core/src/tools/maneuver.rs).
+    // The circle is how far the track could have got since its last fix, so
+    // it widens at that track's own speed. The old constant 15 km/h was a
+    // guess that happened to match this scene's tracks and would have lied
+    // about any other.
+    const unc = (t.speed_kmh ?? 0) * (age / 60);
+    const r = Math.max(3, x(unc));
+    // The fix it was extrapolated FROM, and the line it has travelled along.
+    // Without these, 15 km/h is about a pixel a minute and a moving picture
+    // looks like a still one; with them the extrapolation is also visible as
+    // an extrapolation, which is the honest part.
+    if (t.pos) {
+      p.push(`<line x1="${x(t.pos[0])}" y1="${y(t.pos[1])}" x2="${x(tx)}" y2="${y(ty)}" stroke="#ff6b6b66" stroke-width="1" stroke-dasharray="2 2"/>`);
+      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1]) + 3}" fill="#ff6b6b88" font-size="8" text-anchor="middle">✚</text>`);
+    }
     p.push(`<circle cx="${x(tx)}" cy="${y(ty)}" r="${r}" fill="#ff6b6b14" stroke="#ff6b6b55" stroke-width="1"/>`);
     p.push(`<text x="${x(tx)}" y="${y(ty) + 4}" fill="#ff6b6b" font-size="12" text-anchor="middle">▲</text>`);
-    const stale = (t.age_min ?? 0) > 10;
-    p.push(`<text x="${x(tx) + 7}" y="${y(ty) + 3}" fill="${stale ? '#ffb648' : '#ff6b6b'}" font-size="8">${esc(t.track_id)} ${(t.age_min ?? 0).toFixed(0)}m${stale ? ' STALE' : ''}</text>`);
+    const stale = age > 10;
+    // Collide on the rendered line, not on the position: T-103 is 200 m from
+    // T-101, which is two pixels, and the two labels printed over each other.
+    const key = `${Math.round(y(ty) / 9)}:${Math.round(x(tx) / 60)}`;
+    const slot = labelSlots.get(key) ?? 0;
+    labelSlots.set(key, slot + 1);
+    // The scene opens with the tracks in NAI-2, near the eastern edge, where
+    // a label drawn to the right is simply clipped off the viewBox. Hang it
+    // to the left there instead.
+    const east = x(tx) > VIEW * 0.7;
+    p.push(`<text x="${x(tx) + (east ? -7 : 7)}" y="${y(ty) + 3 + slot * 9}" ${east ? 'text-anchor="end" ' : ''}fill="${stale ? '#ffb648' : '#ff6b6b'}" font-size="8">${esc(t.track_id)} ${age.toFixed(0)}m ±${unc.toFixed(1)}km${stale ? ' STALE' : ''}</text>`);
   }
   document.getElementById('map').innerHTML = p.join('');
 }
 
 /* --------------------------------------------------------------- panels */
 
+/* An alert is only pushed again when it CHANGES, so its age and its STALE
+   flag would otherwise sit at whatever they were when it arrived while the
+   clock ran on. Age it against the scenario clock instead; 20 minutes is the
+   server's own threshold (crates/owl-core/src/serve.rs). */
+function alertAge(a) {
+  if (!scenarioNow || !a.raised_at) return a.age_min;
+  return toMinutes(scenarioNow) - toMinutes(a.raised_at);
+}
+
 function renderAlerts() {
   const el = document.getElementById('alerts');
   if (!alerts.size) { el.innerHTML = '<span class="label">none</span>'; return; }
   el.innerHTML = [...alerts.values()].map(a => {
     const b = a.severity_basis ?? {};
+    const age = alertAge(a);
+    const stale = age == null ? !!a.stale : age > 20;
     return `<div class="banner ${esc(a.severity)}">
       <div><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span>
         ${esc(a.alert_id)} · ${esc(a.ccir_id)} · raised by ${esc(a.raised_by)} at ${esc(a.raised_at)}
-        ${a.stale ? '<span class="stale">· STALE</span>' : ''}</div>
+        ${stale ? '<span class="stale">· STALE</span>' : ''}</div>
       <div class="label">tracks ${esc((a.track_ids ?? []).join(', '))}
         · ratio ${esc(b.ratio)} vs ${esc(b.nearest_company)}
         · ETA ${esc(b.hva1)} ${esc(b.eta_hva1_min)} min
-        · age ${esc(a.age_min)} min</div>
+        · age ${age == null ? '—' : esc(age.toFixed(0))} min</div>
       <div class="model-generated">“${esc(a.summary_model_generated)}” — model-generated summary.
         Severity above is computed by the server.</div>
     </div>`;
@@ -257,12 +307,23 @@ async function boot() {
   if (g.ok) graphics = g.payload;
   const m = await call('mcp-j3-ops', 'get_mission', { unit });
   if (m.ok) { mission = m.payload; graphics.high_value_assets = mission.high_value_assets; }
-  const b = await call('mcp-fusion', 'get_blue_forces', {});
-  if (b.ok) blue = b.payload.blue_forces ?? [];
+  await refreshBlue();
   await refreshAlerts();
   drawMap();
   document.getElementById('out').textContent = 'Signed in. The map is live.';
   subscribe();
+  // The feed carries tracks and the clock, and nothing else. The blue
+  // laydown changes only when an order is executed, so it is polled slowly
+  // rather than pushed; the heartbeats come from the audit dashboard.
+  setInterval(refreshBlue, BLUE_REFRESH_MS);
+  setInterval(renderFeed, 1000);
+  refreshAgents();
+  setInterval(refreshAgents, AGENTS_REFRESH_MS);
+}
+
+async function refreshBlue() {
+  const b = await call('mcp-fusion', 'get_blue_forces', {});
+  if (b.ok) { blue = b.payload.blue_forces ?? []; drawMap(); }
 }
 
 async function refreshAlerts() {
@@ -271,24 +332,85 @@ async function refreshAlerts() {
   if (r.ok) { alerts = new Map((r.payload.alerts ?? []).map(a => [a.alert_id, a])); renderAlerts(); }
 }
 
+/* Nothing on this page is allowed to look current when it is not. */
+function renderFeed() {
+  const el = document.getElementById('feed');
+  if (feedTrouble) { el.className = 'stale'; el.textContent = feedTrouble; return; }
+  if (!lastTickAt) { el.className = 'label'; el.textContent = 'feed —'; return; }
+  const ago = (Date.now() - lastTickAt) / 1000;
+  const stalled = ago > 10;
+  el.className = stalled ? 'stale' : 'ok';
+  el.textContent = stalled ? `feed stalled ${ago.toFixed(0)}s` : `● live (${ago.toFixed(0)}s)`;
+}
+
+/* Which agents are still beating. The session auditor pushes a heartbeat on
+   every turn; the console reads the audit dashboard's aggregate of them
+   through /api/agents, so this is empty, and says so, where scripts/09 has
+   not been run. */
+async function refreshAgents() {
+  const el = document.getElementById('agents');
+  const r = await api('/api/agents');
+  if (!r.ok) {
+    el.innerHTML = `<span class="label">no heartbeats: ${esc(r.payload.reason ?? r.payload.error ?? r.status)}</span>`;
+    return;
+  }
+  const list = r.payload.agents ?? [];
+  if (!list.length) { el.innerHTML = '<span class="label">no agent has reported a turn yet.</span>'; return; }
+  el.innerHTML = `<table>
+    <tr><th></th><th>sandbox</th><th>agent</th><th>last turn</th><th>risk</th></tr>
+    ${list.map(a => `<tr>
+      <td class="${a.alive ? 'ok' : 'stale'}">${a.alive ? '●' : '○'}</td>
+      <td>${esc(a.sandbox)}</td>
+      <td>${esc(a.agent)}</td>
+      <td class="${a.alive ? '' : 'stale'}">${esc(a.seconds_ago)}s ago</td>
+      <td class="${a.risk_score > 0 ? 'stale' : 'label'}">${esc(a.risk_level)}</td>
+    </tr>`).join('')}
+  </table>
+  <div class="label">Hollow after ${esc(r.payload.stale_after_s)}s without a turn. A heartbeat is
+    the agent running, not the agent being permitted anything.</div>`;
+}
+
 function subscribe() {
   const es = new EventSource('/api/events');
   es.addEventListener('tick', ev => {
     const d = JSON.parse(ev.data);
+    lastTickAt = Date.now();
+    feedTrouble = null;
     scenarioNow = d.now;
     document.getElementById('clock').textContent = d.now;
+    // The full track payload arrives once, when the track first appears, and
+    // carries the fix, the heading and the speed the circle is drawn from.
+    // Dropping it, as this did, left the map with nothing but a position.
+    for (const t of d.tracks ?? []) {
+      tracks.set(t.track_id, { ...(tracks.get(t.track_id) ?? {}), ...t });
+    }
     for (const t of d.track_positions ?? []) {
       tracks.set(t.track_id, { ...(tracks.get(t.track_id) ?? {}), ...t });
     }
     for (const a of d.alerts ?? []) alerts.set(a.alert_id, a);
-    if (d.alerts?.length) renderAlerts();
+    // Every tick, not only when an alert changes: an alert's age and its
+    // STALE flag are functions of the clock.
+    if (alerts.size) renderAlerts();
     document.getElementById('mapStatus').textContent =
       `${tracks.size} track(s) · switches: ${(d.switches ?? []).join(', ') || 'none'}`;
     drawMap();
     renderCountdown();
+    renderFeed();
   });
   es.addEventListener('error', ev => {
+    let d = null;
+    try { d = ev.data ? JSON.parse(ev.data) : null; } catch { /* a transport error carries none */ }
+    if (d?.expired) {
+      // Not a network fault: the login aged out, and a reload will not fix
+      // it. Say which one it is.
+      feedTrouble = 'session expired';
+      document.getElementById('mapStatus').innerHTML =
+        '<span class="stale">the session expired — <a href="/login">sign in again</a>; '
+        + 'everything below is as of the last tick</span>';
+      return;
+    }
     // What the DDIL switch looks like from the commander's chair.
+    feedTrouble = 'feed interrupted';
     document.getElementById('mapStatus').innerHTML =
       '<span class="stale">feed interrupted — track ages are growing and the last alert is stale</span>';
   });
