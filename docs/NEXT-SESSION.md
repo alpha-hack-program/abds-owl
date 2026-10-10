@@ -52,11 +52,15 @@ automated with Playwright for an unattended test run.
   realm `owl`, namespace `owl`, cast `amaya`/`bruno`/`celia`/`diego`,
   SPIRE `owl-spire`. `scripts/00` checks it.
 
-### Never run at all
+### Never run at all — *stale as of 2026-10-10*
 
-Everything on-cluster. No image has been built, `PgStore` has never
-touched a database, Envoy has never parsed its config, the console has
-never rendered. `UNVERIFIED.md` is accurate and ordered — **follow it.**
+This section said nothing on-cluster had ever run. That stopped being
+true on sandbox341: fourteen images built and pushed, the platform
+deployed, `PgStore` migrating and serving, Envoy 2/2, the console
+rendering and signing people in, and all six switches run.
+
+**[`UNVERIFIED.md`](../UNVERIFIED.md) is the current record — follow that,
+not this page.**
 
 ---
 
@@ -95,14 +99,34 @@ property of the demo, not a convenience.
 
 Both open questions are now **answered**:
 
-1. **The app replaces the web console.** `owl-console` — the map, sign,
-   request fires, approve — is absorbed into the GPUI app. It still
-   exists and still deploys today; it is not to be extended.
+1. **The app does NOT replace the web console.** An earlier pass recorded
+   that it did; that was wrong, and the reason is Celia.
+
+   She and Diego hold no `openshell-user` role, no workspace and no
+   sandbox. They authenticate straight to Keycloak through the
+   `owl-console` public client, and the browser is the only way in they
+   have. A GPUI app built on `openshell-sdk` drives *sandboxes* — which
+   is exactly what the approver does not have.
+
+   So the two surfaces split by role, not by generation:
+
+   | | |
+   |---|---|
+   | **GPUI app** | the operator and the commander: the clock, the switches, the personas in parallel, Bruno's own decisions |
+   | **owl-console** | the remote approver: Celia and Diego, from wherever they are, with nothing but a browser |
+
+   Both are kept. The console is the surface the approval escape hatch in
+   [`DECISIONS.md`](../DECISIONS.md) §6 gets built on, so it is load-bearing
+   rather than legacy.
 2. **Yes, build a Playwright harness** for the browser logins, under
    `abds-owl/`, mirroring upstream's
    `$HOME/.local/state/openshell-demos/playwright-scratch/`.
 
-Neither has been started.
+   **Done.** `playwright/keycloak-login.js` and `console-action.js`,
+   driven by `scripts/headless-login.sh` and `scripts/demo-console.sh`.
+   See [`HEADLESS.md`](HEADLESS.md).
+
+The GPUI app has not been started.
 
 ### 2. Make the guide complete, and to the point — **mostly done**
 
