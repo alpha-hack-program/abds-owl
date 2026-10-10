@@ -16,9 +16,18 @@
   - [] The metric has never been seen at `owl-audit-collector`; the verdict is
         produced, the OTLP post is unconfirmed (upstream says this fails silently)
 - [] Add keycloak-oidc dashboard
-- [] Add to console the capability of seen which agents are alive (sending heart beat). This is solved in a dashboard so listing should be easy.
+- [x] Add to console the capability of seen which agents are alive (sending heart beat). This is solved in a dashboard so listing should be easy.
+      Done: `GET /api/agents` proxies the dashboard's graph server-side (no CORS, no second
+      login) and an "Agents — heartbeat" panel polls it. 503s with a reason where scripts/09
+      has not been run.
 - [] GPUI app that resembles the L&f (adding a night (red) mode)
-- [] GPUI and Web console should refresh live
+- [~] GPUI and Web console should refresh live
+      Web half done. The SSE relay was being cut every 30s by reqwest's TOTAL timeout (an SSE
+      body never ends) -- 4s gap every 33s, now 1s. Circles use the server's own
+      speed_kmh*(age_min/60) instead of a hardcoded constant that only looked right because
+      all three tracks move at 15 km/h. Alert age/STALE now advance with the clock. Last fix
+      drawn as a cross behind the symbol, so extrapolation is visible AS extrapolation.
+      GPUI half still open.
 
 
  # Questions

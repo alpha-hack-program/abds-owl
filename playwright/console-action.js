@@ -100,9 +100,16 @@ if (!url || !username || !password || !(action in ACTIONS)) {
       // CHANGE rather than for a fixed interval -- six seconds looked
       // exactly like "nothing happened".
       const before = (await page.textContent('#out').catch(() => '')) || '';
+      // Ignore the boot line. `boot()` finishes a few seconds after the
+      // page settles and writes "Signed in. The map is live." into the
+      // same box -- so waiting for #out to merely CHANGE returns on the
+      // boot message and reports the action as having produced nothing.
       await page
         .waitForFunction(
-          (prev) => ((document.querySelector('#out')?.textContent) || '') !== prev,
+          (prev) => {
+            const now = (document.querySelector('#out')?.textContent) || '';
+            return now !== prev && !/^\s*Signed in\. The map is live\.\s*$/.test(now);
+          },
           before,
           { timeout: Number(process.env.OWL_CONSOLE_TIMEOUT_MS || 45000) }
         )
@@ -111,7 +118,16 @@ if (!url || !username || !password || !(action in ACTIONS)) {
 
     const out = (await page.textContent('#out').catch(() => '')) || '';
     console.log('--- console output ---');
-    console.log(out.replace(/\n{3,}/g, '\n\n').trim().slice(0, 2000));
+    console.log(out.replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000));
+
+    // Evaluating the courses of action fills the TABLE, not #out, so the
+    // numbers anyone wants to eyeball -- "COA 1 at 0.80" -- never showed
+    // up in this output at all.
+    const coas = (await page.textContent('#coas').catch(() => '')) || '';
+    if (coas.trim() && !/not evaluated yet/i.test(coas)) {
+      console.log('--- courses of action ---');
+      console.log(coas.replace(/\s+/g, ' ').trim().slice(0, 1200));
+    }
   } catch (err) {
     console.error(`console action failed for ${username}: ${err.message}`);
     const body = await page.textContent('body').catch(() => '');
