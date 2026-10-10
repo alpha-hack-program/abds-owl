@@ -227,9 +227,10 @@ copied rather than invented.
 
 Still unconfirmed:
 
-- `openshell policy set --policy --workspace --wait`, which the `ddil`
-  switch depends on. Upstream renders policies but only ever passes them at
-  creation; nothing upstream exercises `policy set` on a live sandbox.
+- ~~`openshell policy set --policy --workspace --wait`~~ **works**, and
+  the `ddil` switch now cuts and restores on a live sandbox. But it was
+  a no-op until the provider profile stopped declaring `binaries:` --
+  see 5e.
 - `oauth2-client-credentials` as a `provider refresh --strategy`. Upstream
   only uses `oauth2-refresh-token`. If it is not supported, SENTINEL's
   client-secret fallback needs the token fetched another way — the runner
@@ -499,6 +500,42 @@ the only symptom is metrics that never arrive."
 only the user turn, because the run was `claude -p`. The scores the
 guide promises -- 2 for a blocked attempt -- need a session where the
 assistant actually answers and is refused. See section 11.
+
+### 5e. A provider profile with `binaries:` silently defeats the ddil switch
+
+Found by running the switch and watching nothing happen.
+
+`switch-ddil.sh` re-renders the sandbox policy without `allow_mcp_fusion`
+and applies it with `openshell policy set`. That part works: version 2
+loaded, the group was gone. SENTINEL went on reaching `mcp-fusion`
+anyway.
+
+The effective policy has two sources. The base document, which
+`policy set` replaces, and the `_provider_<name>` groups composed from
+each attached provider profile -- and those **survive** a `policy set`
+that replaces the base entirely. Our sentinel profile listed
+`binaries:`, so `_provider_owl_sentinel` was granting network
+authorization to all five MCP servers independently of the base policy.
+Cutting fusion from the base changed nothing.
+
+Upstream states the rule and follows it: "a provider profile with no
+`binaries:` list still works for credential matching, but the actual
+authorization to reach its endpoint would then need an explicit group
+with `binaries:`" -- and their `user-refresh-profile.yaml` has no
+binaries list at all.
+
+Removing it from both sentinel profiles fixes the switch. The composed
+group still matches the credential (`binaries=0` in
+`policy get --full`), and authorization comes solely from the
+`allow_mcp_*` groups in `policies/`, which is what the switch controls.
+Verified: fusion `Failed to connect ... after 3 ms` with ddil on,
+`j3-ops` still answering, and fusion back after ddil off.
+
+**`staff-user-refresh-profile.yaml` still declares `binaries:`** and has
+the same property -- amaya's and bruno's provider groups authorize all
+six servers regardless of the base policy. Nothing depends on cutting
+one of theirs today, so it is left alone and written down rather than
+changed blind.
 
 ### 6. Envoy configuration
 
