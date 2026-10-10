@@ -137,4 +137,13 @@ mod tests {
         assert!(INDEX_HTML.contains("/api/events"));
         assert!(INDEX_HTML.contains("/api/agents"));
     }
+
+    /// Boot must not overwrite a result the human already asked for, and it
+    /// decides that by comparing the box against the prompt the markup
+    /// starts with. Two copies of one string, so they are pinned together.
+    #[test]
+    fn the_boot_prompt_in_the_markup_is_the_one_the_script_compares_with() {
+        assert!(INDEX_HTML.contains(">Sign in to begin.</pre>"));
+        assert!(INDEX_HTML.contains("const BOOT_PROMPT = 'Sign in to begin.';"));
+    }
 }

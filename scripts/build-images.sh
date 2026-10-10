@@ -14,7 +14,7 @@ REPOSITORY="${OWL_IMAGE_REPOSITORY:-alpha-hack-program/abds-owl}"
 # -- this said 0.1.0 while the chart deployed 0.1.2 -- and the only
 # reason it did not bite is that .env sets OWL_IMAGE_TAG explicitly.
 # Anyone building without .env would have pushed to the wrong tag.
-TAG="${OWL_IMAGE_TAG:-0.1.3}"
+TAG="${OWL_IMAGE_TAG:-0.1.4}"
 
 if command -v podman >/dev/null 2>&1; then ENGINE=podman
 elif command -v docker >/dev/null 2>&1; then ENGINE=docker

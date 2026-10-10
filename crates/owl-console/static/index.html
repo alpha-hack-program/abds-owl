@@ -138,6 +138,7 @@ let deadline = null, deadlineBasis = '', scenarioNow = null, lastOrderId = null,
 /* A display that has stopped must say so. These drive the header's feed
    indicator: a map that silently freezes is worse than no map. */
 let lastTickAt = 0, feedTrouble = null;
+const BOOT_PROMPT = 'Sign in to begin.';
 const BLUE_REFRESH_MS = 30000, AGENTS_REFRESH_MS = 10000;
 
 async function api(path, body) {
@@ -290,7 +291,7 @@ let mission = null, coaResults = [];
 
 async function boot() {
   const who = await api('/api/me');
-  if (!who.ok) { document.getElementById('out').textContent = 'Sign in to begin.'; return; }
+  if (!who.ok) { document.getElementById('out').textContent = BOOT_PROMPT; return; }
   me = who.payload;
   document.getElementById('whoami').textContent =
     `${me.sub} · ${me.unit ?? 'no unit'} · ${me.nation}` +
@@ -310,7 +311,13 @@ async function boot() {
   await refreshBlue();
   await refreshAlerts();
   drawMap();
-  document.getElementById('out').textContent = 'Signed in. The map is live.';
+  // Only if nobody has acted yet. Boot takes a few seconds against a cold
+  // cluster -- four MCP calls, each its own session -- and the buttons work
+  // the whole time, so this line used to land on top of a result the human
+  // had already asked for. scripts/demo-console.sh reads that box, and
+  // reported "nothing happened" for an evaluation that had in fact run.
+  const out = document.getElementById('out');
+  if (out.textContent === BOOT_PROMPT) out.textContent = 'Signed in. The map is live.';
   subscribe();
   // The feed carries tracks and the clock, and nothing else. The blue
   // laydown changes only when an order is executed, so it is polled slowly
