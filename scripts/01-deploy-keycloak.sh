@@ -62,7 +62,11 @@ RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 # `spiffe_refresh_hint` and omits `alg`, and the SPIFFE IdP expects exactly
 # that. Pointing this at the discovery provider fails in a way that looks
 # like a key mismatch.
-BUNDLE="${SPIRE_BUNDLE_ENDPOINT:-https://spire-server-federation.${SPIRE_NAMESPACE:-owl-spire}.svc.cluster.local:8443}"
+# Verified on sandbox341: the chart puts the federation bundle endpoint on
+# the `spire-server` Service itself (443 and 8443), not on a separate
+# `spire-server-federation` Service, which is what an earlier guess here
+# named.
+BUNDLE="${SPIRE_BUNDLE_ENDPOINT:-https://spire-server.${SPIRE_NAMESPACE:-owl-spire}.svc.cluster.local:8443}"
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
     -e "s|<spire-bundle-endpoint>|${BUNDLE}|g" \
     -e "s|spiffe://esp.owl|spiffe://${SPIRE_TRUST_DOMAIN:-esp.owl}|g" \

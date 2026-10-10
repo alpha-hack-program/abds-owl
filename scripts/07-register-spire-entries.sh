@@ -1,96 +1,128 @@
 #!/usr/bin/env bash
-# Register SENTINEL's SPIFFE ID.
+# Give SENTINEL's sandbox a SPIFFE identity.
 #
-# PREVIEW, never run against a cluster. Confirm the sandbox pod's ACTUAL
-# namespace, service account and labels before trusting the selectors:
+# Run this AFTER scripts/08 has created the sandbox, and again after every
+# sandbox recreate. Both constraints come from how OpenShell names things;
+# see below.
 #
-#   oc -n "${OPENSHELL_NAMESPACE}" get pods --show-labels
+# THE SVID GOES TO THE SUPERVISOR, NOT TO THE AGENT.
 #
-# A selector that does not match produces no SVID and no useful error.
-# Upstream's own script carries the same warning, for the same reason.
+# OpenShell's own examples/spiffe-token-grant-demo says it plainly: "the
+# sandbox supervisor fetches a JWT-SVID from the SPIFFE Workload API,
+# exchanges it ... and injects the returned access token into the outbound
+# HTTP request." Every sandbox is two pods:
+#
+#   sentinel--sentinel-tf1        the agent      (owl-sentinel-sandbox)
+#   os-supervisor-<sandbox-id>    the holder     (openshell/supervisor)
+#
+# Attesting the agent pod would issue the SVID to the one process that must
+# never have it -- an agent that can read its own workload credential can
+# replay it, and the "no static secret" argument collapses.
+#
+# WHY A ClusterSPIFFEID AND NOT `spire-server entry create`
+#
+# An entry needs a parentID, and under k8s_psat the agent's SPIFFE ID ends
+# in a per-NODE uid:
+#   spiffe://esp.owl/spire/agent/k8s_psat/owl-cluster/f29c9731-...
+# so a hand-written parentID binds the workload to one node and silently
+# fails if it schedules anywhere else. This script used to guess
+# `.../owl-cluster/spire-agent`, which matches no agent at all.
+#
+# The chart installs the SPIRE controller manager, which watches pods and
+# issues entries from a selector. That is the right mechanism here and it
+# has no parentID.
+#
+# WHY WE ADD OUR OWN LABEL
+#
+# The supervisor carries no sandbox NAME. Its only distinguishing label is
+# `openshell.ai/sandbox-id=<uuid>`, regenerated on every recreate, and
+# `openshell.ai/component=supervisor` matches Amaya's and Bruno's
+# supervisors just as well. So we find SENTINEL's supervisor once, label it
+# ourselves, and let the ClusterSPIFFEID match our label -- which keeps the
+# CRD stable across recreates even though the uuid is not.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 need oc
 
 SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-owl-spire}"
 TRUST_DOMAIN="${SPIRE_TRUST_DOMAIN:-esp.owl}"
 SPIFFE_ID="spiffe://${TRUST_DOMAIN}/ns/${OPENSHELL_NAMESPACE}/sandbox/sentinel-tf1"
-SANDBOX_SA="${OWL_SENTINEL_SERVICE_ACCOUNT:-openshell-sandbox}"
-CLUSTER_NAME="${SPIRE_CLUSTER_NAME:-owl-cluster}"
-
-# THE SVID GOES TO THE SUPERVISOR, NOT TO THE SANDBOX.
-#
-# Verified against a running cluster and against OpenShell's own
-# examples/spiffe-token-grant-demo, which says it plainly: "the sandbox
-# supervisor fetches a JWT-SVID from the SPIFFE Workload API, exchanges it
-# ... and injects the returned access token into the outbound HTTP request."
-#
-# Every sandbox is TWO pods:
-#
-#   sentinel--sentinel-tf1                    the agent   (owl-sentinel-sandbox)
-#   os-supervisor-<sandbox-id>                the holder  (openshell/supervisor)
-#
-# Registering the agent pod would issue an SVID to the one process that must
-# never have it. The supervisor is the workload to attest.
-#
-# The supervisor carries no sandbox NAME -- only
-# `openshell.ai/sandbox-id=<uuid>`, generated per sandbox and different
-# after every recreate. The agent pod carries the same uuid as
-# `openshell.ai/boundary-pair`, which is how this finds it.
-#
-# Consequence worth stating: THIS SCRIPT MUST RUN AFTER THE SANDBOX EXISTS,
-# AND AGAIN AFTER EVERY RECREATE. There is no durable selector to register
-# ahead of time.
+# The controller manager only reconciles resources carrying ITS class name,
+# and ignores the rest in silence -- it logs "validate create" and then
+# does nothing, which looks exactly like a selector that matched no pod.
+# The chart derives the class from the release: <namespace>-<release>.
+SPIRE_CLASS="${SPIRE_CLASS_NAME:-${SPIRE_NAMESPACE}-spire}"
 AGENT_POD="${OWL_SENTINEL_AGENT_POD:-sentinel--sentinel-tf1}"
-if [[ -z "${OWL_SENTINEL_POD_SELECTOR:-}" ]]; then
-  PAIR="$(oc -n "${OPENSHELL_NAMESPACE}" get pod "${AGENT_POD}" \
-    -o jsonpath='{.metadata.labels.openshell\.ai/boundary-pair}' 2>/dev/null || true)"
-  if [[ -n "${PAIR}" ]]; then
-    export OWL_SENTINEL_POD_SELECTOR="k8s:pod-label:openshell.ai/sandbox-id:${PAIR}"
-    say "Found ${AGENT_POD}'s supervisor: sandbox-id ${PAIR}"
-  else
-    warn "Could not read ${AGENT_POD}'s boundary-pair label.
-  Create the sandbox first (scripts/08), or set OWL_SENTINEL_POD_SELECTOR
-  by hand after finding the supervisor:
+
+# Our own label. Nothing else sets it, so it means exactly what we say.
+OWL_LABEL_KEY="owl.esp/workload"
+OWL_LABEL_VALUE="sentinel"
+
+say "Finding ${AGENT_POD}'s supervisor"
+PAIR="$(oc -n "${OPENSHELL_NAMESPACE}" get pod "${AGENT_POD}" \
+  -o jsonpath='{.metadata.labels.openshell\.ai/boundary-pair}' 2>/dev/null || true)"
+[[ -n "${PAIR}" ]] || die "no boundary-pair label on ${AGENT_POD}.
+  Create the sandbox first:  SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh
+  Then re-run this script."
+
+SUPERVISOR="$(oc -n "${OPENSHELL_NAMESPACE}" get pods \
+  -l "openshell.ai/sandbox-id=${PAIR},openshell.ai/component=supervisor" \
+  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+[[ -n "${SUPERVISOR}" ]] || die "no supervisor pod with sandbox-id ${PAIR}.
+  Look at what is there:
     oc -n ${OPENSHELL_NAMESPACE} get pods -l openshell.ai/component=supervisor --show-labels"
+printf '    agent:      %s\n' "${AGENT_POD}"
+printf '    supervisor: %s\n' "${SUPERVISOR}"
+
+# Refuse to label two of them. If a stale supervisor from a previous
+# sandbox still carried the label, two workloads would answer to
+# SENTINEL's SPIFFE ID and the newer one might not be the one that wins.
+EXISTING="$(oc -n "${OPENSHELL_NAMESPACE}" get pods \
+  -l "${OWL_LABEL_KEY}=${OWL_LABEL_VALUE}" -o name 2>/dev/null | wc -l | tr -d ' ')"
+if [[ "${EXISTING}" != "0" ]]; then
+  say "Clearing ${OWL_LABEL_KEY} from ${EXISTING} pod(s) that had it"
+  oc -n "${OPENSHELL_NAMESPACE}" label pods \
+    -l "${OWL_LABEL_KEY}=${OWL_LABEL_VALUE}" "${OWL_LABEL_KEY}-" >/dev/null
+fi
+
+say "Labelling ${SUPERVISOR}"
+oc -n "${OPENSHELL_NAMESPACE}" label pod "${SUPERVISOR}" \
+  "${OWL_LABEL_KEY}=${OWL_LABEL_VALUE}" --overwrite >/dev/null
+
+say "Declaring ${SPIFFE_ID}"
+# jwtTtl: the assertion is a bearer credential at Keycloak's token
+# endpoint, and neither SPIFFE nor Kubernetes service accounts support
+# replay protection there -- upstream's own guidance is a ten-minute
+# ceiling. See docs/SPIFFE.md.
+oc apply -f - <<YAML
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: owl-sentinel
+spec:
+  className: ${SPIRE_CLASS}
+  spiffeIDTemplate: "${SPIFFE_ID}"
+  jwtTtl: 10m
+  podSelector:
+    matchLabels:
+      ${OWL_LABEL_KEY}: ${OWL_LABEL_VALUE}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: ${OPENSHELL_NAMESPACE}
+YAML
+
+say "Waiting for the controller manager to write the entry"
+for _ in $(seq 1 30); do
+  if oc -n "${SPIRE_NAMESPACE}" exec spire-server-0 -c spire-server -- \
+       /opt/spire/bin/spire-server entry show -spiffeID "${SPIFFE_ID}" 2>/dev/null \
+       | grep -q "${SPIFFE_ID}"; then
+    say "Registered"
+    oc -n "${SPIRE_NAMESPACE}" exec spire-server-0 -c spire-server -- \
+      /opt/spire/bin/spire-server entry show -spiffeID "${SPIFFE_ID}" 2>/dev/null
+    exit 0
   fi
-fi
+  sleep 2
+done
 
-# A THIRD selector is mandatory, and this is not pedantry.
-#
-# CONFIRMED on sandbox341, 2026-10-11: every supervisor and every agent pod
-# in this namespace runs as serviceaccount `openshell-sandbox`. So
-# `k8s:ns` + `k8s:sa` identify "some OWL sandbox" and nothing more --
-# Amaya's supervisor matches them exactly as well as SENTINEL's, and would
-# receive SENTINEL's SVID. That is the confused-deputy this design claims
-# to prevent, and it would be invisible: everything would work and the
-# attestation argument would be false.
-POD_SELECTOR="${OWL_SENTINEL_POD_SELECTOR:-}"
-if [[ -z "${POD_SELECTOR}" ]]; then
-  die "OWL_SENTINEL_POD_SELECTOR is unset.
-
-  Refusing to register on namespace and service account alone: every
-  sandbox in ${OPENSHELL_NAMESPACE} shares the service account
-  ${SANDBOX_SA}, so that entry would give Amaya's and Bruno's sandboxes
-  SENTINEL's identity. Nothing would appear to be wrong.
-
-  Find the real label:
-    oc -n ${OPENSHELL_NAMESPACE} get pods --show-labels | grep sentinel
-  then re-run with, for example:
-    OWL_SENTINEL_POD_SELECTOR=k8s:pod-name:<the-pod> scripts/07-register-spire-entries.sh"
-fi
-
-say "Registering ${SPIFFE_ID}"
-warn "Assumes namespace=${OPENSHELL_NAMESPACE}, serviceaccount=${SANDBOX_SA}. Verify first."
-printf '    pod selector: %s\n' "${POD_SELECTOR}"
-
-oc -n "${SPIRE_NAMESPACE}" exec -i deployment/spire-server -c spire-server -- \
-  spire-server entry create \
-    -parentID "spiffe://${TRUST_DOMAIN}/spire/agent/k8s_psat/${CLUSTER_NAME}/spire-agent" \
-    -spiffeID "${SPIFFE_ID}" \
-    -selector "k8s:ns:${OPENSHELL_NAMESPACE}" \
-    -selector "k8s:sa:${SANDBOX_SA}" \
-    -selector "${POD_SELECTOR}"
-
-say "Entries now registered:"
-oc -n "${SPIRE_NAMESPACE}" exec -i deployment/spire-server -c spire-server -- \
-  spire-server entry show
+warn "No entry after 60s. The controller manager may not have matched the pod."
+printf '  Check:  oc get clusterspiffeid owl-sentinel -o yaml\n'
+printf '          oc -n %s logs sts/spire-server -c spire-controller-manager | tail\n' "${SPIRE_NAMESPACE}"

@@ -18,6 +18,10 @@ CLUSTER_NAME="${SPIRE_CLUSTER_NAME:-owl-cluster}"
 # The agent's own identity, for NODE attestation. Nothing to do with
 # SENTINEL: this is which agents may join the trust domain at all.
 AGENT_SA="${SPIRE_AGENT_SERVICE_ACCOUNT:-spire-agent}"
+# Pinned: the chart's value keys move between minor versions, and
+# spire/values-spire.yaml is written against this one.
+SPIRE_CHART_VERSION="${SPIRE_CHART_VERSION:-0.30.3}"
+SPIRE_CRDS_VERSION="${SPIRE_CRDS_VERSION:-0.6.1}"
 
 # A SPIRE agent is a DaemonSet and the Workload API socket is a hostPath, so
 # two SPIRE installs on one cluster contend for the same node-level
@@ -38,22 +42,51 @@ helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/ 2>/dev/null 
 helm repo update spiffe
 
 oc get ns "${SPIRE_NAMESPACE}" >/dev/null 2>&1 || oc create ns "${SPIRE_NAMESPACE}"
-oc adm policy add-scc-to-user privileged -z spire-agent -n "${SPIRE_NAMESPACE}" || true
+# EVERY service account in the namespace, granted BEFORE the install.
+#
+# The chart is written for upstream Kubernetes and pins runAsUser 1000 (and
+# 0 for an init container). OpenShift's restricted-v2 rejects both -- it
+# requires a uid inside the namespace's allocated range -- so the server,
+# the CSI driver and the OIDC discovery provider are refused by every SCC
+# and never schedule, while the agents sit in Init waiting for a
+# `spire-bundle` ConfigMap that only the server creates. The error names
+# every SCC on the cluster and not the cause.
+#
+# Granted to the GROUP rather than to each account: the accounts do not
+# exist until the chart creates them, so granting by name needs the install
+# to have already half-run.
+oc adm policy add-scc-to-group privileged \
+  "system:serviceaccounts:${SPIRE_NAMESPACE}" >/dev/null 2>&1 || true
 
-say "SPIRE server (trust domain ${TRUST_DOMAIN})"
-helm upgrade --install spire-server spiffe/spire-server \
-  --namespace "${SPIRE_NAMESPACE}" \
-  -f "${OWL_ROOT}/spire/values-spire-server.yaml" \
-  --set "trustDomain=${TRUST_DOMAIN}" \
-  --set "nodeAttestor.k8sPsat.clusters[0].name=${CLUSTER_NAME}" \
-  --set "nodeAttestor.k8sPsat.clusters[0].serviceAccountAllowList[0]=${SPIRE_NAMESPACE}:${AGENT_SA}" \
-  --wait --timeout 5m
+# Pod Security Standards, as well as the SCC. Both are needed and they are
+# different mechanisms: the SCC above is OpenShift's, this is upstream
+# Kubernetes'. The SPIFFE CSI driver mounts the Workload API socket as an
+# inline CSI volume, which PSS permits only at `privileged` -- without
+# these labels the install fails on the OIDC discovery provider Deployment
+# with "uses an inline volume provided by CSIDriver csi.spiffe.io and
+# namespace ... has a pod security enforce level that is lower than
+# privileged", by which point the agents are already half up.
+for level in enforce audit warn; do
+  oc label ns "${SPIRE_NAMESPACE}" "pod-security.kubernetes.io/${level}=privileged" --overwrite >/dev/null
+done
 
-say "SPIRE agent"
-helm upgrade --install spire-agent spiffe/spire-agent \
-  --namespace "${SPIRE_NAMESPACE}" \
-  -f "${OWL_ROOT}/spire/values-spire-agent.yaml" \
-  --set "trustDomain=${TRUST_DOMAIN}" --wait --timeout 5m
+# ONE chart, not two. helm-charts-hardened publishes an umbrella `spire`
+# chart plus a separate `spire-crds`; there is no `spire-server` or
+# `spire-agent` to install alone. This script asked for those until
+# 2026-10-11 and died on "no chart name found" -- after creating the
+# namespace, so a re-run looks like it is resuming when it is starting over.
+say "SPIRE CRDs"
+helm upgrade --install spire-crds spiffe/spire-crds \
+  --namespace "${SPIRE_NAMESPACE}" --version "${SPIRE_CRDS_VERSION}" --wait --timeout 3m
+
+say "SPIRE ${SPIRE_CHART_VERSION} (trust domain ${TRUST_DOMAIN})"
+helm upgrade --install spire spiffe/spire \
+  --namespace "${SPIRE_NAMESPACE}" --version "${SPIRE_CHART_VERSION}" \
+  -f "${OWL_ROOT}/spire/values-spire.yaml" \
+  --set "global.spire.trustDomain=${TRUST_DOMAIN}" \
+  --set "global.spire.clusterName=${CLUSTER_NAME}" \
+  --set "spire-server.nodeAttestor.k8sPSAT.serviceAccountAllowList[0]=${SPIRE_NAMESPACE}:${AGENT_SA}" \
+  --wait --timeout 10m
 
 # ---------------------------------------------------------------- bundle CA
 #

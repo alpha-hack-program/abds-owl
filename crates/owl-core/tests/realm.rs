@@ -524,22 +524,50 @@ fn the_registration_script_builds_the_spiffe_id_the_realm_expects() {
 }
 
 #[test]
-fn the_registration_script_will_not_run_on_namespace_and_service_account_alone() {
-    // Every sandbox in the namespace shares the service account, so those
-    // two selectors identify "some OWL sandbox" and nothing more. Without a
-    // third, Amaya's sandbox would receive SENTINEL's identity and could
-    // raise alerts, with nothing appearing to be wrong.
+fn the_registration_script_attests_the_supervisor_and_not_the_agent() {
+    // Verified on sandbox341: a sandbox is two pods, and the one that
+    // fetches the SVID is the supervisor. Attesting the agent pod would
+    // hand the credential to the process the whole design keeps it from.
     assert!(
-        REGISTER_SH.contains("OWL_SENTINEL_POD_SELECTOR"),
-        "scripts/07 must require a pod-level selector"
+        REGISTER_SH.contains("openshell.ai/component=supervisor"),
+        "scripts/07 must select the supervisor pod"
     );
-    let guard = REGISTER_SH
-        .find("OWL_SENTINEL_POD_SELECTOR is unset")
-        .expect("scripts/07 must refuse, not warn, when the selector is missing");
-    let create = REGISTER_SH
-        .find("spire-server entry create")
-        .expect("scripts/07 creates an entry");
-    assert!(guard < create, "the refusal must come before the entry is created");
+    assert!(
+        REGISTER_SH.contains("boundary-pair"),
+        "scripts/07 finds the supervisor through the agent pod's boundary-pair label"
+    );
+    // ns + sa identify "some OWL sandbox" and nothing more -- every pod in
+    // the namespace shares the service account. The entry must be narrower.
+    assert!(
+        !REGISTER_SH.contains(r#"-selector "k8s:sa:"#),
+        "scripts/07 must not register on service account alone"
+    );
+}
+
+#[test]
+fn the_registration_script_carries_the_controller_managers_class_name() {
+    // A ClusterSPIFFEID without the controller's className is ignored in
+    // silence: it logs "validate create" and never reconciles, which looks
+    // exactly like a selector that matched no pod. That cost an hour.
+    assert!(
+        REGISTER_SH.contains("className: ${SPIRE_CLASS}"),
+        "the ClusterSPIFFEID must carry className or it is silently ignored"
+    );
+    assert!(
+        REGISTER_SH.contains("SPIRE_CLASS_NAME:-${SPIRE_NAMESPACE}-spire"),
+        "the class name is derived from namespace and release"
+    );
+}
+
+#[test]
+fn the_assertion_lifetime_is_capped() {
+    // Neither SPIFFE nor Kubernetes service accounts support replay
+    // protection at the token endpoint, so upstream's guidance is a
+    // ten-minute ceiling on the assertion.
+    assert!(
+        REGISTER_SH.contains("jwtTtl: 10m"),
+        "the JWT-SVID TTL must be capped; it is a bearer credential"
+    );
 }
 
 #[test]

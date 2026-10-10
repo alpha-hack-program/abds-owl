@@ -1,0 +1,85 @@
+# SPIRE for the esp.owl trust domain.
+#
+# ONE chart, not two. `spiffe/helm-charts-hardened` publishes an umbrella
+# `spire` chart (server, agent, CSI driver, OIDC discovery provider) plus a
+# separate `spire-crds`. There is no `spire-server` or `spire-agent` chart
+# to install on its own, which is what this repo assumed until 2026-10-11 --
+# `helm upgrade --install spire-server spiffe/spire-server` fails with
+# "no chart name found".
+#
+# Key names verified against spiffe/spire 0.30.3:
+#   helm show values spiffe/spire --version 0.30.3
+#
+# Two of them are easy to get subtly wrong and fail silently:
+#   - `k8sPSAT`, not `k8sPsat`
+#   - `httpWeb`, not `https_web` (the SPIRE config file uses the latter;
+#     the chart uses the former)
+
+global:
+  spire:
+    # One trust domain per nation. The federation phase exchanges bundles
+    # between esp.owl, pol.owl and so on.
+    trustDomain: "esp.owl"
+    clusterName: "owl-cluster"
+
+spire-server:
+  # NODE attestation: which agents may join the trust domain.
+  #
+  # This is about the SPIRE AGENT, not about SENTINEL. The agent is a
+  # DaemonSet in this namespace; it proves the node's identity with a
+  # projected service account token. Which *workload* gets which SVID is a
+  # separate step -- the entries in scripts/07-register-spire-entries.sh.
+  #
+  # An earlier draft allowed `owl:default`, which is neither the agent's
+  # namespace nor its service account, so nothing could have attested at
+  # all. Left empty here: with no namespace given the chart uses the
+  # release namespace, and scripts/06 sets it explicitly anyway.
+  nodeAttestor:
+    k8sPSAT:
+      enabled: true
+      serviceAccountAllowList: []
+
+  # The federation bundle endpoint. THIS is what Keycloak reads.
+  #
+  # Keycloak's SPIFFE identity provider fetches the trust domain's keys
+  # from a SPIFFE *bundle* endpoint, not from a JWKS. The two look alike
+  # and are not interchangeable: a SPIFFE bundle carries `spiffe_sequence`
+  # and `spiffe_refresh_hint` and omits `alg`. Point Keycloak at the OIDC
+  # discovery provider below instead and it fails looking for a key it
+  # cannot match, which reads like a trust problem rather than a wrong URL.
+  federation:
+    enabled: true
+    bundleEndpoint:
+      address: "0.0.0.0"
+      port: 8443
+    # [OPEN] `tls.spire.enabled: true` (the default) serves this endpoint
+    # with an X509-SVID, whose SAN is a URI -- spiffe://esp.owl/... -- and
+    # not a DNS name. Keycloak does ordinary hostname verification, so it
+    # would reject that certificate however much of the CA it trusts.
+    #
+    # Upstream's own playground sidesteps this with an `https_web` profile
+    # and a hand-made localhost certificate. On a cluster the equivalent is
+    # a cert-manager certificate for the Service DNS name -- and Let's
+    # Encrypt cannot issue for `.svc.cluster.local`, so that needs an
+    # internal issuer, not the `letsencrypt` ClusterIssuer this cluster
+    # already has.
+    #
+    # Left at the default until that is decided. See docs/SPIFFE.md.
+
+# Publishes an ordinary JWKS for esp.owl. NOT the path Keycloak's SPIFFE
+# provider uses -- see above. Kept for the hedge: federated client
+# authentication from a plain external OIDC issuer is *supported* in
+# Keycloak 26.6, while the SPIFFE flavour is preview. If the preview proves
+# awkward, registering SPIRE here as an ordinary `oidc` identity provider
+# needs no preview feature at all.
+#
+# OFF. It crash-loops on this cluster (Init:Error) and it is not on the
+# path we are using: Keycloak's SPIFFE provider reads the federation
+# bundle endpoint above. Turn it on only if the preview feature has to be
+# abandoned for the external-OIDC hedge, and expect to debug it then.
+spiffe-oidc-discovery-provider:
+  enabled: false
+
+# Not a production install, and this cluster has no SPIRE monitoring.
+tornjak-frontend:
+  enabled: false
