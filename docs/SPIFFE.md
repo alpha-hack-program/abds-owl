@@ -1,7 +1,11 @@
 # SENTINEL's identity: SPIFFE, and why it is preview
 
-> **Status: preview.** Nothing in this document has been run against a
-> cluster. Read `../UNVERIFIED.md` section 3 before relying on any of it.
+> **Status: preview, and chosen deliberately.** This is an advanced demo,
+> not production: SENTINEL runs on SPIFFE because attestation instead of a
+> static secret is the argument, and a preview feature is an acceptable
+> price for making it true. The Keycloak configuration was corrected against
+> upstream's reference implementation on 2026-10-11; see section 3. Nothing
+> here has yet run against a cluster — read `../UNVERIFIED.md` section 3.
 
 ## The problem
 
@@ -89,42 +93,94 @@ oc -n owl get pods --show-labels
 A selector that does not match produces no SVID and no useful error. This is
 upstream's own warning, and it is worth repeating.
 
-### 3. Keycloak — the preview, and the open question
+### 3. Keycloak — settled, 2026-10-11
 
-The build prompt asked for the exact name of the Keycloak feature flag that
-enables SPIFFE client authentication in the Red Hat build of Keycloak 26.6.
-**It could not be confirmed**: the RHBK 26.6 documentation was not reachable
-from the build environment. Find it before deploying.
+This section used to say the configuration could not be confirmed and that
+three strings were guesses. **All three were wrong.** They are now corrected
+against upstream's own reference implementation — Keycloak's
+[`keycloak-playground/federated-client-authentication/spiffe`][pg] and the
+[*Federated client authentication*][blog] announcement.
 
-`../keycloak/realm-export.json` sets, on the `owl-sentinel-tf1` client:
+What was wrong, and what it is:
 
-```json
-"clientAuthenticatorType": "client-jwt-spiffe",
-"attributes": {
-  "spiffe.id": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1",
-  "spiffe.trust.domain": "esp.owl"
-}
+| Was | Is |
+|---|---|
+| `clientAuthenticatorType: "client-jwt-spiffe"` | `"federated-jwt"` |
+| `attributes: { "spiffe.id": …, "spiffe.trust.domain": … }` | `{ "jwt.credential.issuer": "spiffe", "jwt.credential.sub": "spiffe://esp.owl/…" }` |
+| no identity provider, "shape unknown" | `providerId: spiffe`, config `trustDomain` + `bundleEndpoint` |
+| feature flag unknown | **two** flags: `client-auth-federated` **and** `spiffe` |
+
+Keycloak did not add a new client authenticator for SPIFFE. It added
+**federated client authentication** — a client presenting a
+`client_assertion` signed by a registered identity provider — and SPIFFE is
+one flavour of it, alongside OIDC and Kubernetes service accounts.
+
+The reference configuration, from the playground, is three commands:
+
+```bash
+kcadm create identity-provider/instances -r owl \
+  -s alias=spiffe -s providerId=spiffe \
+  -s config='{"trustDomain":"spiffe://esp.owl","bundleEndpoint":"https://…:8443"}'
+
+kcadm create clients -r owl -s clientId=owl-sentinel-tf1 \
+  -s serviceAccountsEnabled=true -s clientAuthenticatorType=federated-jwt \
+  -s attributes='{"jwt.credential.issuer":"spiffe",
+                  "jwt.credential.sub":"spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"}'
+
+# and the server started with
+--features=client-auth-federated,spiffe
 ```
 
-**All three of those strings are guesses.** Check them against the RHBK 26.6
-docs; they are the single most likely thing to be wrong in this repository.
+Four details that are easy to get wrong, and each fails quietly:
 
-You also need a SPIFFE identity provider in the realm, pointing at SPIRE's
-bundle endpoint for `esp.owl`. No script creates one, because its shape is
-unknown.
+- **`trustDomain` carries the `spiffe://` scheme.** The IdP config wants
+  `spiffe://esp.owl`, not `esp.owl`. The SPIRE server's own `trust_domain`
+  is the bare form. Both appear in this repo and they are not the same
+  string.
+- **A JWT-SVID has no `iss` claim.** The `sub` carries the trust domain
+  *and* the path — `spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1` — and
+  `spiffe://esp.owl` stands in for the issuer. That is why the client is
+  matched on `jwt.credential.sub` and why the Keycloak client id
+  (`owl-sentinel-tf1`) is free to differ from the SPIFFE path.
+- **The bundle endpoint is not the OIDC JWKS.** Keycloak reads SPIRE's
+  *federation bundle endpoint*, whose JSON carries `spiffe_sequence` and
+  `spiffe_refresh_hint` and omits `alg`. `../spire/values-spire-server.yaml`
+  now enables it. Pointing Keycloak at the OIDC Discovery Provider instead
+  fails as if the keys were wrong.
+- **Keycloak must trust that endpoint's TLS certificate.** The playground
+  passes `--truststore-paths`; the CR in `../keycloak/keycloak-instance.yaml`
+  uses `spec.truststores`, from the `spire-bundle-ca` secret.
 
-#### The hedge worth trying first
+Both flags are required. With only `client-auth-federated`, the realm
+imports happily and the identity provider is rejected as an unknown
+`providerId` — which reads like a typo rather than a missing feature.
 
-Keycloak's SPIFFE client authentication is **preview**. Its support for
-client assertions from an **ordinary external OIDC issuer** is **GA**.
+[pg]: https://github.com/keycloak/keycloak-playground/tree/main/federated-client-authentication/spiffe
+[blog]: https://www.keycloak.org/2026/01/federated-client-authentication
 
-SPIRE's OIDC Discovery Provider publishes a standard JWKS for the trust
-domain, and it is enabled in `../spire/values-spire-server.yaml`. So it may
-be possible to configure Keycloak with SPIRE as a plain external issuer and
-have it accept JWT-SVIDs on the supported path — no preview feature at all.
+#### Still unverified
 
-If it works, it is strictly better: GA rather than preview, and one less
-thing to explain. It is untested. Try it before the preview feature.
+- **Whether RHBK 26.6 ships the `spiffe` feature at all.** Upstream keeps it
+  preview until the OAuth SPIFFE Client Authentication draft is final; the
+  OIDC and Kubernetes flavours went supported in 26.6. A Red Hat build may
+  carry it, gate it, or omit it. This is now the single open question, and
+  it takes one command on the cluster to answer.
+- **`spec.truststores`** on the RHBK 26.6 Keycloak CR — the field exists,
+  the exact sub-shape should be checked against the operator's CRD.
+- The playground runs Keycloak **nightly**, so `federated-jwt` is confirmed
+  for upstream main rather than for 26.6 specifically.
+
+#### The hedge, if the preview is not there
+
+Federated client authentication from an **ordinary external OIDC issuer** is
+**supported** in 26.6 — it is only the SPIFFE flavour that is preview. SPIRE's
+OIDC Discovery Provider publishes a standard JWKS, and it is still enabled in
+`../spire/values-spire-server.yaml`.
+
+So if `spiffe` turns out to be unavailable, registering SPIRE as a plain
+`oidc` identity provider should accept the same JWT-SVIDs on the supported
+path. That changes `providerId` and the IdP config; the client,
+`federated-jwt`, and the provider profile stay as they are.
 
 ### 4. OpenShell's token grant — shipped, but pointed somewhere new
 
@@ -164,8 +220,13 @@ It is a fallback, not an equivalent. A static secret is exactly what the rest
 of this design avoids — but a demo that does not run proves nothing, so the
 fallback exists and is one environment variable away.
 
-**Recommended order:** get everything working on the fallback first. Then
-try the external-issuer hedge. Then the preview feature.
+**Recommended order:** get everything working on the fallback first, so that
+a failure in the SPIFFE path is unambiguous rather than one of a dozen
+things that could be wrong. Then the preview feature. Then, only if RHBK 26.6
+turns out not to carry it, the external-issuer hedge.
+
+That order is about *debugging*, not about which one ships. SPIFFE is the
+intended identity for SENTINEL; the secret is scaffolding.
 
 ## Phase 2: telling an agent from its human
 

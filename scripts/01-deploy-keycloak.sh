@@ -54,7 +54,18 @@ RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 # The realm NAME is rendered too, not just the console callback: OWL and the
 # keycloak-oidc banking demo are routinely run against the same Keycloak,
 # and both would otherwise want a realm called `openshell`.
+#
+# The SPIFFE bundle endpoint is rendered too. Keycloak's SPIFFE identity
+# provider fetches the trust domain's keys from SPIRE's **federation bundle
+# endpoint** -- not from the OIDC Discovery Provider, whose JWKS is an
+# ordinary one. The SPIFFE bundle carries `spiffe_sequence` and
+# `spiffe_refresh_hint` and omits `alg`, and the SPIFFE IdP expects exactly
+# that. Pointing this at the discovery provider fails in a way that looks
+# like a key mismatch.
+BUNDLE="${SPIRE_BUNDLE_ENDPOINT:-https://spire-server-federation.${SPIRE_NAMESPACE:-owl-spire}.svc.cluster.local:8443}"
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
+    -e "s|<spire-bundle-endpoint>|${BUNDLE}|g" \
+    -e "s|spiffe://esp.owl|spiffe://${SPIRE_TRUST_DOMAIN:-esp.owl}|g" \
     "${OWL_ROOT}/keycloak/realm-export.json" \
   | jq --arg realm "${KEYCLOAK_REALM}" '.realm = $realm' > "${RENDERED}"
 # Deliberately NOT sanitized here. This file is the rendered realm, and it
@@ -66,6 +77,7 @@ sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
 jq -e . "${RENDERED}" >/dev/null || die "the rendered realm is not valid JSON"
 printf '    %s\n' "${RENDERED}"
 printf '    console callback: https://%s/callback\n' "${CONSOLE_HOST}"
+printf '    spiffe bundle endpoint: %s\n' "${BUNDLE}"
 
 cat <<EOF
 

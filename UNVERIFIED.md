@@ -182,6 +182,69 @@ of them were wrong:
 acceptance suite against `Store::Pg` instead of `Store::memory()`. The only
 change needed is in `crates/owl-core/src/testing.rs`.
 
+### 3a. The SPIFFE Keycloak config was wrong, and is now corrected
+
+**2026-10-11.** The decision is to run SENTINEL on SPIFFE for real --
+this is an advanced demo, not production, and a static secret disproves
+the one thing critical point 11 claims. `SENTINEL_AUTH=spiffe`.
+
+`docs/SPIFFE.md` had flagged three strings as guesses and called them "the
+single most likely thing to be wrong in this repository". They were all
+wrong. Corrected against Keycloak's own reference implementation
+(`keycloak-playground/federated-client-authentication/spiffe`):
+
+| Was | Is |
+|---|---|
+| `clientAuthenticatorType: client-jwt-spiffe` | `federated-jwt` |
+| `spiffe.id` / `spiffe.trust.domain` attributes | `jwt.credential.issuer` / `jwt.credential.sub` |
+| no identity provider | `providerId: spiffe`, `trustDomain` + `bundleEndpoint` |
+| feature flag unknown | two: `client-auth-federated` **and** `spiffe` |
+
+Keycloak never added a SPIFFE client authenticator; it added *federated
+client authentication*, and SPIFFE is one flavour of it.
+
+Two further things were missing rather than wrong:
+
+- **SPIRE served no bundle endpoint.** `spire/values-spire-server.yaml`
+  enabled only the OIDC Discovery Provider. Keycloak's SPIFFE IdP reads a
+  SPIFFE *bundle* endpoint, whose JSON carries `spiffe_sequence` and
+  `spiffe_refresh_hint` and omits `alg`. Pointing it at the JWKS fails as
+  a key mismatch, which is a long way from the real cause.
+- **Keycloak had no truststore for it.** It fetches that bundle over TLS.
+
+And one that was a security hole rather than a gap:
+
+- **`scripts/07` registered on namespace + service account only.** Every
+  OpenShell sandbox in `owl` shares the service account, so that entry
+  would have handed SENTINEL's SVID to Amaya's and Bruno's sandboxes --
+  any of them able to mint SENTINEL's token and raise alerts. Everything
+  would have worked, and the attestation claim would have been false.
+  The script now refuses to run without `OWL_SENTINEL_POD_SELECTOR`.
+
+`crates/owl-core/tests/realm.rs` now asserts the corrected shape, that the
+IdP exists, that the client's `sub` lies inside the IdP's trust domain, and
+that the bundle endpoint is not the discovery provider.
+
+**Still open, and it needs the cluster:**
+
+1. **Does RHBK 26.6 ship the `spiffe` feature?** Upstream keeps it preview
+   until the OAuth SPIFFE Client Authentication draft is final, while the
+   OIDC and Kubernetes flavours went supported in 26.6. A Red Hat build may
+   carry it, gate it, or omit it. One command answers it.
+2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
+3. `federation.bundleEndpoint` key path against the actual SPIRE chart --
+   and Red Hat's Zero Trust Workload Identity Manager drives SPIRE through
+   CRDs, not these values, so the shape there differs again.
+4. The pod selector in `scripts/07`, which no longer defaults.
+5. `federated-jwt` is confirmed against upstream **main** (the playground
+   runs nightly), not against 26.6 specifically.
+
+If (1) turns out badly, the hedge is no longer speculative: federated
+client authentication from a plain external OIDC issuer is *supported* in
+26.6, and SPIRE's OIDC Discovery Provider is still enabled. That changes
+the IdP's `providerId` and config; the client, `federated-jwt` and the
+provider profile all stay.
+
 ### 3. The SPIFFE path — preview, and untested end to end
 
 This is the largest unknown, and the build prompt said as much.
@@ -719,7 +782,7 @@ cluster run.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 235 green.
+1. `cargo test --workspace` — should stay at 236 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

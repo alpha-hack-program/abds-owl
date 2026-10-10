@@ -25,12 +25,40 @@ nodeAttestor:
         serviceAccountAllowList:
           - "owl:default"
 
-# The OIDC Discovery Provider publishes a JWKS for esp.owl.
+# The federation bundle endpoint. THIS is what Keycloak reads.
 #
-# This is the hedge described in docs/SPIFFE.md: Keycloak's *SPIFFE* client
-# authentication is preview, but client assertions from an ordinary external
-# OIDC issuer are fully supported. Exposing SPIRE through this provider may
-# let the supported path accept JWT-SVIDs. Test both.
+# Keycloak's SPIFFE identity provider fetches the trust domain's keys from a
+# SPIFFE **Bundle Endpoint**, not from a JWKS. The two look similar and are
+# not interchangeable: a SPIFFE bundle carries `spiffe_sequence` and
+# `spiffe_refresh_hint` and omits `alg`. Point Keycloak at the OIDC provider
+# below instead and it fails looking for a key it cannot match -- which
+# reads like a trust problem rather than a wrong URL.
+#
+# `https_web` serves it with an ordinary web certificate, which is what lets
+# Keycloak fetch it over TLS. scripts/06 puts that certificate into the
+# `spire-bundle-ca` secret the Keycloak CR trusts.
+#
+# [VERIFY] the key path against `helm show values spiffe/spire-server` for
+# your chart version -- and note that Red Hat's Zero Trust Workload Identity
+# Manager drives SPIRE through CRDs rather than these values, so the shape
+# there is different again.
+federation:
+  enabled: true
+  bundleEndpoint:
+    address: "0.0.0.0"
+    port: 8443
+    profile:
+      https_web:
+        enabled: true
+
+# The OIDC Discovery Provider publishes an ordinary JWKS for esp.owl.
+#
+# NOT the path Keycloak's SPIFFE provider uses -- see above. It is kept for
+# the hedge described in docs/SPIFFE.md: federated client authentication
+# from a plain external OIDC issuer went **supported** in Keycloak 26.6,
+# while the SPIFFE flavour stays preview. If the preview proves awkward,
+# registering SPIRE here as an ordinary `oidc` identity provider is the
+# fallback that needs no preview feature at all.
 spiffe-oidc-discovery-provider:
   enabled: true
   config:

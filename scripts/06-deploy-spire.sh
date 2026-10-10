@@ -48,4 +48,37 @@ helm upgrade --install spire-agent spiffe/spire-agent \
   -f "${OWL_ROOT}/spire/values-spire-agent.yaml" \
   --set "trustDomain=${TRUST_DOMAIN}" --wait --timeout 5m
 
+# ---------------------------------------------------------------- bundle CA
+#
+# Keycloak fetches the SPIFFE trust bundle from the federation bundle
+# endpoint over TLS, and will not do it without trusting that certificate.
+# The Keycloak CR references a secret named `spire-bundle-ca`; this creates
+# it from whatever the endpoint actually serves.
+#
+# [VERIFY] If your SPIRE chart issues the serving certificate from a known
+# CA (cert-manager, or the operator's own), prefer mounting that CA instead
+# of scraping the leaf -- this will stop working the first time the
+# certificate rotates.
+KEYCLOAK_NS="${KEYCLOAK_NAMESPACE:-keycloak}"
+BUNDLE_PORT="${SPIRE_BUNDLE_PORT:-8443}"
+
+say "Capturing the bundle endpoint certificate for Keycloak"
+CERT="$(owl_tmpfile pem spire-bundle)"
+if oc -n "${SPIRE_NAMESPACE}" exec -i deployment/spire-server -c spire-server -- \
+     sh -c "openssl s_client -connect 127.0.0.1:${BUNDLE_PORT} -showcerts </dev/null 2>/dev/null" \
+     | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' > "${CERT}" \
+   && [[ -s "${CERT}" ]]; then
+  oc -n "${KEYCLOAK_NS}" delete secret spire-bundle-ca --ignore-not-found
+  oc -n "${KEYCLOAK_NS}" create secret generic spire-bundle-ca \
+    --from-file=spire-bundle-ca.pem="${CERT}"
+  say "spire-bundle-ca created in ${KEYCLOAK_NS}"
+  warn "Keycloak must be restarted to pick up a new truststore secret."
+else
+  warn "Could not read the bundle endpoint certificate on :${BUNDLE_PORT}.
+  Keycloak will not be able to fetch the SPIFFE bundle, and every client
+  assertion will be rejected for want of a key to verify it with. Check
+  that federation.bundleEndpoint is enabled in spire/values-spire-server.yaml."
+fi
+rm -f "${CERT}"
+
 say "Next: scripts/07-register-spire-entries.sh"

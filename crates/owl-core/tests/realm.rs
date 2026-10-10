@@ -179,9 +179,69 @@ fn the_sentinel_client_carries_no_secret() {
         .find(|c| c["clientId"] == "owl-sentinel-tf1")
         .unwrap();
     assert!(client.get("secret").is_none(), "{client:#}");
+
+    // Keycloak did not add a SPIFFE client authenticator. It added
+    // FEDERATED client authentication -- a client assertion signed by a
+    // registered identity provider -- and SPIFFE is one flavour of it.
+    // An earlier pass guessed `client-jwt-spiffe`, which exists nowhere
+    // upstream. See docs/SPIFFE.md section 3.
+    assert_eq!(client["clientAuthenticatorType"], "federated-jwt");
+
+    // A JWT-SVID has no `iss`. The `sub` carries the trust domain AND the
+    // path, and that is what Keycloak matches the client on -- which is
+    // why the Keycloak client id may differ from the SPIFFE path.
+    assert_eq!(client["attributes"]["jwt.credential.issuer"], "spiffe");
     assert_eq!(
-        client["attributes"]["spiffe.id"],
+        client["attributes"]["jwt.credential.sub"],
         "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
+    );
+}
+
+#[test]
+fn the_spiffe_identity_provider_exists_and_agrees_with_the_client() {
+    // Without the identity provider the client assertion has no key to be
+    // verified against, and Keycloak rejects every one of them. The realm
+    // imports perfectly either way, so nothing says so.
+    let realm = realm();
+    let idp = realm["identityProviders"]
+        .as_array()
+        .expect("the realm declares identityProviders")
+        .iter()
+        .find(|p| p["providerId"] == "spiffe")
+        .expect("a SPIFFE identity provider");
+
+    let client = realm["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-sentinel-tf1")
+        .unwrap();
+
+    // The client names the provider by ALIAS. A mismatch here is a client
+    // that can never authenticate, reported as an unknown issuer.
+    assert_eq!(client["attributes"]["jwt.credential.issuer"], idp["alias"]);
+
+    // The IdP's trustDomain carries the scheme; SPIRE's own trust_domain
+    // is the bare form. Both strings live in this repo and they are not
+    // interchangeable.
+    let domain = idp["config"]["trustDomain"].as_str().unwrap();
+    assert!(
+        domain.starts_with("spiffe://"),
+        "trustDomain must carry the scheme, got {domain}"
+    );
+    let sub = client["attributes"]["jwt.credential.sub"].as_str().unwrap();
+    assert!(
+        sub.starts_with(&format!("{domain}/")),
+        "the client's sub {sub} is not inside the trust domain {domain}"
+    );
+
+    // Keycloak reads SPIRE's federation BUNDLE endpoint, not the OIDC
+    // Discovery Provider's JWKS. The two look alike and are not
+    // interchangeable; pointing at the wrong one fails as a key mismatch.
+    let endpoint = idp["config"]["bundleEndpoint"].as_str().unwrap();
+    assert!(
+        !endpoint.contains("oidc-discovery"),
+        "bundleEndpoint points at the OIDC discovery provider: {endpoint}"
     );
 }
 

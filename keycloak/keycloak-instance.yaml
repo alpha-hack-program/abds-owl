@@ -54,6 +54,39 @@ spec:
   http:
     httpEnabled: true
   #
+  # SPIFFE client authentication (SENTINEL_AUTH=spiffe).
+  #
+  # TWO features, not one. `client-auth-federated` is the mechanism --
+  # a client presenting a `client_assertion` signed by a registered
+  # identity provider instead of a client_id/client_secret pair.
+  # `spiffe` is the SPIFFE flavour of it, and it is the preview half:
+  # upstream keeps it preview until the OAuth SPIFFE Client
+  # Authentication draft is final, while the OIDC and Kubernetes
+  # flavours went supported in 26.6.
+  #
+  # Both are needed. With only `client-auth-federated` the realm import
+  # succeeds and the identity provider is simply rejected as an unknown
+  # providerId, which reads like a typo rather than a missing feature.
+  #
+  # Remove this block entirely for SENTINEL_AUTH=client-secret -- it
+  # costs nothing to leave, but a preview feature enabled for no reason
+  # is a thing to explain.
+  features:
+    enabled:
+      - client-auth-federated
+      - spiffe
+  #
+  # Keycloak fetches the SPIFFE trust bundle from SPIRE's federation
+  # bundle endpoint over TLS, and SPIRE serves it with its own
+  # certificate. Without this, that fetch fails and every client
+  # assertion is rejected for want of a key to verify it with.
+  #
+  # scripts/06-deploy-spire.sh writes the secret.
+  truststores:
+    spire:
+      secret:
+        name: spire-bundle-ca
+  #
   # NO DATABASE IS CONFIGURED, so this runs on ephemeral in-memory H2.
   #
   # Any restart of keycloak-0 -- a node drain, an OOM, or an automatic

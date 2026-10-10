@@ -41,7 +41,7 @@ need `run`. See
 ## Before you commit
 
 ```bash
-cargo test --workspace                       # 235, all green
+cargo test --workspace                       # 236, all green
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
 for c in helm/audit-collector helm/audit-dashboard helm/owl policies; do helm lint "$c"; done

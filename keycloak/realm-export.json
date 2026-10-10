@@ -239,6 +239,17 @@
   "defaultDefaultClientScopes": [
     "owl-claims"
   ],
+  "identityProviders": [
+    {
+      "alias": "spiffe",
+      "providerId": "spiffe",
+      "enabled": true,
+      "config": {
+        "trustDomain": "spiffe://esp.owl",
+        "bundleEndpoint": "<spire-bundle-endpoint>"
+      }
+    }
+  ],
   "clients": [
     {
       "clientId": "openshell-cli",
@@ -330,11 +341,10 @@
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
-      "clientAuthenticatorType": "client-jwt-spiffe",
+      "clientAuthenticatorType": "federated-jwt",
       "attributes": {
-        "spiffe.id": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1",
-        "spiffe.trust.domain": "esp.owl",
-        "use.jwks.url": "false"
+        "jwt.credential.issuer": "spiffe",
+        "jwt.credential.sub": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
       },
       "defaultClientScopes": [
         "openid",
