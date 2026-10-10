@@ -553,34 +553,35 @@ for — SENTINEL has no person behind it, so its identity comes from
 attestation and there is no secret anywhere to steal. Read
 [`SPIFFE.md`](SPIFFE.md) first; it is **preview**, deliberately.
 
-**Answer this before anything else.** The whole path rests on one
-feature that a Red Hat build may carry, gate, or omit:
+**The feature is there.** Confirmed on RHBK 26.6.7 — both
+`client-auth-federated[:v1]` and `spiffe[:v1]` appear in
+`kc.sh build --help-all`. Re-check on a different build with:
 
 ```bash
 oc -n keycloak exec keycloak-0 -- \
-  /opt/keycloak/bin/kc.sh show-config 2>/dev/null | grep -i feature
-# or, once it is running with the CR's features block:
-curl -s https://${KEYCLOAK_HOST}/realms/master/.well-known/openid-configuration \
-  | jq -r '.token_endpoint_auth_methods_supported'
+  /opt/keycloak/bin/kc.sh build --help-all 2>/dev/null | grep -iE 'spiffe|client-auth-federated'
 ```
 
-If `spiffe` is unavailable, go to the hedge in
+If a build ever lacks it, the hedge is in
 [`SPIFFE.md`](SPIFFE.md#the-hedge-if-the-preview-is-not-there) — plain
 external-OIDC federated client auth *is* supported in 26.6, and only the
 identity provider's `providerId` and config change.
 
+**Order matters here.** `scripts/07` registers the *supervisor* pod, whose
+only identifying label is a sandbox id regenerated on every recreate — so
+it runs **after** `08`, and again after any sandbox rebuild.
+
 ```bash
 scripts/06-deploy-spire.sh
+SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh   # creates the sandbox
+scripts/07-register-spire-entries.sh                    # then attest its supervisor
+```
 
-# CONFIRM the pod selector. scripts/07 refuses without it, and for a
-# reason: every sandbox here shares namespace and service account, so
-# ns+sa alone would hand Amaya's sandbox SENTINEL's identity.
-oc -n owl get pods --show-labels | grep sentinel
+`07` finds the supervisor itself, from the agent pod's `boundary-pair`
+label. To see what it is working with:
 
-OWL_SENTINEL_POD_SELECTOR=k8s:pod-name:<the-pod> \
-  scripts/07-register-spire-entries.sh
-
-SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh
+```bash
+oc -n owl get pods -l openshell.ai/component=supervisor --show-labels
 ```
 
 **Did the attestation actually do anything?** Three checks, in order —
@@ -607,7 +608,7 @@ And one the policy claims but `best_effort` may not deliver:
 # not enforcing on this kernel, compatibility: best_effort means it
 # silently is not -- and "the agent never sees the SVID" stops being true
 # without anything saying so.
-scripts/persona.sh sentinel run ls /run/spiffe   # must fail
+scripts/persona.sh sentinel run ls /spiffe-workload-api   # must fail
 ```
 
 **Did it land?**

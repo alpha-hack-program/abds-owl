@@ -38,9 +38,26 @@ SPIRE attests the pod: namespace, service account, image
                   on egress to the five MCP servers
 ```
 
-The agent process never sees the SVID or the token. The sandbox policy denies
-it `/run/spiffe` and `/run/spire` -- by omission, because
-`filesystem_policy` is an allow-list -- and the injection happens outside it.
+The agent process never sees the SVID or the token, and on a real cluster
+that turns out to be true for a stronger reason than the policy.
+
+**A sandbox is two pods.** Verified on sandbox341:
+
+| Pod | Image | Holds |
+|---|---|---|
+| `sentinel--sentinel-tf1` | `owl-sentinel-sandbox` | the agent |
+| `os-supervisor-<sandbox-id>` | `openshell/supervisor:0.1.2` | the SVID and the token |
+
+The Workload API socket is `/spiffe-workload-api/spire-agent.sock` and it
+is mounted into the *supervisor*. So the agent cannot reach it by pod
+separation, before any filesystem policy is considered. The policy's
+allow-list omission is a second line, not the only one -- which is just as
+well, given `landlock: compatibility: best_effort` may not enforce.
+
+Note the path: **not** `/run/spiffe`, which earlier drafts of this document
+and the policy comment both named. The allow-list denies both, but a
+verification command aimed at `/run/spiffe` proves nothing, because nothing
+was ever going to be there.
 
 **With one caveat worth checking on the day.** The policy sets
 `landlock: compatibility: best_effort`. If the node's kernel does not
@@ -50,7 +67,7 @@ static secret" argument collapses without any error anywhere. One command
 settles it:
 
 ```
-scripts/persona.sh sentinel run ls /run/spiffe    # must fail
+scripts/persona.sh sentinel run ls /spiffe-workload-api    # must fail
 ```
 
 ## What this buys

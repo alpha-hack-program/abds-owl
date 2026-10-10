@@ -241,12 +241,46 @@ Two more found the same way, after the first pass:
   authorization over workspaces and sandboxes, not SPIRE. `docs/SPIFFE.md`
   now says so.
 
-**Still open, and it needs the cluster:**
+**Answered on the cluster, 2026-10-11 (sandbox341):**
 
-1. **Does RHBK 26.6 ship the `spiffe` feature?** Upstream keeps it preview
-   until the OAuth SPIFFE Client Authentication draft is final, while the
-   OIDC and Kubernetes flavours went supported in 26.6. A Red Hat build may
-   carry it, gate it, or omit it. One command answers it.
+- **RHBK 26.6.7 ships both features.** `kc.sh build --help-all` lists
+  `client-auth-federated[:v1]` and `spiffe[:v1]`. The blocking question is
+  closed, positively: the preview path is available and the hedge is not
+  needed.
+- **The pod selector is known.** The agent pod is `sentinel--sentinel-tf1`
+  (`<workspace>--<sandbox>`).
+- **Namespace and service account discriminate nothing.** Every pod in
+  `owl` -- `sentinel--sentinel-tf1`, `amaya--amaya-tf1`, and every
+  `os-supervisor-*` -- runs as `openshell-sandbox`. The §3a refusal in
+  `scripts/07` was necessary, not theoretical.
+- **The SVID belongs to the SUPERVISOR, not the sandbox.** This is the big
+  one. Each sandbox is two pods: the agent
+  (`sentinel--sentinel-tf1`, `owl-sentinel-sandbox:0.4.3`) and a separate
+  supervisor (`os-supervisor-<sandbox-id>`,
+  `ghcr.io/nvidia/openshell/supervisor:0.1.2`). OpenShell's own
+  `examples/spiffe-token-grant-demo` is explicit: *"the sandbox supervisor
+  fetches a JWT-SVID from the SPIFFE Workload API, exchanges it ... and
+  injects the returned access token into the outbound HTTP request."*
+  Registering the agent pod would hand the SVID to the one process that
+  must never hold it.
+- **The supervisor has no durable name.** Its only distinguishing label is
+  `openshell.ai/sandbox-id=<uuid>`, regenerated on every recreate. The
+  agent pod carries the same uuid as `openshell.ai/boundary-pair`, so
+  `scripts/07` now discovers it — but **the script must run after the
+  sandbox exists and again after every recreate.** There is no selector
+  that can be registered ahead of time.
+- **The agent cannot reach the socket by pod separation**, not only by
+  Landlock. `workloadApiSocketPath` is
+  `/spiffe-workload-api/spire-agent.sock` and lives in the supervisor pod.
+  Note this is *not* `/run/spiffe`, which is what `docs/SPIFFE.md` and the
+  policy comment name — the allow-list denies both, but the verification
+  command in the guide was checking a path that never existed.
+- `providerTokenGrants.spiffe.enabled` is currently **false**: `.env` says
+  `SENTINEL_AUTH=client-secret`, so `scripts/02` disabled it.
+- Node kernel is `5.14.0-687.48.1.el9_8`. Landlock enforcement still
+  unconfirmed; `/sys/kernel/security/lsm` is not readable from a pod.
+
+**Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
 3. `federation.bundleEndpoint` key path against the actual SPIRE chart --
    and Red Hat's Zero Trust Workload Identity Manager drives SPIRE through

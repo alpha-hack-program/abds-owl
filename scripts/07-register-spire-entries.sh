@@ -17,23 +17,53 @@ SPIFFE_ID="spiffe://${TRUST_DOMAIN}/ns/${OPENSHELL_NAMESPACE}/sandbox/sentinel-t
 SANDBOX_SA="${OWL_SENTINEL_SERVICE_ACCOUNT:-openshell-sandbox}"
 CLUSTER_NAME="${SPIRE_CLUSTER_NAME:-owl-cluster}"
 
+# THE SVID GOES TO THE SUPERVISOR, NOT TO THE SANDBOX.
+#
+# Verified against a running cluster and against OpenShell's own
+# examples/spiffe-token-grant-demo, which says it plainly: "the sandbox
+# supervisor fetches a JWT-SVID from the SPIFFE Workload API, exchanges it
+# ... and injects the returned access token into the outbound HTTP request."
+#
+# Every sandbox is TWO pods:
+#
+#   sentinel--sentinel-tf1                    the agent   (owl-sentinel-sandbox)
+#   os-supervisor-<sandbox-id>                the holder  (openshell/supervisor)
+#
+# Registering the agent pod would issue an SVID to the one process that must
+# never have it. The supervisor is the workload to attest.
+#
+# The supervisor carries no sandbox NAME -- only
+# `openshell.ai/sandbox-id=<uuid>`, generated per sandbox and different
+# after every recreate. The agent pod carries the same uuid as
+# `openshell.ai/boundary-pair`, which is how this finds it.
+#
+# Consequence worth stating: THIS SCRIPT MUST RUN AFTER THE SANDBOX EXISTS,
+# AND AGAIN AFTER EVERY RECREATE. There is no durable selector to register
+# ahead of time.
+AGENT_POD="${OWL_SENTINEL_AGENT_POD:-sentinel--sentinel-tf1}"
+if [[ -z "${OWL_SENTINEL_POD_SELECTOR:-}" ]]; then
+  PAIR="$(oc -n "${OPENSHELL_NAMESPACE}" get pod "${AGENT_POD}" \
+    -o jsonpath='{.metadata.labels.openshell\.ai/boundary-pair}' 2>/dev/null || true)"
+  if [[ -n "${PAIR}" ]]; then
+    export OWL_SENTINEL_POD_SELECTOR="k8s:pod-label:openshell.ai/sandbox-id:${PAIR}"
+    say "Found ${AGENT_POD}'s supervisor: sandbox-id ${PAIR}"
+  else
+    warn "Could not read ${AGENT_POD}'s boundary-pair label.
+  Create the sandbox first (scripts/08), or set OWL_SENTINEL_POD_SELECTOR
+  by hand after finding the supervisor:
+    oc -n ${OPENSHELL_NAMESPACE} get pods -l openshell.ai/component=supervisor --show-labels"
+  fi
+fi
+
 # A THIRD selector is mandatory, and this is not pedantry.
 #
-# Every OpenShell sandbox in this namespace runs under the same service
-# account. Registering on `k8s:ns` + `k8s:sa` alone would therefore hand
-# SENTINEL's SVID to Amaya's sandbox, Bruno's, and the admin's -- any of
-# them could then mint SENTINEL's token and raise alerts. That is the exact
-# confused-deputy this design claims to prevent, and it would be invisible:
-# everything would work, and the attestation argument would be false.
-#
-# So narrow it to the pod. The selector below is a GUESS about how
-# OpenShell labels sandbox pods; confirm it against a running one:
-#
-#   oc -n "${OPENSHELL_NAMESPACE}" get pods --show-labels | grep sentinel
-#
-# Then set OWL_SENTINEL_POD_SELECTOR to what you saw, e.g.
-#   OWL_SENTINEL_POD_SELECTOR=k8s:pod-label:app.kubernetes.io/instance:sentinel-tf1
-#   OWL_SENTINEL_POD_SELECTOR=k8s:pod-name:sentinel-tf1-0
+# CONFIRMED on sandbox341, 2026-10-11: every supervisor and every agent pod
+# in this namespace runs as serviceaccount `openshell-sandbox`. So
+# `k8s:ns` + `k8s:sa` identify "some OWL sandbox" and nothing more --
+# Amaya's supervisor matches them exactly as well as SENTINEL's, and would
+# receive SENTINEL's SVID. That is the confused-deputy this design claims
+# to prevent, and it would be invisible: everything would work and the
+# attestation argument would be false.
 POD_SELECTOR="${OWL_SENTINEL_POD_SELECTOR:-}"
 if [[ -z "${POD_SELECTOR}" ]]; then
   die "OWL_SENTINEL_POD_SELECTOR is unset.
