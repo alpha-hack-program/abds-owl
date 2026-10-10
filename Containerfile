@@ -44,6 +44,7 @@ COPY crates/owl-mcp-j4-logistics/Cargo.toml crates/owl-mcp-j4-logistics/
 COPY crates/owl-mcp-maneuver/Cargo.toml crates/owl-mcp-maneuver/
 COPY crates/owl-mcp-fires/Cargo.toml crates/owl-mcp-fires/
 COPY crates/owl-scenario-player/Cargo.toml crates/owl-scenario-player/
+COPY crates/owl-sensor-gen/Cargo.toml crates/owl-sensor-gen/
 COPY crates/owl-sentinel-runner/Cargo.toml crates/owl-sentinel-runner/
 COPY crates/owl-console/Cargo.toml crates/owl-console/
 # Not built into any image, but both are workspace members, and cargo

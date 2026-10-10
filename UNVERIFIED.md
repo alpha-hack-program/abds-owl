@@ -675,11 +675,51 @@ has never been applied. It uses in-memory H2 storage, which upstream warns
 loses the whole realm on any `keycloak-0` restart. That is a real hazard for
 an unattended demo, not a theoretical one, and the file says so inline.
 
+### 14. The sensor feed over MQTT — **local only**
+
+`OWL_INGEST=mqtt` deploys a Mosquitto broker and `owl-sensor-gen`, and the
+scenario player stages what arrives into `shared.ingest_inbox` and admits it
+on the scenario clock. See [`docs/MQTT.md`](docs/MQTT.md).
+
+**Proven**, against a real Mosquitto 2.0.22 on this laptop, with
+`Store::memory()`:
+
+- the player subscribed to `owl/sensors/#` and the generator connected;
+- paused at 05:12Z the generator published **E1 only** — the scene starts
+  paused, and a feed that ignored that would dump the whole scene before
+  anyone pressed `start`;
+- `set_time 05:33Z` admitted E2–E8, E8 landing in J2's restricted store;
+- winding back to 05:18Z **withdrew** E3–E8 and all three tracks, leaving
+  E1 and E2, exactly as the seed path does;
+- `POST /reset` bumped `run_id` 1 → 2, the generator logged
+  `scene was reset; rewinding the feed`, and the replay was identical.
+
+**Not proven:**
+
+- **Any of it on a cluster.** The chart renders and lints; no pod has run.
+  `eclipse-mosquitto:2.0.22` has never been pulled onto OpenShift, and it
+  runs as a non-root arbitrary UID there — if `/mosquitto` is not writable
+  by the namespace UID this fails the same way the sandbox images did, and
+  the fix will be the same kind of `chmod` in a rebuilt image.
+- **`Store::Pg`.** The inbox (`shared.ingest_inbox`) and the run counter
+  (`shared.run_marker`) exist only in migrations 0002 and 0003 and have
+  never touched a database. The memory and Postgres backends are separate
+  implementations behind one enum, which is precisely where they drift.
+- **`owl-sensor-gen` as an image.** It is in `scripts/build-images.sh` and
+  the Containerfile — a test now enforces both — but has never been built.
+- **Two readers of one broker.** Only the player subscribes today. Nothing
+  says what happens when the console also wants the raw feed.
+
+The acceptance claim — `OWL_INGEST=mqtt` produces the same picture as
+`seed` — is asserted by `advance_gives_the_same_scene_either_way` at
+05:12Z, 05:33Z and 06:00Z, comparing full records. That is a test, not a
+cluster run.
+
 ---
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 195 green.
+1. `cargo test --workspace` — should stay at 235 green.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

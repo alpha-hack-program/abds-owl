@@ -108,9 +108,34 @@ scenarioPlayer:
   speedFactor: 4
   # Demo-only placeholder; scripts/02-deploy-owl.sh generates a real one.
   adminToken: "owl-demo-admin-token"
+  # Where sensor reports come from: `seed` or `mqtt`.
+  #
+  # Config, deliberately not a seventh switch: the demo's argument is six
+  # switches and one clock command. With `mqtt` the reports arrive over the
+  # feed and are admitted on the scenario clock exactly as the seed releases
+  # them -- same picture, provably. Set `sensorFeed.enabled` too.
+  ingest: seed
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 256Mi }
+
+# The sensor feed: a Mosquitto broker and the generator that publishes the
+# scene into it. Off unless `scenarioPlayer.ingest` is `mqtt`.
+#
+# No Route on either. Nothing outside the cluster may inject sensor data.
+sensorFeed:
+  enabled: false
+  broker:
+    image:
+      repository: "docker.io/library/eclipse-mosquitto"
+      tag: "2.0.22"
+    resources:
+      requests: { cpu: 10m, memory: 16Mi }
+      limits: { memory: 64Mi }
+  generator:
+    resources:
+      requests: { cpu: 10m, memory: 16Mi }
+      limits: { memory: 64Mi }
 
 console:
   enabled: true

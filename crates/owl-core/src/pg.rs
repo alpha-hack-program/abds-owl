@@ -103,6 +103,43 @@ impl PgStore {
         Ok(())
     }
 
+    /// Which run this is. Monotonic, bumped by `reset`.
+    pub async fn run_id(&self) -> anyhow::Result<u64> {
+        let row = sqlx::query("SELECT run_id FROM shared.run_marker WHERE id = 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(match row {
+            Some(r) => r.try_get::<i64, _>("run_id")?.max(0) as u64,
+            None => 1,
+        })
+    }
+
+    pub async fn put_inbox(&self, message: &crate::ingest::SensorMessage) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO shared.ingest_inbox (event_id, t_ms, message, received_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (event_id) DO UPDATE SET
+               t_ms = EXCLUDED.t_ms,
+               message = EXCLUDED.message,
+               received_at = EXCLUDED.received_at",
+        )
+        .bind(message.id())
+        .bind(message.t.millis())
+        .bind(serde_json::to_value(message)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_inbox(&self) -> anyhow::Result<Vec<crate::ingest::SensorMessage>> {
+        let rows = sqlx::query("SELECT message FROM shared.ingest_inbox ORDER BY t_ms, event_id")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| Ok(serde_json::from_value(r.try_get("message")?)?))
+            .collect()
+    }
+
     pub async fn switches(&self) -> anyhow::Result<BTreeSet<String>> {
         let rows = sqlx::query("SELECT name FROM shared.switches WHERE on_ IS TRUE")
             .fetch_all(&self.pool)
@@ -314,6 +351,15 @@ impl PgStore {
                 .execute(&mut *tx)
                 .await?;
         }
+        // Up, never cleared. A sensor feed watching for a reset has nothing
+        // else to watch: the clock after a reset reads exactly what it read
+        // before the scene began.
+        sqlx::query(
+            "INSERT INTO shared.run_marker (id, run_id) VALUES (1, 2)
+             ON CONFLICT (id) DO UPDATE SET run_id = shared.run_marker.run_id + 1",
+        )
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }

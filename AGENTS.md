@@ -41,7 +41,7 @@ need `run`. See
 ## Before you commit
 
 ```bash
-cargo test --workspace                       # 195, all green
+cargo test --workspace                       # 235, all green
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
 for c in helm/audit-collector helm/audit-dashboard helm/owl policies; do helm lint "$c"; done
@@ -75,6 +75,8 @@ here is the index:
 | The gateway needs its realm to exist *before* the chart | ordering in `scripts/02` |
 | `providers_v2_enabled` was removed in 0.1.2 | nothing to enable |
 | `openshell` has no Intel-macOS build | build from source; [RUN-THE-DEMO](docs/RUN-THE-DEMO.md#getting-the-openshell-cli) |
+| A new crate needs a line in `Containerfile` *and* `build-images.sh`, or it fails only in the image | `crates/owl-core/tests/packaging.rs` guards both |
+| Two MQTT clients sharing a client id evict each other, silently | `feed.rs`, and `Recreate` on the generator |
 
 ## Do not break these
 
@@ -102,3 +104,4 @@ here is the index:
 | [`docs/scene1-design.md`](docs/scene1-design.md) | the scene's reasoning |
 | [`docs/SPIFFE.md`](docs/SPIFFE.md) | the preview path |
 | [`docs/SESSION-AUDITOR.md`](docs/SESSION-AUDITOR.md) | scoring an agent's turns |
+| [`docs/MQTT.md`](docs/MQTT.md) | sensor reports over a feed, and why they are admitted on the scenario clock |

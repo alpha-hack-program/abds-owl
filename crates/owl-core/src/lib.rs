@@ -25,6 +25,7 @@ pub mod ccir;
 pub mod engine;
 pub mod error;
 pub mod geometry;
+pub mod ingest;
 #[cfg(feature = "postgres")]
 pub mod pg;
 pub mod player;

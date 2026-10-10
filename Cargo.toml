@@ -9,6 +9,7 @@ members = [
     "crates/owl-mcp-maneuver",
     "crates/owl-mcp-fires",
     "crates/owl-scenario-player",
+    "crates/owl-sensor-gen",
     "crates/owl-sentinel-runner",
     "crates/owl-session-auditor",
     "crates/owl-console",
@@ -34,6 +35,7 @@ futures = "0.3"
 futures-core = "0.3"
 futures-util = "0.3"
 http = "1"
+rumqttc = { version = "0.24", default-features = false }
 rmcp = { version = "3.5", default-features = false, features = [
     "server",
     "transport-streamable-http-server",

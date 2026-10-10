@@ -387,7 +387,7 @@ pub struct Sensor {
 
 /// One scripted sensor report. Free-text fields (`text`) are never merged into
 /// structured fields: tools surface them under `untrusted_text`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SensorEvent {
     pub id: String,
     pub t: ScenarioTime,

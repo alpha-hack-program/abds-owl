@@ -1,7 +1,18 @@
 # TODO list
 
-- [] Generate MQTT data to a MQTT endpoint that receives seonsor data
+- [~] Generate MQTT data to a MQTT endpoint that receives seonsor data
+      Built and proven locally: `OWL_INGEST=mqtt` deploys Mosquitto plus
+      `owl-sensor-gen`, which publishes the script the seed implies, paced by
+      the SCENARIO clock (it reads `/state`, never writes it — so pause, set,
+      speed and reset all work without a line of code in the generator). The
+      player stages into `shared.ingest_inbox` and admits on `t <= now`, so the
+      picture is identical to the seed path and arrival time changes nothing.
+      Left: run it on a cluster, and against `Store::Pg`. See docs/MQTT.md and
+      UNVERIFIED §14.
 - [] Panasonic to generate MQTT if threat detected
+      Needs Lane C: `World::load` resolves every field from the baked seed and
+      `filter_map` silently drops ids it does not know, so a report from a real
+      sensor would vanish without an error. One change, in `world.rs`.
 - [] Realistic map
   - [] Zoom
   - [] Mountains?

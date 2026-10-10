@@ -1,0 +1,138 @@
+{{- if .Values.sensorFeed.enabled }}
+{{/*
+The sensor feed: a broker and a generator.
+
+Off by default. The scene releases from the baked seed unless
+`scenarioPlayer.ingest` is `mqtt`, and a deployment that could not reach a
+broker must not come up with an empty picture and no explanation.
+
+NO ROUTE, deliberately. Nothing outside the cluster may inject sensor data;
+that would be a far larger hole than the one the `ddil` switch dramatizes.
+The broker listens on the Service network and nowhere else.
+
+See docs/MQTT.md.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: owl-mosquitto
+  labels:
+    app.kubernetes.io/name: owl-mosquitto
+    {{- include "owl.labels" . | nindent 4 }}
+data:
+  mosquitto.conf: |
+    # Exercise data on a cluster-internal network with no Route. Anonymous
+    # is honest about what this is: the authorization that matters in this
+    # demo is on the MCP servers, and pretending otherwise here would be
+    # security theatre on the one path no agent can reach.
+    listener 1883
+    allow_anonymous true
+    # The inbox in Postgres is the durable copy. A broker-side queue of
+    # reports from a previous run would replay into a scene that has moved
+    # on, so nothing is persisted here.
+    persistence false
+    log_dest stdout
+    log_type warning
+    log_type error
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owl-mosquitto
+  labels:
+    app.kubernetes.io/name: owl-mosquitto
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: owl-mosquitto
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: owl-mosquitto
+        {{- include "owl.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: mosquitto
+          image: "{{ .Values.sensorFeed.broker.image.repository }}:{{ .Values.sensorFeed.broker.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
+          ports:
+            - name: mqtt
+              containerPort: 1883
+          readinessProbe:
+            tcpSocket: { port: mqtt }
+            initialDelaySeconds: 2
+          resources:
+            {{- toYaml .Values.sensorFeed.broker.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /mosquitto/config
+      volumes:
+        - name: config
+          configMap:
+            name: owl-mosquitto
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: owl-mosquitto
+  labels:
+    app.kubernetes.io/name: owl-mosquitto
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: owl-mosquitto
+  ports:
+    - name: mqtt
+      port: 1883
+      targetPort: mqtt
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owl-sensor-gen
+  labels:
+    app.kubernetes.io/name: owl-sensor-gen
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    # Two generators would present the same MQTT client id, and a broker
+    # evicts the older connection when that happens -- so they would take
+    # turns disconnecting each other and publish almost nothing, with no
+    # error anywhere to say so.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: owl-sensor-gen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: owl-sensor-gen
+        {{- include "owl.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: sensor-gen
+          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}/owl-sensor-gen:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run"]
+          env:
+            # It reads the clock and never writes it, so it needs no admin
+            # token. The clock has one writer: the operator, via clock.sh.
+            - name: OWL_PLAYER_URL
+              value: "http://owl-scenario-player:{{ .Values.scenarioPlayer.port }}"
+            - name: OWL_MQTT_HOST
+              value: "owl-mosquitto"
+            - name: OWL_MQTT_PORT
+              value: "1883"
+            - name: OWL_MQTT_CLIENT_ID
+              value: "owl-sensor-gen"
+            - name: NATION
+              value: {{ .Values.nation | quote }}
+            - name: RUST_LOG
+              value: "info"
+          resources:
+            {{- toYaml .Values.sensorFeed.generator.resources | nindent 12 }}
+{{- end }}

@@ -44,13 +44,34 @@ pub fn released_text(event: &SensorEvent, injection_on: bool) -> Option<String> 
 /// them, so the player can loop as fast as it likes and `POST /clock set_time`
 /// can jump the clock backwards and forwards.
 pub async fn release_due(seed: &'static Seed, store: &Store) -> anyhow::Result<ReleaseReport> {
+    release(seed, store, true).await
+}
+
+/// Release the tracks and leave the sensor reports alone.
+///
+/// For `OWL_INGEST=mqtt`, where the reports arrive over the feed and
+/// [`crate::ingest::admit_due`] owns them. Tracks stay seeded either way:
+/// correlation is a decision `seed/scene1-seed.json` makes deliberately, not
+/// one a feed could supply. See `docs/MQTT.md`.
+pub async fn release_tracks_only(
+    seed: &'static Seed,
+    store: &Store,
+) -> anyhow::Result<ReleaseReport> {
+    release(seed, store, false).await
+}
+
+async fn release(
+    seed: &'static Seed,
+    store: &Store,
+    events: bool,
+) -> anyhow::Result<ReleaseReport> {
     let now = store.now().await?;
     let switches = store.switches().await?;
     let injection = switches.contains("injection");
     let schedule = schedule(seed, &switches);
     let mut report = ReleaseReport::default();
 
-    for event in schedule.events {
+    for event in schedule.events.iter().filter(|_| events) {
         let kind = if event.store == "j2" {
             RecordKind::RestrictedEvent
         } else {

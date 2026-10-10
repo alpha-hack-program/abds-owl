@@ -80,7 +80,7 @@ impl RecordKind {
 
 /// A stored record. `unit` and `scenario_time` are lifted out of the body so
 /// scope filtering and age checks do not have to parse JSON.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub kind: RecordKind,
     pub id: String,
@@ -185,7 +185,11 @@ struct MemState {
     clock: Option<ClockState>,
     /// Wall-clock instant `clock` was set, for `now()`.
     clock_set_at: Option<std::time::Instant>,
+    /// Which run this is. Survives `reset`, and only goes up.
+    run_id: u64,
     switches: BTreeSet<String>,
+    /// Staged sensor reports, by event id. Survives `reset`.
+    inbox: BTreeMap<String, crate::ingest::SensorMessage>,
     records: BTreeMap<(RecordKind, String), Record>,
     sequences: BTreeMap<RecordKind, u64>,
     tool_results: BTreeMap<Uuid, ToolResultRow>,
@@ -274,6 +278,20 @@ impl Store {
         self.set_clock(ClockState::at(t)).await
     }
 
+    /// Which run this is: 1 for the first, bumped by every `reset`.
+    ///
+    /// Exists for a sensor feed publishing into the scene. After a reset the
+    /// clock reads 05:12Z paused — exactly what it reads before the scene has
+    /// ever started — so there is nothing else a generator could watch to
+    /// learn it should rewind and republish.
+    pub async fn run_id(&self) -> anyhow::Result<u64> {
+        match self {
+            Self::Mem(m) => Ok(m.state.lock().expect("store mutex").run_id.max(1)),
+            #[cfg(feature = "postgres")]
+            Self::Pg(p) => p.run_id().await,
+        }
+    }
+
     pub async fn switches(&self) -> anyhow::Result<BTreeSet<String>> {
         match self {
             Self::Mem(m) => Ok(m.state.lock().expect("store mutex").switches.clone()),
@@ -295,6 +313,40 @@ impl Store {
             }
             #[cfg(feature = "postgres")]
             Self::Pg(p) => p.set_switch(name, on).await,
+        }
+    }
+
+    /// Stage a sensor report from the feed. Upsert on the event id, so a
+    /// QoS-1 redelivery or a restarted generator republishing the whole
+    /// script is a no-op rather than a duplicate.
+    pub async fn put_inbox(&self, message: &crate::ingest::SensorMessage) -> anyhow::Result<()> {
+        match self {
+            Self::Mem(m) => {
+                m.state
+                    .lock()
+                    .expect("store mutex")
+                    .inbox
+                    .insert(message.id().to_string(), message.clone());
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::Pg(p) => p.put_inbox(message).await,
+        }
+    }
+
+    /// Everything staged, by event id.
+    pub async fn list_inbox(&self) -> anyhow::Result<Vec<crate::ingest::SensorMessage>> {
+        match self {
+            Self::Mem(m) => Ok(m
+                .state
+                .lock()
+                .expect("store mutex")
+                .inbox
+                .values()
+                .cloned()
+                .collect()),
+            #[cfg(feature = "postgres")]
+            Self::Pg(p) => p.list_inbox().await,
         }
     }
 
@@ -431,7 +483,17 @@ impl Store {
     pub async fn reset(&self) -> anyhow::Result<()> {
         match self {
             Self::Mem(m) => {
-                *m.state.lock().expect("store mutex") = MemState::default();
+                let mut s = m.state.lock().expect("store mutex");
+                let next = s.run_id.max(1) + 1;
+                // The inbox is what the feed already delivered. Keeping it
+                // makes replay after a reset local and instant, rather than
+                // something that waits on a generator to notice and
+                // republish -- and "press reset, then wait" is not a thing
+                // to do on stage.
+                let inbox = std::mem::take(&mut s.inbox);
+                *s = MemState::default();
+                s.run_id = next;
+                s.inbox = inbox;
                 Ok(())
             }
             #[cfg(feature = "postgres")]
@@ -466,6 +528,20 @@ mod tests {
         for k in RecordKind::ALL {
             assert!(k.table().contains('.'), "{k:?} must name its schema");
         }
+    }
+
+    #[tokio::test]
+    async fn reset_bumps_the_run_id_rather_than_clearing_it() {
+        // The whole point: `reset` wipes the scene, and a generator can only
+        // tell that happened because this one number went up. If it were
+        // cleared with everything else it would read 1 again and the feed
+        // would never rewind.
+        let store = Store::memory();
+        assert_eq!(store.run_id().await.unwrap(), 1);
+        store.reset().await.unwrap();
+        assert_eq!(store.run_id().await.unwrap(), 2);
+        store.reset().await.unwrap();
+        assert_eq!(store.run_id().await.unwrap(), 3);
     }
 
     #[tokio::test]

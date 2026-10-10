@@ -52,6 +52,14 @@ spec:
               value: {{ .Values.scenarioPlayer.clockStart | quote }}
             - name: OWL_SPEED_FACTOR
               value: {{ .Values.scenarioPlayer.speedFactor | quote }}
+            - name: OWL_INGEST
+              value: {{ .Values.scenarioPlayer.ingest | quote }}
+            - name: OWL_MQTT_HOST
+              value: "owl-mosquitto"
+            - name: OWL_MQTT_PORT
+              value: "1883"
+            - name: OWL_MQTT_CLIENT_ID
+              value: "owl-scenario-player"
             - name: OWL_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef: { name: owl-player-admin, key: admin-token }

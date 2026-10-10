@@ -11,6 +11,7 @@ repository.workspace = true
 owl-core = { workspace = true, features = ["postgres", "mcp"] }
 anyhow.workspace = true
 axum.workspace = true
+rumqttc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

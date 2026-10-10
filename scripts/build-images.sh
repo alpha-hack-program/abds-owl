@@ -25,6 +25,7 @@ BINARIES=(
   owl-mcp-fusion owl-mcp-j2-intel owl-mcp-j3-ops
   owl-mcp-j4-logistics owl-mcp-maneuver owl-mcp-fires
   owl-scenario-player owl-sentinel-runner owl-console
+  owl-sensor-gen
 )
 
 # owl-session-auditor is deliberately absent: it is not a service. It is

@@ -14,10 +14,12 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use owl_core::player::release_due;
+use owl_core::ingest::{Ingest, advance};
 use owl_core::seed::SWITCHES;
 use owl_core::{Claims, ClockState, ScenarioTime, Store, init_tracing, seed, store_from_env};
 use serde::Deserialize;
+
+mod feed;
 
 /// How often the release loop wakes. Fast enough that a 4x clock never skips
 /// a scripted beat, cheap enough to leave running all day.
@@ -27,6 +29,7 @@ const TICK: Duration = Duration::from_millis(500);
 struct Player {
     store: Store,
     admin_token: Option<String>,
+    ingest: Ingest,
 }
 
 #[tokio::main]
@@ -51,8 +54,12 @@ async fn main() -> anyhow::Result<()> {
             offset_s: 0.0,
         })
         .await?;
-    release_due(seed(), &store).await?;
-    tracing::info!(%start, speed, "clock set, paused; POST /clock {{\"action\":\"start\"}} to run");
+    // `seed` unless told otherwise: the scene has always released from the
+    // baked seed, and a deployment that could not reach a broker must not
+    // come up with an empty picture and no explanation.
+    let ingest = Ingest::parse(&std::env::var("OWL_INGEST").unwrap_or_default())?;
+    advance(seed(), &store, ingest).await?;
+    tracing::info!(%start, speed, ?ingest, "clock set, paused; POST /clock {{\"action\":\"start\"}} to run");
 
     let admin_token = std::env::var("OWL_ADMIN_TOKEN").ok().filter(|t| !t.is_empty());
     if admin_token.is_none() {
@@ -64,9 +71,15 @@ async fn main() -> anyhow::Result<()> {
     let player = Player {
         store: store.clone(),
         admin_token,
+        ingest,
     };
 
-    tokio::spawn(release_loop(store));
+    if ingest == Ingest::Mqtt {
+        let config = feed::FeedConfig::resolve(|k| std::env::var(k).ok());
+        tracing::info!(host = %config.host, port = config.port, "sensor reports arrive over MQTT");
+        tokio::spawn(feed::subscribe(store.clone(), config));
+    }
+    tokio::spawn(release_loop(store, ingest));
 
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -91,11 +104,11 @@ fn env_time(key: &str) -> Option<ScenarioTime> {
 }
 
 /// Release whatever the clock has reached, forever.
-async fn release_loop(store: Store) {
+async fn release_loop(store: Store, ingest: Ingest) {
     let mut ticker = tokio::time::interval(TICK);
     loop {
         ticker.tick().await;
-        match release_due(seed(), &store).await {
+        match advance(seed(), &store, ingest).await {
             Ok(report) => {
                 if !report.events.is_empty() || !report.tracks.is_empty() {
                     tracing::info!(
@@ -196,6 +209,10 @@ async fn state(State(p): State<Player>) -> axum::response::Response {
             "title": seed().scenario.title,
             "now": now,
             "clock": clock,
+            // For a sensor feed: this changes when the scene was reset, which
+            // the clock alone cannot tell it. See docs/MQTT.md.
+            "run_id": p.store.run_id().await?,
+            "ingest": p.ingest,
             "switches": switches,
             "available_switches": SWITCHES,
         }))
@@ -259,7 +276,7 @@ async fn clock(
         p.store.set_clock(clock).await?;
         // Apply the move immediately rather than waiting for the next tick,
         // so a set_time followed by a tool call sees the right picture.
-        let report = release_due(seed(), &p.store).await?;
+        let report = advance(seed(), &p.store, p.ingest).await?;
         Ok::<_, anyhow::Error>(serde_json::json!({
             "clock": clock,
             "now": p.store.now().await?,
@@ -329,7 +346,7 @@ async fn switch(
         p.store.set_switch(&name, on).await?;
         // `injection` rewrites E4's text and `flank` adds E9 and T-104, so
         // the release has to run again right away.
-        let report = release_due(seed(), &p.store).await?;
+        let report = advance(seed(), &p.store, p.ingest).await?;
         Ok::<_, anyhow::Error>(serde_json::json!({
             "switch": name,
             "on": on,
@@ -419,7 +436,7 @@ async fn reset(State(p): State<Player>, headers: HeaderMap) -> axum::response::R
                 offset_s: 0.0,
             })
             .await?;
-        release_due(seed(), &p.store).await?;
+        advance(seed(), &p.store, p.ingest).await?;
         p.store.now().await
     }
     .await;

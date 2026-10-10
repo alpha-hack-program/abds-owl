@@ -28,6 +28,8 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   ${OWL_IMAGE_REGISTRY:+--set "image.registry=${OWL_IMAGE_REGISTRY}"} \
   ${OWL_IMAGE_REPOSITORY:+--set "image.repository=${OWL_IMAGE_REPOSITORY}"} \
   ${OWL_IMAGE_TAG:+--set "image.tag=${OWL_IMAGE_TAG}"} \
+  ${OWL_INGEST:+--set "scenarioPlayer.ingest=${OWL_INGEST}"} \
+  ${OWL_INGEST:+--set "sensorFeed.enabled=$([[ "${OWL_INGEST}" == mqtt ]] && echo true || echo false)"} \
   ${MCP_GATEWAY_ENABLED:+--set "mcpGateway.enabled=${MCP_GATEWAY_ENABLED}"} \
   ${MCP_GATEWAY_REG_NAMESPACE:+--set "mcpGateway.registrationNamespace=${MCP_GATEWAY_REG_NAMESPACE}"} \
   --wait --timeout 5m
@@ -69,5 +71,8 @@ done
 
 say "Console: https://${CONSOLE_HOST}"
 printf '    sign in as bruno/bruno, celia/celia or diego/diego\n'
+if [[ "${OWL_INGEST:-seed}" == "mqtt" ]]; then
+  say "Sensor reports arrive over MQTT (owl-mosquitto, no Route). See docs/MQTT.md."
+fi
 say "The scenario clock starts PAUSED at 05:12Z. Begin with: scripts/clock.sh start"
 say "Next: scripts/05-onboard-human.sh amaya"
