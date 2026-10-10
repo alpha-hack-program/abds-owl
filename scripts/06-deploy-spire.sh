@@ -14,6 +14,10 @@ need oc helm
 # shared namespace would silently replace it.
 SPIRE_NAMESPACE="${SPIRE_NAMESPACE:-owl-spire}"
 TRUST_DOMAIN="${SPIRE_TRUST_DOMAIN:-esp.owl}"
+CLUSTER_NAME="${SPIRE_CLUSTER_NAME:-owl-cluster}"
+# The agent's own identity, for NODE attestation. Nothing to do with
+# SENTINEL: this is which agents may join the trust domain at all.
+AGENT_SA="${SPIRE_AGENT_SERVICE_ACCOUNT:-spire-agent}"
 
 # A SPIRE agent is a DaemonSet and the Workload API socket is a hostPath, so
 # two SPIRE installs on one cluster contend for the same node-level
@@ -40,7 +44,10 @@ say "SPIRE server (trust domain ${TRUST_DOMAIN})"
 helm upgrade --install spire-server spiffe/spire-server \
   --namespace "${SPIRE_NAMESPACE}" \
   -f "${OWL_ROOT}/spire/values-spire-server.yaml" \
-  --set "trustDomain=${TRUST_DOMAIN}" --wait --timeout 5m
+  --set "trustDomain=${TRUST_DOMAIN}" \
+  --set "nodeAttestor.k8sPsat.clusters[0].name=${CLUSTER_NAME}" \
+  --set "nodeAttestor.k8sPsat.clusters[0].serviceAccountAllowList[0]=${SPIRE_NAMESPACE}:${AGENT_SA}" \
+  --wait --timeout 5m
 
 say "SPIRE agent"
 helm upgrade --install spire-agent spiffe/spire-agent \

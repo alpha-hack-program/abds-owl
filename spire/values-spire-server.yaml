@@ -11,10 +11,17 @@ trustDomain: "esp.owl"
 persistence:
   enabled: true
 
-# Pods are attested by their Kubernetes identity: namespace, service
-# account, and the projected service account token. A tampered image placed
-# in a different namespace or under a different service account does not
-# match the entry in scripts/06-register-spire-entries.sh and gets no SVID.
+# NODE attestation: which agents may join the trust domain.
+#
+# This allowlist is about the SPIRE AGENT, not about SENTINEL. The agent is
+# a DaemonSet in the SPIRE namespace running as `spire-agent`, and it proves
+# the node's identity with a projected service account token. Workload
+# attestation -- which pod gets which SVID -- is a separate step, done by
+# the entries in scripts/07-register-spire-entries.sh.
+#
+# This used to read `owl:default`, which is neither the agent's namespace
+# nor its service account, so no agent could have attested at all. scripts/06
+# overrides it with the real SPIRE_NAMESPACE.
 nodeAttestor:
   k8sPsat:
     enabled: true
@@ -23,7 +30,7 @@ nodeAttestor:
         # [VERIFY] the issuer your cluster actually advertises:
         #   oc get --raw /.well-known/openid-configuration | jq -r .issuer
         serviceAccountAllowList:
-          - "owl:default"
+          - "owl-spire:spire-agent"
 
 # The federation bundle endpoint. THIS is what Keycloak reads.
 #

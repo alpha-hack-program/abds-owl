@@ -225,6 +225,22 @@ And one that was a security hole rather than a gap:
 IdP exists, that the client's `sub` lies inside the IdP's trust domain, and
 that the bundle endpoint is not the discovery provider.
 
+Two more found the same way, after the first pass:
+
+- **The node attestor allowlist named the wrong identity.**
+  `serviceAccountAllowList: ["owl:default"]` is neither the SPIRE agent's
+  namespace nor its service account -- the agent is a DaemonSet in
+  `owl-spire` running as `spire-agent`. No agent could have node-attested,
+  so no workload could have been issued anything. `scripts/06` now sets it
+  from `SPIRE_NAMESPACE` and `SPIRE_AGENT_SERVICE_ACCOUNT`.
+- **"A tampered image gets no SVID" was never true.** Nothing selects on
+  the image, and adding `k8s:container-image` would not fix it: the process
+  that opens the Workload API socket is the OpenShell supervisor, not
+  SENTINEL's container, and the supervisor's image is identical in every
+  sandbox. What actually prevents a forged `sentinel-tf1` is OpenShell's
+  authorization over workspaces and sandboxes, not SPIRE. `docs/SPIFFE.md`
+  now says so.
+
 **Still open, and it needs the cluster:**
 
 1. **Does RHBK 26.6 ship the `spiffe` feature?** Upstream keeps it preview

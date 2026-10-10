@@ -43,9 +43,34 @@ it `/run/spiffe` and `/run/spire`; the injection happens outside it.
 
 ## What this buys
 
-1. **No secret exists to steal.** SENTINEL's identity comes from attestation.
-   A tampered image, in the wrong namespace or under the wrong service
-   account, fails attestation, gets no SVID, and can never raise an alert.
+1. **No secret exists to steal.** SENTINEL's identity comes from attestation:
+   nothing is stored that copying a pod would yield.
+
+   Be precise about *what* is attested, because an earlier version of this
+   line said "a tampered image … gets no SVID" and that is **not what the
+   selectors check**. Workload attestation here is:
+
+   | Layer | Checks |
+   |---|---|
+   | Node | the SPIRE agent's own namespace and service account, via a projected SA token (`k8sPsat`) |
+   | Workload | `k8s:ns:owl`, `k8s:sa:openshell-sandbox`, **and a pod-level selector** |
+
+   The first two are shared by every sandbox in the namespace, so the
+   pod-level selector is doing all the work of distinguishing SENTINEL.
+   That is why `scripts/07` refuses to run without one.
+
+   An image selector would not close the remaining gap either, because the
+   process that opens the Workload API socket is the **OpenShell
+   supervisor**, not SENTINEL's own container — the agent is denied
+   `/run/spiffe` on purpose. The supervisor's image is the same in every
+   sandbox.
+
+   So the honest claim is narrower and still worth making: *an attacker who
+   cannot create a pod matching SENTINEL's selectors in this namespace
+   cannot obtain its identity, and there is no secret anywhere that would
+   let them skip that.* What stops a forged `sentinel-tf1` from existing in
+   the first place is OpenShell's own authorization over workspaces and
+   sandboxes — not SPIRE.
 2. **The audit trail names the workload.** Every row records `azp`, so an
    after-action review distinguishes SENTINEL from the console from a
    sandbox.
