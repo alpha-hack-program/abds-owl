@@ -255,7 +255,7 @@ Two more found the same way, after the first pass:
   `scripts/07` was necessary, not theoretical.
 - **The SVID belongs to the SUPERVISOR, not the sandbox.** This is the big
   one. Each sandbox is two pods: the agent
-  (`sentinel--sentinel-tf1`, `owl-sentinel-sandbox:0.4.3`) and a separate
+  (`sentinel--sentinel-tf1`, `owl-sentinel-sandbox:0.4.4`) and a separate
   supervisor (`os-supervisor-<sandbox-id>`,
   `ghcr.io/nvidia/openshell/supervisor:0.1.2`). OpenShell's own
   `examples/spiffe-token-grant-demo` is explicit: *"the sandbox supervisor
@@ -384,6 +384,19 @@ pod able to mount the socket can reach the Workload API. For anything
 past a demo, OWL's nodes must be tainted and its workloads given the
 matching toleration. Not done here, deliberately: a taint would displace
 the banking demo for no demonstrative gain. See `docs/SPIFFE.md`.
+
+**The runner is the sandbox's main process, as of image 0.4.4.** It is no
+longer started by `exec ... nohup ... &` after creation: the MCP config
+is baked into the image beside the prompt, which frees
+`sandbox create --detach -- <command>` (0.1.2 refuses `--upload`
+alongside a command). Verified on a fresh sandbox: it came up already
+running, rendered the template from `$OWL_ACCESS_TOKEN` and
+`$OWL_NAMESPACE` itself, matched CCIR-1 on T-101/T-102 at 13.9 km, one
+15s cadence, `ALR-0001` HIGH, zero token-grant denials.
+
+Two faults go with it. There is no longer any way to end up with two
+runners, and if the loop dies the sandbox's main process dies with it
+rather than leaving a sandbox that is up and silent.
 
 **The agent cannot reach the credential, for two independent reasons.**
 

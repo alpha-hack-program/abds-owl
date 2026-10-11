@@ -407,7 +407,7 @@ scripts/build-images.sh --push        # nine: six servers, player, runner, conso
 # "Permission denied" and the sandbox never reaches Ready.
 podman build -t quay.io/<you>/owl-staff-sandbox:0.4.0 \
   -f images/staff-sandbox/Containerfile images/staff-sandbox/
-podman build -t quay.io/<you>/owl-sentinel-sandbox:0.4.0 \
+podman build -t quay.io/<you>/owl-sentinel-sandbox:0.4.4 \
   -f images/sentinel-sandbox/Containerfile .
 
 # Only if you want the Codex harness (OWL_AGENT=codex):

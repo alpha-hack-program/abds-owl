@@ -9,7 +9,7 @@
 # -- see the long comment there for why it is required rather than cosmetic.
 #
 # Build (from the repository root, so the runner can be built here):
-#   podman build -t quay.io/<your-namespace>/owl-sentinel-sandbox:0.4.0 \
+#   podman build -t quay.io/<your-namespace>/owl-sentinel-sandbox:0.4.4 \
 #     -f images/sentinel-sandbox/Containerfile .
 #
 # Then set SENTINEL_IMAGE in .env.
