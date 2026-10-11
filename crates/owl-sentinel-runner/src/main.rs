@@ -68,6 +68,22 @@ async fn tick(
     alerted: &mut BTreeSet<String>,
 ) -> anyhow::Result<usize> {
     let tracks = fusion.get_tracks().await?;
+
+    // Reconcile the dedup memory with what is actually there, before
+    // deciding what is new. See forget_withdrawn.
+    let present: BTreeSet<String> = tracks
+        .iter()
+        .filter_map(|t| t.get("track_id").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .collect();
+    let forgotten = forget_withdrawn(alerted, &present);
+    if !forgotten.is_empty() {
+        tracing::info!(
+            ?forgotten,
+            "tracks withdrawn; these may alert again if they return"
+        );
+    }
+
     let matches = prefilter::evaluate(&tracks, unit);
 
     // CCIR-3 names no track. `raise_alert` is a track-referencing tool, so a
@@ -103,6 +119,41 @@ fn alert_key(m: &CcirMatch) -> String {
     let mut ids = m.track_ids.clone();
     ids.sort();
     format!("{}|{}", m.ccir_id, ids.join(","))
+}
+
+/// Forget matches whose tracks are no longer in the picture.
+///
+/// `alerted` is in-process memory, and `POST /reset` empties the store
+/// without telling this process anything. Before this, a reset left the
+/// runner convinced it had already alerted: the scene came back, the
+/// tracks came back, and SENTINEL stayed silent until the sandbox itself
+/// was recreated. On a demo that is a four-minute hole with no error in
+/// any log to explain it.
+///
+/// Deduping against the alert board would be the obvious fix and is not
+/// available: `list_alerts` requires `staff` or `commander` and SENTINEL
+/// holds neither, deliberately -- an alert-only identity has no business
+/// reading the board. Tracks are what it may see, so tracks are the
+/// signal.
+///
+/// A track vanishing means the store was reset or the clock was wound
+/// back past its release. Either way the match has not happened yet, so
+/// forgetting it is not a workaround: re-alerting when it happens again
+/// is the correct behaviour.
+fn forget_withdrawn(alerted: &mut BTreeSet<String>, present: &BTreeSet<String>) -> Vec<String> {
+    let gone: Vec<String> = alerted
+        .iter()
+        .filter(|key| {
+            key.split_once('|')
+                .map(|(_, ids)| ids.split(',').any(|id| !present.contains(id)))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    for key in &gone {
+        alerted.remove(key);
+    }
+    gone
 }
 
 /// Wakes `claude -p` with the SENTINEL prompt and an MCP config limited to
@@ -315,5 +366,52 @@ mod tests {
         assert!(super::tools_from_mcp_config(r#"{"mcpServers":{}}"#).is_err());
         assert!(super::tools_from_mcp_config(r#"{"other":1}"#).is_err());
         assert!(super::tools_from_mcp_config("not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    fn keys(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_reset_that_empties_the_store_forgets_everything() {
+        // POST /reset leaves no tracks. Everything remembered must go, or
+        // the scene replays in silence until the sandbox is recreated.
+        let mut alerted = keys(&["CCIR-1|T-101,T-102", "CCIR-2|T-104"]);
+        let gone = forget_withdrawn(&mut alerted, &BTreeSet::new());
+        assert_eq!(gone.len(), 2);
+        assert!(alerted.is_empty());
+    }
+
+    #[test]
+    fn winding_the_clock_back_forgets_only_what_was_withdrawn() {
+        // `clock.sh set 05:20Z` withdraws T-104 and leaves the baseline
+        // tracks. The CCIR-1 match is still true and must not re-fire.
+        let mut alerted = keys(&["CCIR-1|T-101,T-102", "CCIR-2|T-104"]);
+        let present = keys(&["T-101", "T-102", "T-103"]);
+        let gone = forget_withdrawn(&mut alerted, &present);
+        assert_eq!(gone, ["CCIR-2|T-104"]);
+        assert_eq!(alerted, keys(&["CCIR-1|T-101,T-102"]));
+    }
+
+    #[test]
+    fn a_match_loses_its_memory_if_any_one_of_its_tracks_goes() {
+        // The key names every track in the match. If one is withdrawn the
+        // match as recorded is no longer the match that would be made.
+        let mut alerted = keys(&["CCIR-1|T-101,T-102"]);
+        let gone = forget_withdrawn(&mut alerted, &keys(&["T-101"]));
+        assert_eq!(gone, ["CCIR-1|T-101,T-102"]);
+    }
+
+    #[test]
+    fn nothing_is_forgotten_while_the_picture_holds() {
+        let mut alerted = keys(&["CCIR-1|T-101,T-102"]);
+        let present = keys(&["T-101", "T-102", "T-103"]);
+        assert!(forget_withdrawn(&mut alerted, &present).is_empty());
+        assert_eq!(alerted.len(), 1);
     }
 }
