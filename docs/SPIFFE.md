@@ -59,16 +59,34 @@ and the policy comment both named. The allow-list denies both, but a
 verification command aimed at `/run/spiffe` proves nothing, because nothing
 was ever going to be there.
 
-**With one caveat worth checking on the day.** The policy sets
-`landlock: compatibility: best_effort`. If the node's kernel does not
-enforce Landlock, the denial silently does not happen, and the agent can
-read its own credential -- at which point it can replay it and the "no
-static secret" argument collapses without any error anywhere. One command
-settles it:
+**Both halves checked, 2026-10-11, and they hold independently.**
+
+*Pod separation.* The agent pod carries six volumes and
+`spiffe-workload-api` is not among them -- the socket is mounted into the
+supervisor and nowhere else. Inside the sandbox the path does not exist:
 
 ```
-scripts/persona.sh sentinel run ls /spiffe-workload-api    # must fail
+$ ... exec -n sentinel-tf1 -- ls -la /spiffe-workload-api
+ls: cannot access '/spiffe-workload-api': No such file or directory
 ```
+
+Note *No such file*, not *Permission denied*. The agent is not being
+refused the credential; there is nothing there to refuse.
+
+*Landlock.* The policy sets `compatibility: best_effort`, which would
+silently not enforce on a kernel without Landlock -- so it was worth
+proving rather than assuming. On this cluster
+(`5.14.0-687.48.1.el9_8`) it enforces:
+
+```
+$ ... -- ls /var/lib        # not in the allow-list
+ls: cannot open directory '/var/lib': Permission denied
+$ ... -- ls /sandbox        # read_write in the policy
+lost+found  mcp.json  sentinel-runner.log
+```
+
+So the credential is out of the agent's reach twice over, and the
+stronger of the two reasons is the one that needs no kernel feature.
 
 ## What this buys
 

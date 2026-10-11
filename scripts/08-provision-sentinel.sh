@@ -147,6 +147,8 @@ say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/mcp.json
 
 RUNNER_LOG=/sandbox/sentinel-runner.log
+# /sandbox is the one writable path in the sandbox's filesystem policy.
+RUNNER_PIDFILE=/sandbox/sentinel-runner.pid
 say "Starting the pre-filter loop"
 [[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
   && warn "OWL_SENTINEL_DRY_RUN is set: the loop will log the model invocation instead of making it." \
@@ -205,10 +207,26 @@ EXEC_ENV=(
 agent_env
 EXEC_ENV+=("${AGENT_ENV[@]}")
 
+# Stop any runner already in there before starting one.
+#
+# This script is re-run routinely -- to change the harness, to turn the
+# dry run off -- and the exec below is the only thing that starts the
+# loop. Without this, each re-run left the previous one going: two
+# pre-filters polling 15s apart at different offsets, doubling the model
+# calls and interleaving two series into one log, which reads like the
+# runner having gone haywire rather than like there being two of it.
+#
+# By pidfile rather than pkill: the sandbox image carries no ps or pkill.
+openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
+  --no-login-shell -- \
+  sh -c "[ -f ${RUNNER_PIDFILE} ] && kill \"\$(cat ${RUNNER_PIDFILE})\" 2>/dev/null; \
+         rm -f ${RUNNER_PIDFILE}; exit 0" >/dev/null 2>&1 || true
+
 openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
   --no-login-shell "${EXEC_ENV[@]}" -- \
   sh -c "OWL_SENTINEL_TOKEN=\"\$OWL_ACCESS_TOKEN\" \
-         nohup /usr/local/bin/owl-sentinel-runner >> ${RUNNER_LOG} 2>&1 & echo \"runner pid \$!\""
+         nohup /usr/local/bin/owl-sentinel-runner >> ${RUNNER_LOG} 2>&1 & \
+         echo \$! > ${RUNNER_PIDFILE}; echo \"runner pid \$!\""
 
 say "Runner log: ${RUNNER_LOG} (inside the sandbox)"
 

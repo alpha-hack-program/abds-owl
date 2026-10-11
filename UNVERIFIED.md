@@ -385,13 +385,30 @@ past a demo, OWL's nodes must be tainted and its workloads given the
 matching toleration. Not done here, deliberately: a taint would displace
 the banking demo for no demonstrative gain. See `docs/SPIFFE.md`.
 
-Still to prove: the Landlock question --
-`scripts/persona.sh sentinel run ls /spiffe-workload-api` must fail.
+**The agent cannot reach the credential, for two independent reasons.**
 
-Also found, not yet fixed: **re-running `scripts/08` starts a second
-runner** without stopping the first, so two pre-filter loops poll in
-parallel at different offsets. Harmless to the scene (the alert is
-deduplicated) but it doubles the model calls and makes the log confusing.
+- *Pod separation.* `sentinel--sentinel-tf1` has no `spiffe-workload-api`
+  volume; the socket is in the supervisor pod only. In the sandbox the
+  path returns **No such file**, not Permission denied -- there is
+  nothing there to be refused.
+- *Landlock enforces here.* `compatibility: best_effort` would fail open
+  on a kernel without it, so it was worth proving: on
+  `5.14.0-687.48.1.el9_8`, `/var/lib` (absent from the allow-list) gives
+  Permission denied while `/sandbox` lists normally.
+
+The stronger of the two needs no kernel feature.
+
+**Fixed: `scripts/08` no longer leaves runners behind.** It is the thing
+that starts the loop -- `openshell sandbox exec ... nohup
+owl-sentinel-runner &`, not the image -- so every re-run added one. Three
+were found polling in parallel. Now guarded by a pidfile in `/sandbox`,
+the one writable path; `pkill` was not an option, the image has neither
+`ps` nor `pkill`. Verified by recreating the sandbox: one cadence.
+
+**Expected, and not a fault:** between `scripts/08` creating the sandbox
+and `scripts/07` attesting its new supervisor, token grants fail. The
+supervisor exists before its SPIRE entry does. Fifteen denials were
+logged in that window, and none after.
 
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
