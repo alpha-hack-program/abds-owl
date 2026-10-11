@@ -97,9 +97,26 @@ export KEYCLOAK_HOST='${KEYCLOAK_HOST}'
 export KEYCLOAK_REALM='${KEYCLOAK_REALM}'
 export OWL_ROOT=/sandbox/owl
 EOF
+# DEST is the FILE here, not a directory to drop it in.
+#
+# Both behaviours exist and which one you get depends on the
+# destination, which is why this is worth stating. Uploading to
+# /sandbox/owl -- a directory, and by now a non-empty one -- fails:
+#
+#   tar: owl: Cannot open: File exists
+#   ssh tar extract exited with status exit status: 2
+#
+# retried four times and then fatal. The scripts loop above survives the
+# same shape only because it rm -rf's its destination first, which is not
+# an option once scripts/ is in there. Naming the full path works and is
+# what the file needs anyway.
+#
+# Not written with `exec ... cat > .env`: that would put OWL_ADMIN_TOKEN
+# in a command line, where the supervisor's OCSF log records it.
+#
 # --no-git-ignore: upload applies .gitignore filtering by default, and a
 # file called .env is exactly what a .gitignore excludes.
-openshell sandbox upload "${SANDBOX}" "${ENVFILE}" /sandbox/owl \
+openshell sandbox upload "${SANDBOX}" "${ENVFILE}" /sandbox/owl/.env \
   --workspace "${WORKSPACE}" --no-git-ignore \
   || die "could not upload the sandbox environment; without it every
   demo-time script dies at 'OWL_ADMIN_TOKEN is not set'"
