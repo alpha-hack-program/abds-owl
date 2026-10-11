@@ -513,6 +513,20 @@ strands them. `advance` in mqtt mode never withdraws what the seed put
 there. A `reset` clears it. The comment on `ingest::advance` says the
 mode is set once at deploy; this is what happens when it is not.
 
+### reset now actually resets SENTINEL — proven, image 0.4.5
+
+The in-process dedup meant `POST /reset` emptied the store while the
+runner went on believing it had alerted. Fixed by forgetting a match
+when any track it names leaves the picture, and confirmed on cluster:
+
+    17:45:18  CCIR match CCIR-1 ["T-101","T-102"]
+    17:48:33  tracks withdrawn; these may alert again  forgotten=["CCIR-1|T-101,T-102"]
+    17:48:48  CCIR match CCIR-1 ["T-101","T-102"]
+
+`ALR-0001` is raised again at HIGH after the reset. Before this, the
+scene replayed in silence until the sandbox was recreated — four
+minutes, with nothing in any log to explain it.
+
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
 3. `federation.bundleEndpoint` key path against the actual SPIRE chart --
