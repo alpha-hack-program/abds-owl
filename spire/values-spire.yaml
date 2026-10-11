@@ -52,19 +52,30 @@ spire-server:
     bundleEndpoint:
       address: "0.0.0.0"
       port: 8443
-    # [OPEN] `tls.spire.enabled: true` (the default) serves this endpoint
-    # with an X509-SVID, whose SAN is a URI -- spiffe://esp.owl/... -- and
-    # not a DNS name. Keycloak does ordinary hostname verification, so it
-    # would reject that certificate however much of the CA it trusts.
+    # A WEB certificate, not an SVID.
     #
-    # Upstream's own playground sidesteps this with an `https_web` profile
-    # and a hand-made localhost certificate. On a cluster the equivalent is
-    # a cert-manager certificate for the Service DNS name -- and Let's
-    # Encrypt cannot issue for `.svc.cluster.local`, so that needs an
-    # internal issuer, not the `letsencrypt` ClusterIssuer this cluster
-    # already has.
+    # NOTE THE INDENTATION. This belongs to `federation`, not to
+    # `spire-server`. At two spaces it is a key the chart has never heard
+    # of, Helm accepts it without complaint, and the endpoint carries on
+    # serving an SVID -- which looks exactly like the change not having
+    # been applied. It cost a round trip here.
     #
-    # Left at the default until that is decided. See docs/SPIFFE.md.
+    # `tls.spire.enabled` (the chart default) serves this endpoint with an
+    # X509-SVID, whose SAN is a URI -- spiffe://esp.owl/spire/server --
+    # and carries no DNS name. Keycloak does ordinary hostname
+    # verification and rejects it however much of SPIRE's CA it trusts,
+    # with a TLS handshake error that names neither cause.
+    #
+    # spire/bundle-endpoint-tls.yaml issues a cert-manager certificate for
+    # the Service's DNS names from a small self-signed CA, and Keycloak
+    # trusts that CA. It also avoids a second problem: SPIRE rotates its
+    # own CA every 24 hours, and Keycloak's truststore is a static Secret.
+    tls:
+      spire:
+        enabled: false
+      externalSecret:
+        enabled: true
+        secretName: spire-bundle-endpoint-tls
 
 # Publishes an ordinary JWKS for esp.owl. NOT the path Keycloak's SPIFFE
 # provider uses -- see above. Kept for the hedge: federated client

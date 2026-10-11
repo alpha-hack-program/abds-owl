@@ -90,35 +90,40 @@ helm upgrade --install spire spiffe/spire \
 
 # ---------------------------------------------------------------- bundle CA
 #
-# Keycloak fetches the SPIFFE trust bundle from the federation bundle
-# endpoint over TLS, and will not do it without trusting that certificate.
-# The Keycloak CR references a secret named `spire-bundle-ca`; this creates
-# it from whatever the endpoint actually serves.
+# Keycloak fetches the SPIFFE trust bundle from the federation endpoint
+# over TLS and will not start without a truststore to validate it with --
+# the CR mounts `spire-bundle-ca`, and a missing secret leaves keycloak-0
+# in ContainerCreating with only a FailedMount event to say why.
 #
-# [VERIFY] If your SPIRE chart issues the serving certificate from a known
-# CA (cert-manager, or the operator's own), prefer mounting that CA instead
-# of scraping the leaf -- this will stop working the first time the
-# certificate rotates.
+# What goes in it is the cert-manager CA from
+# spire/bundle-endpoint-tls.yaml, NOT SPIRE's own CA. Two reasons: SPIRE's
+# CA signs SVIDs whose SAN is a URI rather than a DNS name, which Keycloak
+# rejects on hostname verification; and SPIRE rotates that CA every 24
+# hours, while this is a static Secret.
 KEYCLOAK_NS="${KEYCLOAK_NAMESPACE:-keycloak}"
-BUNDLE_PORT="${SPIRE_BUNDLE_PORT:-8443}"
 
-say "Capturing the bundle endpoint certificate for Keycloak"
+say "Issuing the bundle endpoint certificate"
+oc apply -f "${OWL_ROOT}/spire/bundle-endpoint-tls.yaml"
+oc -n "${SPIRE_NAMESPACE}" wait --for=condition=Ready \
+  certificate/spire-bundle-endpoint --timeout=120s \
+  || die "cert-manager did not issue the bundle endpoint certificate.
+  Is the cert-manager operator installed?  oc get clusterissuer"
+
+say "Publishing the CA to ${KEYCLOAK_NS}/spire-bundle-ca"
 CERT="$(owl_tmpfile pem spire-bundle)"
-if oc -n "${SPIRE_NAMESPACE}" exec -i deployment/spire-server -c spire-server -- \
-     sh -c "openssl s_client -connect 127.0.0.1:${BUNDLE_PORT} -showcerts </dev/null 2>/dev/null" \
-     | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' > "${CERT}" \
-   && [[ -s "${CERT}" ]]; then
-  oc -n "${KEYCLOAK_NS}" delete secret spire-bundle-ca --ignore-not-found
+oc -n "${SPIRE_NAMESPACE}" get secret spire-bundle-ca \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > "${CERT}"
+if [[ -s "${CERT}" ]]; then
+  oc -n "${KEYCLOAK_NS}" delete secret spire-bundle-ca --ignore-not-found >/dev/null
   oc -n "${KEYCLOAK_NS}" create secret generic spire-bundle-ca \
     --from-file=spire-bundle-ca.pem="${CERT}"
-  say "spire-bundle-ca created in ${KEYCLOAK_NS}"
-  warn "Keycloak must be restarted to pick up a new truststore secret."
+  say "spire-bundle-ca published"
+  warn "Keycloak must restart to pick up a changed truststore:
+  oc -n ${KEYCLOAK_NS} rollout restart statefulset/keycloak
+  (Safe now that Keycloak has a database -- see keycloak/keycloak-postgres.yaml.)"
 else
-  warn "Could not read the bundle endpoint certificate on :${BUNDLE_PORT}.
-  Keycloak will not be able to fetch the SPIFFE bundle, and every client
-  assertion will be rejected for want of a key to verify it with. Check
-  that federation.bundleEndpoint is enabled in spire/values-spire-server.yaml."
+  die "the spire-bundle-ca secret in ${SPIRE_NAMESPACE} has no ca.crt"
 fi
 rm -f "${CERT}"
 
-say "Next: scripts/07-register-spire-entries.sh"
+say "Next: SENTINEL_AUTH=spiffe scripts/08-provision-sentinel.sh, then scripts/07"

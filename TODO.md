@@ -43,6 +43,39 @@
 
  # Questions
 
+- CA for SPIRE, is this fixed so that if we run this guide from scratch the SPIRE related certs are automatically rotated?
+
+  **Three different certificates, and the answer differs for each.**
+
+  1. **SPIRE's own CA and the SVIDs it signs** -- rotated by SPIRE itself,
+     every 24 hours by default. Always was. Nothing to do, and nothing
+     outside SPIRE depends on it any more.
+
+  2. **The bundle endpoint's serving certificate** -- *yes, automatic.*
+     cert-manager issues it for 90 days and renews at 15
+     (`spire/bundle-endpoint-tls.yaml`), rewrites the Secret, and SPIRE
+     reloads it from disk on `httpWeb.fileSyncInterval`, which is an hour.
+     No pod restarts, no human.
+
+     This one is why the certificate exists at all: SPIRE will serve the
+     endpoint with its own X509-SVID, but an SVID's SAN is a URI and
+     Keycloak does ordinary DNS hostname verification, so it rejects it
+     whatever it trusts.
+
+  3. **The CA that Keycloak trusts** -- *no, and it cannot be, as built.*
+     Keycloak's truststore is a static Secret in the `keycloak` namespace,
+     written by `scripts/06` from the CA in `owl-spire`. cert-manager
+     renews the CA, but nothing copies the new one across, and Keycloak
+     would then reject a chain it no longer has an anchor for.
+
+     Rather than build a secret-mirroring mechanism for a demo, the CA is
+     issued for **ten years**. It outlives any cluster this runs on, and
+     `scripts/06` rewrites the copy on every run, so a from-scratch run is
+     always correct.
+
+     If you ever do need to rotate it: re-run `scripts/06-deploy-spire.sh`
+     and restart Keycloak. That is safe now -- Keycloak has a database, so
+     a restart no longer destroys both realms.
 - Who generates the data now?
 
   **Nobody. It is authored, and merely released on the clock.**

@@ -1,0 +1,92 @@
+# A web-PKI certificate for SPIRE's federation bundle endpoint.
+#
+# WHY THIS IS NEEDED, and it is not obvious.
+#
+# SPIRE will happily secure the bundle endpoint with its own X509-SVID --
+# `federation.tls.spire.enabled`, which is the chart default. But an SVID's
+# SAN is a URI, `spiffe://esp.owl/...`, and it has no DNS name in it.
+# Keycloak fetching that endpoint does ordinary hostname verification, so
+# it rejects the certificate no matter how much of SPIRE's CA it trusts.
+# The failure is a TLS handshake error that names neither cause.
+#
+# Upstream's playground sidesteps this with a hand-made localhost
+# certificate. The cluster equivalent is a cert-manager certificate for the
+# Service's own DNS name. Let's Encrypt cannot issue for
+# `.svc.cluster.local`, so this bootstraps a small self-signed CA instead
+# and Keycloak is told to trust that.
+#
+# There is a second reason to prefer this over SPIRE's own CA: SPIRE
+# rotates its CA every 24 hours by default, and Keycloak's truststore is a
+# static Secret. Trusting this CA instead means the truststore holds
+# something with a year on it rather than something that goes stale
+# overnight.
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: spire-bundle-selfsigned
+  namespace: owl-spire
+spec:
+  selfSigned: {}
+---
+# The CA itself. This is what Keycloak ends up trusting.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: spire-bundle-ca
+  namespace: owl-spire
+spec:
+  isCA: true
+  commonName: owl-spire-bundle-ca
+  secretName: spire-bundle-ca
+  # Ten years, deliberately.
+  #
+  # Keycloak's truststore is a static Secret in another namespace, written
+  # by scripts/06 from this CA. cert-manager renews the LEAF automatically
+  # and SPIRE reloads it from disk, so that half needs nobody. The copy
+  # does not update itself -- so the CA is given a life longer than any
+  # demo cluster's, and the only thing that would ever need redoing is a
+  # re-run of scripts/06.
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: spire-bundle-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: spire-bundle-ca
+  namespace: owl-spire
+spec:
+  ca:
+    secretName: spire-bundle-ca
+---
+# The serving certificate. The DNS names must match exactly what Keycloak
+# is configured to fetch -- `bundleEndpoint` in the realm's SPIFFE identity
+# provider, which scripts/01 renders as the in-cluster Service name.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: spire-bundle-endpoint
+  namespace: owl-spire
+spec:
+  secretName: spire-bundle-endpoint-tls
+  # 90 days, renewed at 15. cert-manager rewrites the Secret, SPIRE picks
+  # it up on `federation.bundleEndpoint.profile.httpWeb.fileSyncInterval`
+  # (1h), and nothing restarts. This half is genuinely hands-off.
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - spire-server
+    - spire-server.owl-spire
+    - spire-server.owl-spire.svc
+    - spire-server.owl-spire.svc.cluster.local
+  issuerRef:
+    name: spire-bundle-ca
+    kind: Issuer
+    group: cert-manager.io
