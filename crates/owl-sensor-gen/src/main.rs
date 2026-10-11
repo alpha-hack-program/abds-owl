@@ -34,6 +34,11 @@ const POLL: Duration = Duration::from_secs(1);
 /// downstream could distinguish from the enemy not being there.
 const QOS: QoS = QoS::AtLeastOnce;
 
+/// How long mosquitto keeps a session alive without traffic. The event
+/// loop's retry ceiling is derived from this: reconnecting faster than a
+/// stale session expires means evicting ourselves, forever.
+const KEEP_ALIVE: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq)]
 struct Config {
     player_url: String,
@@ -120,20 +125,42 @@ async fn run(config: Config) -> anyhow::Result<()> {
     );
 
     let mut options = MqttOptions::new(&config.client_id, &config.broker_host, config.broker_port);
-    options.set_keep_alive(Duration::from_secs(30));
+    options.set_keep_alive(KEEP_ALIVE);
+    // Clean session: the inbox in Postgres is the durable copy, so there is
+    // nothing worth a broker-side queue, and a session left behind by a
+    // previous pod is exactly what the backoff below exists to outlive.
+    options.set_clean_session(true);
     let (client, mut eventloop) = AsyncClient::new(options, 32);
 
     // rumqttc only does its work while the event loop is polled; a client
     // whose loop is never driven simply never connects, with no error.
     tokio::spawn(async move {
+        // Backoff that can outlast keep-alive, and resets on success.
+        //
+        // This was a flat 2s, and that is shorter than keep-alive, which
+        // made the retry self-sustaining. mosquitto holds a session until
+        // keep-alive expires, so a reconnect inside that window arrives as
+        // a SECOND connection for the same client id:
+        //
+        //   Client owl-sensor-gen already connected, closing old connection.
+        //
+        // The broker then closes the one it had, we observe that as
+        // "connection closed by peer", error, sleep 2s, reconnect, and
+        // round again -- for as long as the pod lives. The messages
+        // already published were fine; the log was not, and a genuinely
+        // dropped feed would have been invisible in the noise.
+        let mut backoff = Duration::from_secs(1);
         loop {
-            if let Err(e) = eventloop.poll().await {
-                // The broker restarting, or not up yet. rumqttc reconnects on
-                // the next poll, so this is noise rather than a failure --
-                // but a feed that died silently would look exactly like an
-                // empty scene.
-                tracing::warn!(error = %e, "mqtt event loop");
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            match eventloop.poll().await {
+                Ok(_) => backoff = Duration::from_secs(1),
+                Err(e) => {
+                    tracing::warn!(error = %e, retry_in = ?backoff, "mqtt event loop");
+                    tokio::time::sleep(backoff).await;
+                    // Ceiling above keep-alive, so a stale session always
+                    // gets the chance to expire rather than being evicted
+                    // by our own next attempt.
+                    backoff = (backoff * 2).min(KEEP_ALIVE + Duration::from_secs(5));
+                }
             }
         }
     });
