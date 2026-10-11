@@ -1,14 +1,17 @@
 # TODO list
 
-- [~] Generate MQTT data to a MQTT endpoint that receives seonsor data
+- [x] Generate MQTT data to a MQTT endpoint that receives seonsor data
       Built and proven locally: `OWL_INGEST=mqtt` deploys Mosquitto plus
       `owl-sensor-gen`, which publishes the script the seed implies, paced by
       the SCENARIO clock (it reads `/state`, never writes it — so pause, set,
       speed and reset all work without a line of code in the generator). The
       player stages into `shared.ingest_inbox` and admits on `t <= now`, so the
       picture is identical to the seed path and arrival time changes nothing.
-      Left: run it on a cluster, and against `Store::Pg`. See docs/MQTT.md and
-      UNVERIFIED §14.
+      DONE on the cluster 2026-10-11, against Postgres: the generator publishes
+      E1-E8 on the scenario clock, the player stages all eight, admit_due puts 7
+      in fusion and E8 in the restricted store, the picture matches the seed
+      path, reset rewinds the feed via run_id, and winding back to 05:18Z leaves
+      E1,E2. See docs/MQTT.md and UNVERIFIED §14.
 - [] Panasonic to generate MQTT if threat detected
       Needs Lane C: `World::load` resolves every field from the baked seed and
       `filter_map` silently drops ids it does not know, so a report from a real
@@ -39,9 +42,12 @@
       all three tracks move at 15 km/h. Alert age/STALE now advance with the clock. Last fix
       drawn as a cross behind the symbol, so extrapolation is visible AS extrapolation.
       GPUI half still open.
-
+- [] Cosmetic chang in owl-console, the map should match the height of the screen so no need to scroll the page. Moving the map it's also required as well as zoom in/out.
+- [] Diagram that explains how SPIFFE works, step by step in Sentinel. Fix docs/SPIFFE.md to match reality
 
  # Questions
+
+- How is the identity or Sentinel composed in the SPIRE URI? Does it survive a sandbox deletion? Is it based on the sandbox name?
 
 - CA for SPIRE, is this fixed so that if we run this guide from scratch the SPIRE related certs are automatically rotated?
 

@@ -493,15 +493,38 @@ Verified:
   survives the wipe as designed.
 - Mosquitto is up.
 
-**Blocked: `owl-sensor-gen` cannot be pulled.**
+**UNBLOCKED and fully proven, 2026-10-11.** The repository was made
+public and the whole path now works on the cluster:
+
+- the generator publishes E1-E8 paced by the **scenario** clock;
+- the player stages all eight into `shared.ingest_inbox`;
+- `admit_due` writes 7 into `fusion.sensor_events` and **E8 into
+  `j2.restricted_events`** — the compartment routing survives the wire;
+- the picture is identical to the seed path at 05:33Z;
+- `reset` bumps `run_id`, the generator logs
+  `scene was reset; rewinding the feed run_id=4`, the inbox is KEPT so
+  re-admission is local, and only E1 is due again at 05:12Z;
+- winding forward rebuilds 7 + 1 + 3; winding back to 05:18Z leaves
+  **E1, E2** and withdraws the rest.
+
+Every claim in `docs/MQTT.md` is now cluster-verified except Lane C,
+which was never attempted.
+
+One bug found and fixed in the process (image `0.1.7`): the generator's
+reconnect retry was a flat 2s against a 30s keep-alive, so every retry
+evicted a session mosquitto still held and the log filled forever. It
+cost nothing — all eight messages were delivered — which is the
+uncomfortable part, because a feed that had really died would have
+looked the same.
+
+**Historical: `owl-sensor-gen` could not be pulled.**
 
     unauthorized: access to the requested resource is not authorized
 
 The image built and pushed. The other nine pulled fine at the same tag
-from the same path, so this is not credentials or a typo: **quay creates
-a new repository private by default**, and `owl-sensor-gen` is the only
-one that did not already exist. It needs making public in the quay UI,
-or an imagePullSecret. Nothing in the cluster can fix it.
+from the same path, so it was not credentials or a typo: **quay creates
+a new repository private by default**, and `owl-sensor-gen` was the only
+one that did not already exist. Resolved by making it public.
 
 Worth keeping as a trap: every future new binary will hit this once, and
 the symptom — one image unauthorized while nine siblings pull — points
