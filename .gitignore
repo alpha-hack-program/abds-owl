@@ -9,3 +9,4 @@ keycloak/realm-export.rendered.json
 # someone points OWL_ENV_STORE at the repo, the tool refuses and this is
 # the second line of defence.
 envs/
+.claude/
