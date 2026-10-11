@@ -161,3 +161,44 @@ fn the_image_bakes_the_prompt_and_the_tool_surface() {
         );
     }
 }
+
+/// Shell loop variables must be declared `local`.
+///
+/// Bash scopes dynamically: a `for x in ...` that is not declared local
+/// assigns to whatever the CALLER declared as `local x`. `need()` looped
+/// over `tool` while `mcp_tool_call` held `local ... tool="$3"`, so every
+/// MCP request from a script went out as {"name":"jq"} -- the last word
+/// of `need curl jq`. The server answered "no tool with id jq", which
+/// reads like a server fault, and demo-approve.sh could not work at all.
+#[test]
+fn shell_loop_variables_are_scoped() {
+    let lib = read("scripts/lib-owl.sh");
+    let mut current_fn = String::new();
+    let mut locals: Vec<String> = Vec::new();
+    let mut unscoped: Vec<String> = Vec::new();
+
+    for line in lib.lines() {
+        let t = line.trim();
+        if let Some(name) = t.strip_suffix("() {") {
+            current_fn = name.to_string();
+            locals.clear();
+        }
+        if let Some(rest) = t.strip_prefix("local ") {
+            for word in rest.split_whitespace() {
+                locals.push(word.split('=').next().unwrap_or(word).to_string());
+            }
+        }
+        if let Some(rest) = t.strip_prefix("for ") {
+            if let Some(var) = rest.split_whitespace().next() {
+                if !locals.iter().any(|l| l == var) {
+                    unscoped.push(format!("{current_fn}: for {var}"));
+                }
+            }
+        }
+    }
+    assert!(
+        unscoped.is_empty(),
+        "undeclared loop variables in scripts/lib-owl.sh -- these overwrite \
+         a caller's local of the same name: {unscoped:?}"
+    );
+}

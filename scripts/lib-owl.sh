@@ -36,7 +36,17 @@ say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
+# `local` is not decoration here. Bash scopes dynamically: a loop
+# variable that is not declared local assigns to whatever the CALLER
+# declared with that name.
+#
+# `mcp_tool_call` declares `local ... tool="$3"` and then calls
+# `need curl jq`. Without this `local`, that loop overwrote the caller's
+# `tool` and every MCP request went out as {"name":"jq"} -- answered
+# "no tool with id jq", which reads like a server problem and is not.
+# It broke demo-approve.sh completely.
 need() {
+  local tool
   for tool in "$@"; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH"
   done
@@ -66,6 +76,8 @@ owl_tmpfile() {
 }
 
 require_env() {
+  # local: see the comment on need().
+  local key
   for key in "$@"; do
     [[ -n "${!key:-}" ]] || die "$key must be set (put it in ${OWL_ROOT}/.env; see .env.example)"
   done
@@ -539,7 +551,7 @@ render_profile() {
 # has been observed to silently return empty.
 render_mcp_config() {
   local out="$1"; shift
-  local first=1
+  local first=1 server
   {
     printf '{"mcpServers":{'
     for server in "$@"; do
@@ -559,7 +571,7 @@ render_mcp_config() {
 # verify the substitution took rather than assuming it.
 substitute_token() {
   local sandbox="$1" workspace="$2" path="$3"
-  local remaining
+  local remaining attempt
   for attempt in 1 2 3; do
     openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
       bash -c "sed -i 's|__OWL_ACCESS_TOKEN__|'\"\$OWL_ACCESS_TOKEN\"'|g' ${path}" || true
