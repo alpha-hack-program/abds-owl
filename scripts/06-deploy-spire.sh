@@ -112,26 +112,17 @@ helm upgrade --install spire spiffe/spire \
 # usual fix -- seLinuxOptions on the consumer -- is not available here.
 # The socket is relabelled to the type containers are allowed to write.
 #
-# NOT DURABLE. The label is lost whenever the agent recreates the socket,
-# i.e. on any agent restart or node reboot; re-run this script then. A
-# MachineConfig carrying a permanent file-context rule would survive, at
-# the cost of rebooting every node, and is the right answer for anything
-# longer-lived than a demo.
-say "Relabelling the Workload API socket on every node"
-SOCKET_DIR="${SPIRE_AGENT_SOCKET_DIR:-/run/spire/agent-sockets}"
-RELABELLED=0
-for node in $(oc get nodes -o name 2>/dev/null | sed 's|node/||'); do
-  if oc debug "node/${node}" -- chroot /host \
-       chcon -t container_file_t "${SOCKET_DIR}/spire-agent.sock" >/dev/null 2>&1; then
-    RELABELLED=$((RELABELLED + 1))
-  else
-    warn "could not relabel the socket on ${node} (no agent running there yet?)"
-  fi
-done
-say "Relabelled on ${RELABELLED} node(s)"
-[[ "${RELABELLED}" -gt 0 ]] || warn "No node was relabelled. Every token grant will fail with
-  'failed to connect to SPIFFE Workload API endpoint', and the sandbox
-  will see a 502 from its own egress proxy. Check the agents are Running."
+# Durable, and proved so: the agents were restarted, the new sockets came
+# back labelled container_var_run_t, the DaemonSet corrected them within
+# 15s and SENTINEL's token grants never failed. See
+# spire/socket-relabel-daemonset.yaml for why a DaemonSet rather than a
+# MachineConfig, and docs/SPIFFE.md for the isolation this implies.
+say "Keeping the Workload API socket labelled (DaemonSet)"
+oc apply -f "${OWL_ROOT}/spire/socket-relabel-daemonset.yaml"
+oc -n "${SPIRE_NAMESPACE}" rollout status daemonset/spire-socket-relabel --timeout=3m \
+  || warn "the relabeller did not become ready. Until it does, every token grant
+  fails with 'failed to connect to SPIFFE Workload API endpoint' and the
+  sandbox sees a 502 from its own egress proxy."
 
 # ---------------------------------------------------------------- bundle CA
 #

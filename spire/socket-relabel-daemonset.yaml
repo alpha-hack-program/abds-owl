@@ -1,0 +1,120 @@
+# Keep the Workload API socket labelled so containers may write it.
+#
+# THE PROBLEM
+#
+# SPIRE's agent creates /run/spire/agent-sockets/spire-agent.sock as
+# srwxrwxrwx but labelled `container_var_run_t`. An ordinary container is
+# `container_t`, which the base SELinux policy does not allow to write a
+# `container_var_run_t` sock_file:
+#
+#   avc: denied { write } for comm="tokio-rt-worker" name="spire-agent.sock"
+#     scontext=system_u:system_r:container_t:s0:c20,c30
+#     tcontext=system_u:object_r:container_var_run_t:s0 tclass=sock_file
+#
+# Mode 0777 makes this look like it cannot be a permissions problem, and
+# none of the symptoms name SELinux: OpenShell reports "failed to connect
+# to SPIFFE Workload API endpoint", and the sandbox sees a 502 from its
+# own egress proxy. The SPIRE chart's own OIDC discovery provider fails
+# the same way, which is what identifies it as environmental.
+#
+# WHY A DAEMONSET AND NOT A MACHINECONFIG
+#
+# A MachineConfig is the conventional way to change node state, and it
+# would work. It also triggers a rolling reboot of every node, and this
+# cluster is shared with the keycloak-oidc banking demo -- so the tidier
+# mechanism is the more disruptive one here.
+#
+# A relabel is also not something `semanage fcontext` fixes on its own:
+# /run is tmpfs, and a file's label on creation comes from the creating
+# process and parent directory, not from file_contexts. Making it stick
+# would need a policy module with a type_transition, or a periodic
+# restorecon -- which is what this is, minus the reboot.
+#
+# So: a small privileged DaemonSet that re-applies the label whenever the
+# socket reappears. Durable across agent restarts and node reboots,
+# installable and removable without touching machine config, and scoped to
+# exactly one path.
+#
+# WHAT IT DOES NOT DO
+#
+# It changes no SELinux policy, so no other workload's permissions change.
+# It relabels one socket on one path.
+#
+# And it does not weaken SPIFFE. Being able to *connect* to the Workload
+# API is not an identity: SPIRE still attests the caller by pod UID
+# against the registered selectors, and a pod that does not match gets no
+# SVID. Reachability is the socket's entire purpose.
+#
+# ISOLATION. Any pod that can mount this socket can talk to the Workload
+# API. On this cluster that is already gated -- the inline CSI volume
+# needs a namespace at pod-security `privileged` -- but for anything
+# beyond a demo, OWL's nodes should be fenced off with a taint and
+# matching tolerations so that unrelated workloads cannot be scheduled
+# where this applies. Deliberately not done here; see docs/SPIFFE.md.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spire-socket-relabel
+  namespace: owl-spire
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: spire-socket-relabel
+  namespace: owl-spire
+  labels:
+    app.kubernetes.io/name: spire-socket-relabel
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spire-socket-relabel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spire-socket-relabel
+    spec:
+      serviceAccountName: spire-socket-relabel
+      hostPID: false
+      containers:
+        - name: relabel
+          image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Idempotent, and quiet once it has settled. The socket is
+              # recreated whenever the agent restarts, so this re-applies
+              # rather than running once.
+              SOCK=/host-spire-sockets/spire-agent.sock
+              last=""
+              while true; do
+                if [ -S "$SOCK" ]; then
+                  cur=$(stat -c %C "$SOCK" 2>/dev/null)
+                  case "$cur" in
+                    *container_file_t*) : ;;
+                    *)
+                      chcon -t container_file_t "$SOCK" 2>/dev/null \
+                        && echo "relabelled $SOCK (was ${cur:-unknown})"
+                      ;;
+                  esac
+                  [ "$cur" != "$last" ] && last="$cur"
+                fi
+                sleep 15
+              done
+          volumeMounts:
+            - name: spire-sockets
+              mountPath: /host-spire-sockets
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 32Mi }
+      volumes:
+        - name: spire-sockets
+          hostPath:
+            path: /run/spire/agent-sockets
+            type: DirectoryOrCreate
+      tolerations:
+        # Run everywhere an agent runs, control plane included.
+        - operator: Exists

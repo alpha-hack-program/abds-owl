@@ -358,9 +358,40 @@ Three things had to be found to get there, none of them in any document:
    `scripts/06` after either. A MachineConfig with a permanent file-context
    rule is the durable answer and costs a reboot of every node.
 
-Still to prove: the model actually writing the alert
-(`OWL_SENTINEL_DRY_RUN=1` is still set), and the Landlock question --
+**The model writes the alert, and least privilege holds on the SVID.**
+Dry run off: `ALR-0001` is in `j3.alerts` at **HIGH**, and the audit trail
+shows `service-account-owl-sentinel-tf1` calling
+`mcp-j3-ops.raise_alert ALLOWED` — and, two rows later,
+`mcp-j2-intel.list_assessments DENIED, FORBIDDEN_ROLE`. The model reached
+for something its role does not carry and the server refused it, on a
+token minted from an attestation rather than a secret.
+
+**The SELinux fix is durable, and proved so.** `scripts/06` installs
+`spire/socket-relabel-daemonset.yaml` rather than relabelling by hand. The
+agents were restarted; the new sockets came back `container_var_run_t`;
+the DaemonSet corrected them within 15s; SENTINEL's token grants recorded
+zero denials across the restart.
+
+A MachineConfig was the obvious alternative and was rejected: it reboots
+every node, and this cluster is shared with the banking demo. `semanage
+fcontext` alone would not have worked either — `/run` is tmpfs and a
+file's label at creation comes from the creating process, not from
+`file_contexts`.
+
+**Isolation is now a documented obligation.** The relabel changes no
+policy and weakens no identity — SPIRE still attests by pod UID — but any
+pod able to mount the socket can reach the Workload API. For anything
+past a demo, OWL's nodes must be tainted and its workloads given the
+matching toleration. Not done here, deliberately: a taint would displace
+the banking demo for no demonstrative gain. See `docs/SPIFFE.md`.
+
+Still to prove: the Landlock question --
 `scripts/persona.sh sentinel run ls /spiffe-workload-api` must fail.
+
+Also found, not yet fixed: **re-running `scripts/08` starts a second
+runner** without stopping the first, so two pre-filter loops poll in
+parallel at different offsets. Harmless to the scene (the alert is
+deduplicated) but it doubles the model calls and makes the log confusing.
 
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.

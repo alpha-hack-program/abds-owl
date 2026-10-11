@@ -256,6 +256,81 @@ Lint it first — it is the cheapest failure available:
 openshell provider profile lint -f providers/sentinel-spiffe-profile.yaml
 ```
 
+## The node-level change, and the isolation it demands
+
+SELinux refuses the Workload API socket, and this is the one part of the
+SPIFFE path that cannot be fixed inside OWL.
+
+SPIRE's agent creates the socket `srwxrwxrwx` but labelled
+`container_var_run_t`. An ordinary container is `container_t`, which the
+base policy does not allow to write that type of `sock_file`:
+
+```
+avc: denied { write } for comm="tokio-rt-worker" name="spire-agent.sock"
+  scontext=system_u:system_r:container_t:s0:c20,c30
+  tcontext=system_u:object_r:container_var_run_t:s0 tclass=sock_file
+```
+
+Nothing in the symptoms says SELinux. Mode 0777 makes it look like it
+cannot be permissions; OpenShell reports *"failed to connect to SPIFFE
+Workload API endpoint"*; the sandbox sees a **502 from its own egress
+proxy**. What identifies it as environmental is that the SPIRE chart's own
+OIDC discovery provider fails in exactly the same way.
+
+OpenShell 0.1.2 exposes no `securityContext` for supervisor pods, so the
+usual remedy — `seLinuxOptions` on the consumer — is unavailable.
+
+### Why a DaemonSet rather than a MachineConfig
+
+A MachineConfig is the conventional way to change node state and would
+work. Two reasons it is not what `scripts/06` installs:
+
+- It triggers a **rolling reboot of every node**, and this cluster is
+  shared with the `keycloak-oidc` banking demo. The tidier mechanism is
+  the more disruptive one here.
+- `semanage fcontext` alone does not fix it anyway. `/run` is tmpfs, and
+  a file's label at creation comes from the creating process and its
+  parent directory, not from `file_contexts` — which only applies on a
+  relabel. Making it stick needs a policy module with a
+  `type_transition`, or a periodic `restorecon`.
+
+`spire/socket-relabel-daemonset.yaml` is that periodic relabel, minus the
+reboot: a small privileged DaemonSet that re-applies the label whenever
+the socket reappears. **Proven durable** — the agents were restarted, the
+new sockets came back wrongly labelled, the DaemonSet corrected them
+within 15 seconds, and SENTINEL's token grants never failed.
+
+### What it does and does not weaken
+
+It changes **no SELinux policy**. One path's label, on nodes running a
+SPIRE agent. No other workload's permissions change, which is why no
+isolation is needed to protect *other* workloads from it.
+
+It does **not** weaken SPIFFE. Reaching the Workload API is not an
+identity: SPIRE still attests the caller by pod UID against the registered
+selectors, and a pod that does not match gets no SVID. Reachability is the
+socket's entire purpose.
+
+### Isolation — required for anything past a demo
+
+What it does mean is that **any pod able to mount that socket can talk to
+the Workload API**. On this cluster that is already gated twice: the
+inline CSI volume needs a namespace at pod-security `privileged`, and the
+SPIRE entry still has to match. But "gated twice by accident of
+configuration" is not a security boundary anyone should rely on.
+
+> **For anything beyond a demo, fence OWL onto its own nodes.** Taint
+> them, give OWL's workloads the matching toleration, and keep unrelated
+> workloads off the machines where the Workload API socket is reachable
+> and the namespace runs at `privileged`.
+
+Deliberately **not** done here: this is a demo on a shared sandbox
+cluster, and adding a taint would displace the banking demo for no
+demonstrative gain. It is a documented obligation, not an optional
+hardening step — the design argument of this whole repository is least
+privilege, and a node where anything may be scheduled alongside an
+attestation socket is the one place that argument is weakest.
+
 ## The fallback
 
 `SENTINEL_AUTH=client-secret` uses only GA features:
