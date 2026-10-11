@@ -160,16 +160,13 @@ MCP_IN_SANDBOX=/sandbox/mcp.json
 # Watch it with:
 #   scripts/persona.sh sentinel -- openshell sandbox exec -n sentinel-tf1 \
 #     --workspace sentinel -- tail -f /sandbox/sentinel-runner.log
-# `sandbox exec` has NO --detach flag on 0.1.2. Its flags are --name,
-# --workdir, --timeout, --tty/--no-tty, --no-login-shell and --env, and
-# nothing else -- so `--detach` was being read as part of the command and
-# the sandbox's shell answered "/bin/bash: --: invalid option" and dumped
-# its usage. The runner was never started, by this script, ever.
-#
-# Backgrounding therefore has to happen inside the sandbox: nohup, into
-# the log, with the shell released immediately. UNVERIFIED.md asked
-# whether --detach keeps the runner alive for a demo; the flag does not
-# exist, so the question is now whether nohup does.
+# `sandbox exec` has NO --detach flag on 0.1.2 -- its flags are --name,
+# --workdir, --timeout, --tty/--no-tty, --no-login-shell and --env --
+# but `sandbox create` DOES. That asymmetry is the whole reason the
+# runner is started at creation rather than afterwards: see the comment
+# on the create below. Backgrounding with nohup from a later exec was
+# how this worked until 2026-10-11, and it let a re-run of this script
+# leave the previous runner going.
 #
 # --env for the non-secret settings, which is what it is for. The token
 # is NOT passed this way: it arrives from the attached provider, and the
@@ -179,8 +176,8 @@ MCP_IN_SANDBOX=/sandbox/mcp.json
 # rather than injected. The provider can only deliver ONE env var -- a
 # profile listing two records both, and `provider profile export` shows
 # both, but the sandbox receives only the first -- and that one has to be
-# OWL_ACCESS_TOKEN, because substitute_token reads it to fill the MCP
-# config. The runner reads OWL_SENTINEL_TOKEN (prefilter.rs), and without
+# OWL_ACCESS_TOKEN, because the main process renders the MCP config from
+# it. The runner reads OWL_SENTINEL_TOKEN (prefilter.rs), and without
 # it falls through to minting its own token and exits with
 # "OWL_KEYCLOAK_TOKEN_URL must be set". One assignment at launch is
 # cheaper than teaching either side about the other.
@@ -189,9 +186,10 @@ EXEC_ENV=(
   --env "OWL_SENTINEL_UNIT=TF-1"
   --env "SENTINEL_AUTH=${MODE}"
   --env "RUST_LOG=info"
-  # The runner defaults both of these to /app/agents/sentinel/. The
-  # prompt is there, baked into the image; the MCP config cannot be,
-  # because it carries a per-deployment token.
+  # The runner defaults both of these to /app/agents/sentinel/, and both
+  # are baked into the image now. The config is rendered from
+  # mcp.json.template to /sandbox at startup, because /app is read_only
+  # and the namespace and token are only known inside the sandbox.
   --env "OWL_SENTINEL_MCP_CONFIG=${MCP_IN_SANDBOX}"
   --env "OWL_SENTINEL_PROMPT=/app/agents/sentinel/PROMPT.md"
 )
