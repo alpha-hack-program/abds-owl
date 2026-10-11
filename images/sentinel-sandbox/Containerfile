@@ -54,6 +54,30 @@ COPY --from=builder /build/target/release/owl-sentinel-runner /usr/local/bin/owl
 # do should not be writable by the watch agent.
 COPY agents/sentinel/PROMPT.md /app/agents/sentinel/PROMPT.md
 
+# The MCP config, baked for the same reason and one more.
+#
+# It was uploaded at `sandbox create --upload` until 2026-10-11, on the
+# stated grounds that it "carries a per-deployment token". It does not:
+# it carries the literal `__OWL_ACCESS_TOKEN__`, and the real token is
+# substituted inside the sandbox from what the provider injects. The only
+# per-deployment value in it is the namespace, which is not a secret.
+#
+# Baking it buys the thing upload cannot: OpenShell 0.1.2 refuses
+# `--upload` together with an initial command --
+#
+#   error: the argument '--upload <UPLOAD>' cannot be used with '[COMMAND]...'
+#
+# -- so as long as this file arrived by upload, the runner could not be
+# the sandbox's main process and had to be started afterwards by a
+# separate `exec ... nohup ... &`. That is what allowed three runners to
+# end up polling in parallel.
+#
+# And read-only is right for it on the same grounds as the prompt: the
+# list of servers SENTINEL may reach is five, not six, with mcp-fires
+# deliberately absent. Which tools the watch agent is given should not be
+# writable by the watch agent.
+COPY agents/sentinel/mcp.json /app/agents/sentinel/mcp.json.template
+
 RUN chmod 0755 /usr/local/bin/owl-sentinel-runner \
  && chmod -R a+rX /sandbox /app
 USER sandbox

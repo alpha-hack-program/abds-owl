@@ -96,3 +96,68 @@ fn the_default_image_tag_matches_the_chart() {
         "helm/owl/values.yaml deploys tag {chart_tag}, which scripts/build-images.sh never mentions"
     );
 }
+
+// ---------------------------------------------------------------------
+// SENTINEL's tool surface is baked into its image, so nothing at deploy
+// time can widen it. These guard the file that gets baked.
+
+const SENTINEL_MCP: &str = include_str!("../../../agents/sentinel/mcp.json");
+
+#[test]
+fn the_sentinel_tool_surface_omits_fires() {
+    let v: serde_json::Value = serde_json::from_str(SENTINEL_MCP)
+        .expect("agents/sentinel/mcp.json is valid JSON");
+    let servers = v["mcpServers"].as_object().expect("mcpServers");
+    let mut names: Vec<&str> = servers.keys().map(String::as_str).collect();
+    names.sort_unstable();
+
+    // Five, not six. An alert-only identity has no business near the
+    // fires chain. The realm refuses it too -- the owl-sentinel composite
+    // carries no mcp-fires-user -- and this is the other layer.
+    assert_eq!(
+        names,
+        ["fusion", "j2_intel", "j3_ops", "j4_logistics", "maneuver"],
+        "SENTINEL's baked MCP config lists the wrong servers"
+    );
+    // Checked against the URLs, not the file text: the `_comment` block
+    // names mcp-fires while explaining why it is absent, and a plain
+    // substring search would fail on the documentation rather than on
+    // the configuration.
+    for (name, cfg) in servers {
+        let url = cfg["url"].as_str().unwrap_or_default();
+        assert!(
+            !url.contains("mcp-fires"),
+            "server {name} points at the fires chain: {url}"
+        );
+    }
+}
+
+#[test]
+fn the_sentinel_config_is_a_template_and_carries_no_real_token() {
+    // It is baked into a read-only path in the image, so anything
+    // deployment-specific has to be a placeholder the sandbox fills in.
+    // A real token here would be a secret committed to the repository.
+    assert!(SENTINEL_MCP.contains("__OWL_ACCESS_TOKEN__"));
+    assert!(SENTINEL_MCP.contains("<namespace>"));
+    for line in SENTINEL_MCP.lines() {
+        let l = line.trim();
+        assert!(
+            !(l.contains("Bearer ey")),
+            "a real JWT appears in the baked config: {l}"
+        );
+    }
+}
+
+#[test]
+fn the_image_bakes_the_prompt_and_the_tool_surface() {
+    // Neither may be uploaded: /app is read_only in the sandbox policy,
+    // and `--upload` cannot be combined with an initial command, which is
+    // what lets the runner be the sandbox's main process.
+    let containerfile = read("images/sentinel-sandbox/Containerfile");
+    for path in ["agents/sentinel/PROMPT.md", "agents/sentinel/mcp.json"] {
+        assert!(
+            containerfile.contains(path),
+            "images/sentinel-sandbox/Containerfile must COPY {path}"
+        );
+    }
+}

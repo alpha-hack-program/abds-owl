@@ -89,11 +89,15 @@ if [[ "${MODE}" == "client-secret" ]]; then
     --credential-key OWL_ACCESS_TOKEN --workspace "${WORKSPACE}"
 fi
 
-# Five servers, not six. mcp-fires is absent because an alert-only identity
-# has no business near the fires chain -- and the realm would refuse it
-# anyway. Two layers saying the same thing on purpose.
-SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver)
-render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+# The tool surface is no longer rendered here. It is `agents/sentinel/
+# mcp.json`, baked into the image, and the main process below fills in
+# the namespace and the token.
+#
+# Five servers, not six: mcp-fires is absent because an alert-only
+# identity has no business near the fires chain, and the realm would
+# refuse it anyway. Two layers saying the same thing on purpose, and
+# `the_sentinel_tool_surface_omits_fires` in crates/owl-core/tests/
+# packaging.rs is what keeps them saying it.
 
 helm template sentinel "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
@@ -127,29 +131,21 @@ CREATE_ARGS=(
   --provider owl-sentinel
   --provider owl-llm
   --policy "${POLICY}"
-  # Into /sandbox, which is writable. /app is read_only in the policy, so
-  # uploading there failed with "ssh tar extract exited with status 2" --
-  # non-fatally, so the sandbox came up with no MCP config and the first
-  # symptom was a 500 from the server several steps later. PROMPT.md is
-  # not uploaded at all now: it is baked into the image, where a
-  # read-only path is the right home for standing orders.
-  --upload "${MCP_CONFIG}:/sandbox/mcp.json"
+  # NO --upload. Both the prompt and the MCP config are baked into the
+  # image -- see images/sentinel-sandbox/Containerfile. That is what lets
+  # the runner be the sandbox's main process below, because OpenShell
+  # 0.1.2 refuses `--upload` together with an initial command:
+  #   error: the argument '--upload <UPLOAD>' cannot be used with '[COMMAND]...'
   --workspace "${WORKSPACE}"
+  # Non-secret, and the only per-deployment value in the MCP config.
+  --env "OWL_NAMESPACE=${OPENSHELL_NAMESPACE}"
 )
 # The image carries owl-sentinel-runner as well as the agent harness.
 [[ -z "${SENTINEL_IMAGE:-}" ]] || CREATE_ARGS+=(--from "${SENTINEL_IMAGE}")
-openshell sandbox create "${CREATE_ARGS[@]}" --detach || true
-# No `provider attach` here: owl-sentinel and owl-llm are both named in
-# CREATE_ARGS, and re-attaching would rotate the placeholder that
-# substitute_token is about to write.
 
-say "Substituting the access token into the MCP config"
-substitute_token "${SANDBOX}" "${WORKSPACE}" /sandbox/mcp.json
-
-RUNNER_LOG=/sandbox/sentinel-runner.log
 # /sandbox is the one writable path in the sandbox's filesystem policy.
-RUNNER_PIDFILE=/sandbox/sentinel-runner.pid
-say "Starting the pre-filter loop"
+RUNNER_LOG=/sandbox/sentinel-runner.log
+MCP_IN_SANDBOX=/sandbox/mcp.json
 [[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
   && warn "OWL_SENTINEL_DRY_RUN is set: the loop will log the model invocation instead of making it." \
   || warn "Set OWL_SENTINEL_DRY_RUN=1 to watch the loop match CCIRs without spending tokens."
@@ -196,7 +192,7 @@ EXEC_ENV=(
   # The runner defaults both of these to /app/agents/sentinel/. The
   # prompt is there, baked into the image; the MCP config cannot be,
   # because it carries a per-deployment token.
-  --env "OWL_SENTINEL_MCP_CONFIG=/sandbox/mcp.json"
+  --env "OWL_SENTINEL_MCP_CONFIG=${MCP_IN_SANDBOX}"
   --env "OWL_SENTINEL_PROMPT=/app/agents/sentinel/PROMPT.md"
 )
 [[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
@@ -207,26 +203,34 @@ EXEC_ENV=(
 agent_env
 EXEC_ENV+=("${AGENT_ENV[@]}")
 
-# Stop any runner already in there before starting one.
+# THE RUNNER IS THE SANDBOX'S MAIN PROCESS.
 #
-# This script is re-run routinely -- to change the harness, to turn the
-# dry run off -- and the exec below is the only thing that starts the
-# loop. Without this, each re-run left the previous one going: two
-# pre-filters polling 15s apart at different offsets, doubling the model
-# calls and interleaving two series into one log, which reads like the
-# runner having gone haywire rather than like there being two of it.
+# It used to be started afterwards with `sandbox exec ... nohup ... &`,
+# which worked and had two faults this does not:
 #
-# By pidfile rather than pkill: the sandbox image carries no ps or pkill.
-openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
-  --no-login-shell -- \
-  sh -c "[ -f ${RUNNER_PIDFILE} ] && kill \"\$(cat ${RUNNER_PIDFILE})\" 2>/dev/null; \
-         rm -f ${RUNNER_PIDFILE}; exit 0" >/dev/null 2>&1 || true
-
-openshell sandbox exec -n "${SANDBOX}" --workspace "${WORKSPACE}" \
-  --no-login-shell "${EXEC_ENV[@]}" -- \
-  sh -c "OWL_SENTINEL_TOKEN=\"\$OWL_ACCESS_TOKEN\" \
-         nohup /usr/local/bin/owl-sentinel-runner >> ${RUNNER_LOG} 2>&1 & \
-         echo \$! > ${RUNNER_PIDFILE}; echo \"runner pid \$!\""
+#   - Re-running this script started another one. Three were once found
+#     polling in parallel, which in one log reads like a single runner
+#     misbehaving rather than like three behaving correctly.
+#   - Nothing brought it back. If the loop died the sandbox stayed up and
+#     silent, and the scene looked like an enemy that never moved.
+#
+# `--detach` starts the canonical main process without attaching, so the
+# sandbox comes up already running it. Note that `sandbox exec --detach`
+# does NOT exist -- only `create --detach` -- which is why this belongs
+# at creation rather than being a flag on the old exec.
+#
+# Rendering the MCP config is part of the same command, and has to be:
+# $OWL_ACCESS_TOKEN is injected by the attached provider and only has a
+# value INSIDE the sandbox. Doing it here also removes the post-create
+# cold-connection race that substitute_token retried three times for.
+say "Creating ${SANDBOX} with the pre-filter as its main process"
+CREATE_ARGS+=("${EXEC_ENV[@]}")
+openshell sandbox create "${CREATE_ARGS[@]}" --detach -- \
+  sh -c "sed -e 's|<namespace>|'\"\$OWL_NAMESPACE\"'|g' \
+             -e 's|__OWL_ACCESS_TOKEN__|'\"\$OWL_ACCESS_TOKEN\"'|g' \
+             /app/agents/sentinel/mcp.json.template > ${MCP_IN_SANDBOX}; \
+         OWL_SENTINEL_TOKEN=\"\$OWL_ACCESS_TOKEN\" \
+         exec /usr/local/bin/owl-sentinel-runner >> ${RUNNER_LOG} 2>&1"
 
 say "Runner log: ${RUNNER_LOG} (inside the sandbox)"
 
