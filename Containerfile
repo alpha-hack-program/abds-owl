@@ -52,6 +52,12 @@ COPY crates/owl-console/Cargo.toml crates/owl-console/
 # --locked` below fails without them.
 COPY crates/owl-session-auditor/Cargo.toml crates/owl-session-auditor/
 COPY crates/owl-env/Cargo.toml crates/owl-env/
+# The desktop app and its engine. They run on the operator's laptop and
+# are never containerised -- but the lines above apply: a workspace
+# member with no manifest here makes `cargo fetch --locked` fail, and the
+# failure lands after the slow layer.
+COPY crates/owl-app-core/Cargo.toml crates/owl-app-core/
+COPY crates/owl-app-gpui/Cargo.toml crates/owl-app-gpui/
 RUN set -eux; \
     for crate in crates/*/; do \
       mkdir -p "${crate}src"; \

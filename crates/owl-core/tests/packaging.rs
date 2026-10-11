@@ -67,8 +67,16 @@ fn every_crate_in_the_tree_is_a_workspace_member() {
 fn build_images_builds_every_binary_crate() {
     let script = read("scripts/build-images.sh");
     // owl-session-auditor is deliberately absent: it is baked into a sandbox
-    // image rather than run as a service. owl-env likewise is a CLI.
-    let not_services = ["owl-core", "owl-session-auditor", "owl-env"];
+    // image rather than run as a service. owl-env likewise is a CLI, and the
+    // two owl-app crates are the operator's desktop app -- it drives the
+    // cluster from a laptop over the OpenShell SDK and has no pod to live in.
+    let not_services = [
+        "owl-core",
+        "owl-session-auditor",
+        "owl-env",
+        "owl-app-core",
+        "owl-app-gpui",
+    ];
     let missing: Vec<String> = workspace_members()
         .into_iter()
         .filter(|c| !not_services.contains(&c.as_str()))

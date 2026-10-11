@@ -14,6 +14,34 @@ members = [
     "crates/owl-session-auditor",
     "crates/owl-console",
     "crates/owl-env",
+    "crates/owl-app-core",
+    "crates/owl-app-gpui",
+]
+
+# What a bare `cargo build` builds. The two app crates are left out on
+# purpose: they run on an operator's laptop and are never containerised,
+# and `gpui` is a native GUI toolkit that wants Metal on macOS and
+# X11/Wayland headers on Linux. The Containerfile's shared
+# dependency-cache layer runs exactly that bare `cargo build --release`
+# in a UBI builder, where gpui cannot build at all.
+#
+# `cargo test --workspace` and `cargo clippy --workspace` name the
+# workspace explicitly, so both still cover these crates. This changes
+# what the image builds, not what CI checks.
+default-members = [
+    "crates/owl-core",
+    "crates/owl-mcp-fusion",
+    "crates/owl-mcp-j2-intel",
+    "crates/owl-mcp-j3-ops",
+    "crates/owl-mcp-j4-logistics",
+    "crates/owl-mcp-maneuver",
+    "crates/owl-mcp-fires",
+    "crates/owl-scenario-player",
+    "crates/owl-sensor-gen",
+    "crates/owl-sentinel-runner",
+    "crates/owl-session-auditor",
+    "crates/owl-console",
+    "crates/owl-env",
 ]
 
 [workspace.package]
@@ -26,8 +54,17 @@ repository = "https://github.com/alpha-hack-program/abds-owl"
 [workspace.dependencies]
 owl-core = { path = "crates/owl-core", default-features = false }
 
+# The OpenShell SDK, not the CLI: the desktop app drives sandboxes over
+# gRPC with the operator's own OIDC token, so a laptop needs no cluster
+# credentials. Pinned to the same tag as OPENSHELL_CHART_VERSION in .env
+# (0.1.2) -- neither crate is published to crates.io, so both come from
+# the tag, and both must move together.
+openshell-sdk = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
+openshell-bootstrap = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
+
 anyhow = "1.0"
 async-stream = "0.3"
+async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
@@ -35,6 +72,11 @@ futures = "0.3"
 futures-core = "0.3"
 futures-util = "0.3"
 http = "1"
+# Versions chosen by openshell-sdk v0.1.2: the streaming exec path builds
+# `tonic` requests and `prost_types::Duration` by hand, so a mismatch here
+# is a type error, not a runtime surprise.
+tonic = "0.14"
+prost-types = "0.14"
 rumqttc = { version = "0.24", default-features = false }
 rmcp = { version = "3.5", default-features = false, features = [
     "server",
