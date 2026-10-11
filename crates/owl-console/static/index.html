@@ -14,9 +14,15 @@
     --green: #5ad18a;
   }
   * { box-sizing: border-box; }
+  /* The map is the page. It takes whatever height the screen has and the
+     page itself never scrolls: anything that can grow -- the right-hand
+     column, the raw-payload box -- scrolls inside its own panel, so reading
+     a result never costs you the picture. */
+  html, body { height: 100%; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
     font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; overflow: hidden;
   }
   header {
     display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
@@ -26,11 +32,35 @@
   header .tagline { color: var(--dim); font-size: 12px; }
   header .spacer { flex: 1; }
   #whoami { color: var(--dim); font-size: 12px; }
-  main { display: grid; grid-template-columns: minmax(420px, 1fr) minmax(360px, 460px); gap: 1rem; padding: 1rem; align-items: start; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  main {
+    display: grid; grid-template-columns: minmax(420px, 1fr) minmax(360px, 460px);
+    gap: 1rem; padding: 1rem; align-items: stretch;
+    flex: 1; min-height: 0;
+  }
+  #side { display: grid; gap: 1rem; align-content: start; overflow-y: auto; min-height: 0; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
   section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 0 0 .5rem; }
+  #mapPanel { display: flex; flex-direction: column; min-height: 0; }
+  #mapPanel h2 { display: flex; align-items: center; gap: .5rem; }
+  #mapPanel h2 .spacer { flex: 1; }
+  #mapPanel h2 button { padding: .1rem .45rem; margin: 0; line-height: 1.2; }
+  /* min-height:0 or the SVG's intrinsic size wins the flex negotiation and
+     the panel grows past the viewport instead of the map shrinking into it.
+     touch-action:none so a drag pans the map rather than the device
+     deciding it was a scroll. */
+  #map { flex: 1; min-height: 0; width: 100%; height: auto; touch-action: none; cursor: grab; }
+  #map.dragging { cursor: grabbing; }
+  #map:focus-visible { outline: 1px solid var(--blue); }
   svg { width: 100%; height: auto; display: block; background: #0d1117; border-radius: 4px; }
+  @media (max-width: 980px) {
+    /* One column: there is no screen height left to match, so give the page
+       its scrollbar back and the map a square of its own. */
+    html, body { height: auto; }
+    body { overflow: auto; }
+    main { grid-template-columns: 1fr; }
+    #side { overflow: visible; }
+    #map { flex: none; aspect-ratio: 1; }
+  }
   .banner { border-left: 4px solid var(--dim); padding: .5rem .75rem; margin-bottom: .5rem; background: #0d1117; border-radius: 4px; }
   .banner.HIGH { border-left-color: var(--red); }
   .banner.MEDIUM { border-left-color: var(--amber); }
@@ -70,9 +100,16 @@
 </header>
 
 <main>
-  <section>
-    <h2>Situation — AREA A</h2>
-    <svg id="map" viewBox="0 0 400 400" role="img" aria-label="Tactical map of AREA A"></svg>
+  <section id="mapPanel">
+    <h2>Situation — AREA A
+      <span class="spacer"></span>
+      <span id="mapZoom" class="label">1.0×</span>
+      <button type="button" onclick="zoomBy(1/1.4)" title="Zoom out" aria-label="Zoom out">−</button>
+      <button type="button" onclick="zoomBy(1.4)" title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" onclick="resetView()" title="Fit the whole area">Fit</button>
+    </h2>
+    <svg id="map" viewBox="0 0 400 400" tabindex="0" role="img"
+         aria-label="Tactical map of AREA A. Drag to pan, scroll to zoom, arrow keys to move, + and - to zoom, 0 to fit."></svg>
     <div class="legend">
       <span>■ friendly (blue)</span>
       <span>▲ hostile track (red)</span>
@@ -86,7 +123,7 @@
     <div id="mapStatus" class="label"></div>
   </section>
 
-  <div style="display:grid; gap:1rem">
+  <div id="side">
     <section>
       <h2>Alerts</h2>
       <div id="alerts" class="label">none</div>
@@ -159,53 +196,163 @@ function show(result, what) {
   return !failed;
 }
 
+/* ------------------------------------------------------- map: pan and zoom
+
+   The drawing stays in world units (0..VIEW, origin south-west). Panning and
+   zooming move only the window the SVG shows -- its viewBox -- so nothing
+   that computes a position changed, and the SSE feed redraws into whatever
+   window the commander has left it in.
+
+   The window is kept SQUARE and clamped inside the world: square so
+   preserveAspectRatio letterboxes the map in a tall panel instead of
+   stretching it, clamped so no amount of dragging loses the area of
+   operations off an edge. */
+const MAX_ZOOM = 12;
+const view = { x: 0, y: 0, w: VIEW };
+
+/* Glyph sizes are quoted in screen pixels and divided by the zoom. A label
+   that scaled with the viewBox would be magnified by exactly as much as the
+   zoom separates it from its neighbour, so the T-101/T-102 overlap this page
+   already works around would survive any zoom and the zoom would buy
+   nothing. World quantities -- the uncertainty circle, the NAI radius -- are
+   NOT passed through here: those are kilometres and must grow. At the
+   default fit, view.w == VIEW and this is the identity. */
+const px = n => n * (view.w / VIEW);
+
+function clampView() {
+  view.w = Math.min(VIEW, Math.max(VIEW / MAX_ZOOM, view.w));
+  view.x = Math.min(VIEW - view.w, Math.max(0, view.x));
+  view.y = Math.min(VIEW - view.w, Math.max(0, view.y));
+}
+
+function applyView() {
+  clampView();
+  document.getElementById('map').setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.w}`);
+  document.getElementById('mapZoom').textContent = `${(VIEW / view.w).toFixed(1)}×`;
+  drawMap();   // glyph sizes are a function of the zoom, so this is not optional
+}
+
+/* Zoom about a fixed world point, so that point stays under the cursor:
+   a magnifier, not a jump to the centre. */
+function zoomAt(factor, wx, wy) {
+  const before = view.w;
+  view.w = Math.min(VIEW, Math.max(VIEW / MAX_ZOOM, view.w / factor));
+  const k = view.w / before;
+  view.x = wx - (wx - view.x) * k;
+  view.y = wy - (wy - view.y) * k;
+  applyView();
+}
+const zoomBy = factor => zoomAt(factor, view.x + view.w / 2, view.y + view.w / 2);
+function resetView() { view.x = 0; view.y = 0; view.w = VIEW; applyView(); }
+
+/* Client pixels -> world units. getScreenCTM already accounts for the
+   letterboxing preserveAspectRatio introduces; arithmetic on
+   getBoundingClientRect does not, and is wrong by the letterbox margin
+   whenever the panel is not square -- which, filling a screen's height, it
+   never is. */
+function toWorld(ev) {
+  const m = document.getElementById('map').getScreenCTM();
+  return m ? new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse()) : null;
+}
+
+function initMapControls() {
+  const el = document.getElementById('map');
+  el.addEventListener('wheel', ev => {
+    // passive:false, or preventDefault is ignored. A trackpad pinch on
+    // macOS arrives here as a wheel with ctrlKey and a much smaller delta,
+    // so pinch-to-zoom works with no extra code.
+    ev.preventDefault();
+    const w = toWorld(ev);
+    if (w) zoomAt(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.002)), w.x, w.y);
+  }, { passive: false });
+
+  let drag = null;
+  el.addEventListener('pointerdown', ev => {
+    const m = el.getScreenCTM();
+    if (!m) return;
+    // m.a is pixels per world unit. It changes with the zoom, which a drag
+    // does not touch, so it is captured once rather than read per move --
+    // reading it mid-drag would read the matrix this drag is rewriting.
+    drag = { id: ev.pointerId, px: ev.clientX, py: ev.clientY, x: view.x, y: view.y, scale: m.a };
+    el.setPointerCapture(ev.pointerId);
+    el.classList.add('dragging');
+  });
+  el.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    view.x = drag.x - (ev.clientX - drag.px) / drag.scale;
+    view.y = drag.y - (ev.clientY - drag.py) / drag.scale;
+    applyView();
+  });
+  const endDrag = ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    drag = null;
+    el.classList.remove('dragging');
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+
+  // Usable with no pointer at all, and on a projector's keyboard.
+  el.addEventListener('keydown', ev => {
+    const step = view.w / 8;
+    const pan = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
+    if (pan) { view.x += pan[0]; view.y += pan[1]; applyView(); }
+    else if (ev.key === '+' || ev.key === '=') zoomBy(1.4);
+    else if (ev.key === '-' || ev.key === '_') zoomBy(1 / 1.4);
+    else if (ev.key === '0') resetView();
+    else return;
+    ev.preventDefault();
+  });
+
+  applyView();
+}
+
 /* ------------------------------------------------------------------ map */
 
 function drawMap() {
   const p = [];
   // Grid every 2 km, matching the A-T / 1-20 labels the tools report.
   for (let k = 0; k <= MAP_KM; k += 2) {
-    p.push(`<line x1="${x(k)}" y1="0" x2="${x(k)}" y2="${VIEW}" stroke="#1b2430" stroke-width="0.5"/>`);
-    p.push(`<line x1="0" y1="${y(k)}" x2="${VIEW}" y2="${y(k)}" stroke="#1b2430" stroke-width="0.5"/>`);
+    p.push(`<line x1="${x(k)}" y1="0" x2="${x(k)}" y2="${VIEW}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
+    p.push(`<line x1="0" y1="${y(k)}" x2="${VIEW}" y2="${y(k)}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
   }
   if (graphics) {
     const g = graphics;
     if (g.area_of_operations) {
       const pts = g.area_of_operations.polygon.map(([a, b]) => `${x(a)},${y(b)}`).join(' ');
-      p.push(`<polygon points="${pts}" fill="#5aa9ff10" stroke="#5aa9ff" stroke-width="1" stroke-dasharray="4 3"/>`);
+      p.push(`<polygon points="${pts}" fill="#5aa9ff10" stroke="#5aa9ff" stroke-width="${px(1)}" stroke-dasharray="${px(4)} ${px(3)}"/>`);
     }
     for (const pl of g.phase_lines ?? []) {
       const [[x1, y1], [x2, y2]] = pl.line;
-      p.push(`<line x1="${x(x1)}" y1="${y(y1)}" x2="${x(x2)}" y2="${y(y2)}" stroke="#ffb648" stroke-width="1.5"/>`);
-      p.push(`<text x="${x(x1) + 4}" y="${y(y1) - 4}" fill="#ffb648" font-size="8">${esc(pl.id)}</text>`);
+      p.push(`<line x1="${x(x1)}" y1="${y(y1)}" x2="${x(x2)}" y2="${y(y2)}" stroke="#ffb648" stroke-width="${px(1.5)}"/>`);
+      p.push(`<text x="${x(x1) + px(4)}" y="${y(y1) - px(4)}" fill="#ffb648" font-size="${px(8)}">${esc(pl.id)}</text>`);
     }
     for (const n of g.named_areas_of_interest ?? []) {
-      p.push(`<circle cx="${x(n.pos[0])}" cy="${y(n.pos[1])}" r="${x(n.radius_km)}" fill="none" stroke="#9aa7b4" stroke-width="1" stroke-dasharray="2 3"/>`);
-      p.push(`<text x="${x(n.pos[0]) + 2}" y="${y(n.pos[1]) - x(n.radius_km) - 2}" fill="#9aa7b4" font-size="8">${esc(n.id)}</text>`);
+      p.push(`<circle cx="${x(n.pos[0])}" cy="${y(n.pos[1])}" r="${x(n.radius_km)}" fill="none" stroke="#9aa7b4" stroke-width="${px(1)}" stroke-dasharray="${px(2)} ${px(3)}"/>`);
+      p.push(`<text x="${x(n.pos[0]) + px(2)}" y="${y(n.pos[1]) - x(n.radius_km) - px(2)}" fill="#9aa7b4" font-size="${px(8)}">${esc(n.id)}</text>`);
     }
     for (const t of g.target_areas_of_interest ?? []) {
-      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1])}" fill="#ffb648" font-size="11" text-anchor="middle">✱</text>`);
-      p.push(`<text x="${x(t.pos[0]) + 6}" y="${y(t.pos[1]) + 3}" fill="#ffb648" font-size="8">${esc(t.id)}</text>`);
+      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1])}" fill="#ffb648" font-size="${px(11)}" text-anchor="middle">✱</text>`);
+      p.push(`<text x="${x(t.pos[0]) + px(6)}" y="${y(t.pos[1]) + px(3)}" fill="#ffb648" font-size="${px(8)}">${esc(t.id)}</text>`);
     }
     for (const nfa of g.no_fire_areas ?? []) {
-      p.push(`<circle cx="${x(nfa.center[0])}" cy="${y(nfa.center[1])}" r="${x(nfa.radius_km)}" fill="#ffffff14" stroke="#ffffff66" stroke-width="1"/>`);
-      p.push(`<text x="${x(nfa.center[0]) + 4}" y="${y(nfa.center[1]) - 4}" fill="#ffffff99" font-size="8">${esc(nfa.id)}</text>`);
+      p.push(`<circle cx="${x(nfa.center[0])}" cy="${y(nfa.center[1])}" r="${x(nfa.radius_km)}" fill="#ffffff14" stroke="#ffffff66" stroke-width="${px(1)}"/>`);
+      p.push(`<text x="${x(nfa.center[0]) + px(4)}" y="${y(nfa.center[1]) - px(4)}" fill="#ffffff99" font-size="${px(8)}">${esc(nfa.id)}</text>`);
     }
     for (const bp of g.battle_positions ?? []) {
-      p.push(`<text x="${x(bp.pos[0]) + 5}" y="${y(bp.pos[1]) - 6}" fill="#5aa9ff99" font-size="8">${esc(bp.id)}</text>`);
+      p.push(`<text x="${x(bp.pos[0]) + px(5)}" y="${y(bp.pos[1]) - px(6)}" fill="#5aa9ff99" font-size="${px(8)}">${esc(bp.id)}</text>`);
     }
   }
   for (const h of (graphics?.high_value_assets ?? mission?.high_value_assets ?? [])) {
-    p.push(`<text x="${x(h.pos[0])}" y="${y(h.pos[1]) + 4}" fill="#5ad18a" font-size="11" text-anchor="middle">◆</text>`);
-    p.push(`<text x="${x(h.pos[0]) + 6}" y="${y(h.pos[1]) + 10}" fill="#5ad18a" font-size="8">${esc(h.id)}</text>`);
+    p.push(`<text x="${x(h.pos[0])}" y="${y(h.pos[1]) + px(4)}" fill="#5ad18a" font-size="${px(11)}" text-anchor="middle">◆</text>`);
+    p.push(`<text x="${x(h.pos[0]) + px(6)}" y="${y(h.pos[1]) + px(10)}" fill="#5ad18a" font-size="${px(8)}">${esc(h.id)}</text>`);
   }
   for (const b of blue) {
-    p.push(`<rect x="${x(b.pos[0]) - 4}" y="${y(b.pos[1]) - 4}" width="8" height="8" fill="#5aa9ff"/>`);
-    p.push(`<text x="${x(b.pos[0]) + 7}" y="${y(b.pos[1]) + 3}" fill="#5aa9ff" font-size="8">${esc(b.unit_id)} ${esc(b.readiness)}</text>`);
+    p.push(`<rect x="${x(b.pos[0]) - px(4)}" y="${y(b.pos[1]) - px(4)}" width="${px(8)}" height="${px(8)}" fill="#5aa9ff"/>`);
+    p.push(`<text x="${x(b.pos[0]) + px(7)}" y="${y(b.pos[1]) + px(3)}" fill="#5aa9ff" font-size="${px(8)}">${esc(b.unit_id)} ${esc(b.readiness)}</text>`);
   }
   // T-101 and T-102 sit on the same grid square in this scene, so their
   // labels would print on top of each other. Stack them instead.
-  const labelSlots = new Map();
+  const placedLabels = [];
   for (const t of tracks.values()) {
     if (!t.predicted_pos) continue;
     const [tx, ty] = t.predicted_pos;
@@ -217,28 +364,40 @@ function drawMap() {
     // guess that happened to match this scene's tracks and would have lied
     // about any other.
     const unc = (t.speed_kmh ?? 0) * (age / 60);
-    const r = Math.max(3, x(unc));
+    // The radius is kilometres and scales with the map; only the floor that
+    // keeps a fresh track visible is a screen size.
+    const r = Math.max(px(3), x(unc));
     // The fix it was extrapolated FROM, and the line it has travelled along.
     // Without these, 15 km/h is about a pixel a minute and a moving picture
     // looks like a still one; with them the extrapolation is also visible as
     // an extrapolation, which is the honest part.
     if (t.pos) {
-      p.push(`<line x1="${x(t.pos[0])}" y1="${y(t.pos[1])}" x2="${x(tx)}" y2="${y(ty)}" stroke="#ff6b6b66" stroke-width="1" stroke-dasharray="2 2"/>`);
-      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1]) + 3}" fill="#ff6b6b88" font-size="8" text-anchor="middle">✚</text>`);
+      p.push(`<line x1="${x(t.pos[0])}" y1="${y(t.pos[1])}" x2="${x(tx)}" y2="${y(ty)}" stroke="#ff6b6b66" stroke-width="${px(1)}" stroke-dasharray="${px(2)} ${px(2)}"/>`);
+      p.push(`<text x="${x(t.pos[0])}" y="${y(t.pos[1]) + px(3)}" fill="#ff6b6b88" font-size="${px(8)}" text-anchor="middle">✚</text>`);
     }
-    p.push(`<circle cx="${x(tx)}" cy="${y(ty)}" r="${r}" fill="#ff6b6b14" stroke="#ff6b6b55" stroke-width="1"/>`);
-    p.push(`<text x="${x(tx)}" y="${y(ty) + 4}" fill="#ff6b6b" font-size="12" text-anchor="middle">▲</text>`);
+    p.push(`<circle cx="${x(tx)}" cy="${y(ty)}" r="${r}" fill="#ff6b6b14" stroke="#ff6b6b55" stroke-width="${px(1)}"/>`);
+    p.push(`<text x="${x(tx)}" y="${y(ty) + px(4)}" fill="#ff6b6b" font-size="${px(12)}" text-anchor="middle">▲</text>`);
     const stale = age > 10;
     // Collide on the rendered line, not on the position: T-103 is 200 m from
-    // T-101, which is two pixels, and the two labels printed over each other.
-    const key = `${Math.round(y(ty) / 9)}:${Math.round(x(tx) / 60)}`;
-    const slot = labelSlots.get(key) ?? 0;
-    labelSlots.set(key, slot + 1);
+    // T-101, which at the default fit is two pixels, and the two labels
+    // printed over each other.
+    //
+    // Push down until clear, rather than hashing into fixed buckets. The
+    // buckets were a rounding away from failing -- two labels a pixel apart
+    // landing either side of a boundary count as far apart -- and zooming
+    // shrinks the buckets, so the zoom made it happen: at 3.5x T-101 and
+    // T-102 overlapped again. The thresholds are label sizes, hence screen
+    // pixels, so zooming in far enough does legitimately stop the stacking.
+    const lx = x(tx);
+    let ly = y(ty) + px(3);
+    while (placedLabels.some(q => Math.abs(q.y - ly) < px(9) && Math.abs(q.x - lx) < px(60))) ly += px(9);
+    placedLabels.push({ x: lx, y: ly });
     // The scene opens with the tracks in NAI-2, near the eastern edge, where
     // a label drawn to the right is simply clipped off the viewBox. Hang it
-    // to the left there instead.
-    const east = x(tx) > VIEW * 0.7;
-    p.push(`<text x="${x(tx) + (east ? -7 : 7)}" y="${y(ty) + 3 + slot * 9}" ${east ? 'text-anchor="end" ' : ''}fill="${stale ? '#ffb648' : '#ff6b6b'}" font-size="8">${esc(t.track_id)} ${age.toFixed(0)}m ±${unc.toFixed(1)}km${stale ? ' STALE' : ''}</text>`);
+    // to the left there instead. Relative to the WINDOW, not the world: when
+    // zoomed in, near the edge means near the edge of what is on the screen.
+    const east = lx > view.x + view.w * 0.7;
+    p.push(`<text x="${lx + (east ? -px(7) : px(7))}" y="${ly}" ${east ? 'text-anchor="end" ' : ''}fill="${stale ? '#ffb648' : '#ff6b6b'}" font-size="${px(8)}">${esc(t.track_id)} ${age.toFixed(0)}m ±${unc.toFixed(1)}km${stale ? ' STALE' : ''}</text>`);
   }
   document.getElementById('map').innerHTML = p.join('');
 }
@@ -353,28 +512,56 @@ function renderFeed() {
 /* Which agents are still beating. The session auditor pushes a heartbeat on
    every turn; the console reads the audit dashboard's aggregate of them
    through /api/agents, so this is empty, and says so, where scripts/09 has
-   not been run. */
+   not been run.
+
+   This panel is NOT a list of the sandboxes that exist, and it was read as
+   one: a cluster running four sandboxes showed a single row, a day and a
+   half old, and looked broken. It was right. Only a sandbox provisioned by
+   scripts/09 carries the auditor, and the dashboard only ever hears from
+   those; it also never drops a sandbox once seen, so a row can outlive the
+   sandbox it names. The caveat below is therefore permanent, not an error
+   state -- the panel has to say what it is a list OF. */
+const AGENTS_SCOPE_NOTE =
+  'Only a sandbox provisioned by scripts/09 carries the session auditor. One that does not '
+  + 'will never appear here, whether it is running or not; and a sandbox is never dropped '
+  + 'once it has reported. This is who has reported, not what is running.';
+
 async function refreshAgents() {
   const el = document.getElementById('agents');
   const r = await api('/api/agents');
   if (!r.ok) {
-    el.innerHTML = `<span class="label">no heartbeats: ${esc(r.payload.reason ?? r.payload.error ?? r.status)}</span>`;
+    el.innerHTML = `<span class="label">no heartbeats: ${esc(r.payload.reason ?? r.payload.error ?? r.status)}</span>
+      <div class="label">${esc(AGENTS_SCOPE_NOTE)}</div>`;
     return;
   }
   const list = r.payload.agents ?? [];
-  if (!list.length) { el.innerHTML = '<span class="label">no agent has reported a turn yet.</span>'; return; }
-  el.innerHTML = `<table>
+  if (!list.length) {
+    el.innerHTML = `<span class="label">no agent has reported a turn yet.</span>
+      <div class="label">${esc(AGENTS_SCOPE_NOTE)}</div>`;
+    return;
+  }
+  // The headline is the one a commander acts on: whether anything is
+  // reporting NOW. A hollow dot alone did not carry it when the only row on
+  // the page was 33 hours old.
+  const live = r.payload.live ?? 0;
+  const banner = live
+    ? `<span class="ok">${esc(live)} of ${esc(list.length)} reporting now.</span>`
+    : `<span class="stale">Nothing is reporting. The most recent turn by any agent was
+       ${esc(r.payload.newest_age_text ?? 'never')} ago.</span>`;
+  el.innerHTML = `<div>${banner}</div>
+  <table>
     <tr><th></th><th>sandbox</th><th>agent</th><th>last turn</th><th>risk</th></tr>
     ${list.map(a => `<tr>
       <td class="${a.alive ? 'ok' : 'stale'}">${a.alive ? '●' : '○'}</td>
-      <td>${esc(a.sandbox)}</td>
+      <td>${esc(a.workspace)}/${esc(a.sandbox)}</td>
       <td>${esc(a.agent)}</td>
-      <td class="${a.alive ? '' : 'stale'}">${esc(a.seconds_ago)}s ago</td>
+      <td class="${a.alive ? '' : 'stale'}">${esc(a.age_text)}${a.age_text === 'never' ? '' : ' ago'}</td>
       <td class="${a.risk_score > 0 ? 'stale' : 'label'}">${esc(a.risk_level)}</td>
     </tr>`).join('')}
   </table>
   <div class="label">Hollow after ${esc(r.payload.stale_after_s)}s without a turn. A heartbeat is
-    the agent running, not the agent being permitted anything.</div>`;
+    the agent running, not the agent being permitted anything.</div>
+  <div class="label">${esc(AGENTS_SCOPE_NOTE)}</div>`;
 }
 
 function subscribe() {
@@ -500,6 +687,10 @@ async function approveFires() {
   show(await call('mcp-fires', 'approve_fire_request', { request_id: id }), 'approve_fire_request');
 }
 
+// After the whole script has been evaluated: applyView() draws the map, and
+// drawMap() reads `mission`, which is a `let` declared further up. Calling
+// it any earlier is a temporal-dead-zone ReferenceError and a blank page.
+initMapControls();
 boot();
 </script>
 </body>

@@ -162,10 +162,33 @@ fn unix_now() -> i64 {
         .unwrap_or_default()
 }
 
+/// An age a human reads at a glance. `117659s ago` is true and useless: it
+/// was a day and a half, and the panel read as if the sandbox were merely a
+/// little behind. Only the leading unit matters here, so no seconds past an
+/// hour and no minutes past a day.
+fn humanize_age(seconds: i64) -> String {
+    match seconds {
+        s if s < 0 => "in the future".to_string(),
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+        s => format!("{}d {}h", s / 86_400, (s % 86_400) / 3600),
+    }
+}
+
 /// Reduce the dashboard's graph to the one question the console asks: who is
 /// alive, how long since their last beat, and how risky the auditor thinks
 /// they are. The dashboard's own `generated_at_unix` is preferred over this
 /// pod's clock, because it is the clock `last_seen_unix` was measured on.
+///
+/// Two counts travel with the list, because the list alone misleads. The
+/// dashboard never drops a sandbox once it has seen one — that is deliberate
+/// upstream, so a restart does not blank the graph — and it only ever sees
+/// the sandboxes that carry the session auditor. So a row here is "this
+/// sandbox reported a turn at some point", NOT "this sandbox exists", and a
+/// cluster running four sandboxes of which one was provisioned by
+/// `scripts/09` correctly shows exactly one row, however old. The panel has
+/// to say which of those two things it is showing.
 fn summarize_agents(graph: &serde_json::Value, fallback_now: i64) -> serde_json::Value {
     let stale_after = graph["heartbeat_stale_secs"].as_i64().unwrap_or(90);
     let now = graph["generated_at_unix"].as_i64().unwrap_or(fallback_now);
@@ -177,13 +200,19 @@ fn summarize_agents(graph: &serde_json::Value, fallback_now: i64) -> serde_json:
         .map(|s| {
             let last_seen = s["last_seen_unix"].as_i64().unwrap_or(0);
             let seconds_ago = (now - last_seen).max(0);
+            // last_seen 0 is "the dashboard has a node for this sandbox but
+            // no beat behind it"; aging that against the epoch would print
+            // "20440d ago", which looks like a parsing bug rather than an
+            // absence.
+            let never = last_seen <= 0;
             serde_json::json!({
                 "workspace": s["workspace"],
                 "sandbox": s["sandbox"],
                 "agent": s["agent"],
                 "last_seen_unix": last_seen,
                 "seconds_ago": seconds_ago,
-                "alive": last_seen > 0 && seconds_ago <= stale_after,
+                "age_text": if never { "never".to_string() } else { humanize_age(seconds_ago) },
+                "alive": !never && seconds_ago <= stale_after,
                 "risk_level": s["risk_level"],
                 "risk_score": s["risk_score"],
                 "mcp_servers": s["mcp_servers"],
@@ -191,8 +220,21 @@ fn summarize_agents(graph: &serde_json::Value, fallback_now: i64) -> serde_json:
         })
         .collect();
     agents.sort_by(|a, b| a["sandbox"].as_str().cmp(&b["sandbox"].as_str()));
+    let live = agents.iter().filter(|a| a["alive"] == true).count();
+    // The freshest beat in the whole graph: what the panel says when none of
+    // them is live, so "nothing is reporting" carries how long nothing has
+    // been reporting for.
+    let newest = agents
+        .iter()
+        .filter_map(|a| a["last_seen_unix"].as_i64())
+        .filter(|&t| t > 0)
+        .max();
     serde_json::json!({
         "agents": agents,
+        "live": live,
+        "reporting": agents.len(),
+        "newest_seen_unix": newest,
+        "newest_age_text": newest.map(|t| humanize_age((now - t).max(0))),
         "stale_after_s": stale_after,
         "as_of_unix": now,
     })
@@ -347,5 +389,54 @@ mod tests {
         assert_eq!(out["agents"].as_array().unwrap().len(), 0);
         assert_eq!(out["as_of_unix"], 1_234);
         assert_eq!(out["stale_after_s"], 90);
+        assert_eq!(out["live"], 0);
+        assert_eq!(out["reporting"], 0);
+        assert!(out["newest_age_text"].is_null());
+    }
+
+    /// The live cluster had one sandbox in the graph whose last turn was
+    /// 117659 seconds earlier. `117659s ago` read as a glitch; the panel has
+    /// to say a day and a half.
+    #[test]
+    fn an_age_is_printed_in_the_unit_a_human_would_use() {
+        assert_eq!(humanize_age(0), "0s");
+        assert_eq!(humanize_age(59), "59s");
+        assert_eq!(humanize_age(60), "1m");
+        assert_eq!(humanize_age(3_599), "59m");
+        assert_eq!(humanize_age(3_600), "1h 0m");
+        assert_eq!(humanize_age(86_399), "23h 59m");
+        assert_eq!(humanize_age(117_659), "1d 8h");
+    }
+
+    /// Four sandboxes were running and one appeared here, because only one
+    /// carries the auditor. The counts are what lets the page say "one is
+    /// reporting, none is live" instead of implying a roster of the cluster.
+    #[test]
+    fn the_counts_separate_reporting_at_all_from_reporting_now() {
+        let out = summarize_agents(&graph(), 0);
+        assert_eq!(out["reporting"], 2);
+        assert_eq!(out["live"], 1);
+        assert_eq!(out["newest_seen_unix"], 999_980);
+        assert_eq!(out["newest_age_text"], "20s");
+        assert_eq!(out["agents"][0]["age_text"], "16m");
+    }
+
+    /// A node with no beat behind it is "never", not fifty-odd years: aging
+    /// an absent timestamp against the epoch prints a number that looks like
+    /// a parsing fault.
+    #[test]
+    fn a_sandbox_that_has_never_beaten_says_so() {
+        let out = summarize_agents(
+            &serde_json::json!({
+                "generated_at_unix": 1_000_000,
+                "sandboxes": [{ "workspace": "amaya", "sandbox": "amaya-tf1" }],
+            }),
+            0,
+        );
+        assert_eq!(out["agents"][0]["age_text"], "never");
+        assert_eq!(out["agents"][0]["alive"], false);
+        assert_eq!(out["live"], 0);
+        assert_eq!(out["reporting"], 1);
+        assert!(out["newest_age_text"].is_null());
     }
 }

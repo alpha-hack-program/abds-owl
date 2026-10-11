@@ -146,4 +146,43 @@ mod tests {
         assert!(INDEX_HTML.contains(">Sign in to begin.</pre>"));
         assert!(INDEX_HTML.contains("const BOOT_PROMPT = 'Sign in to begin.';"));
     }
+
+    /// The map takes the screen's height and the page does not scroll; the
+    /// map is moved and magnified by shifting its viewBox. Nothing else
+    /// here would notice a page that started scrolling again or a map that
+    /// could no longer be dragged.
+    #[test]
+    fn the_map_fills_the_viewport_and_can_be_panned_and_zoomed() {
+        assert!(INDEX_HTML.contains("display: flex; flex-direction: column; overflow: hidden;"));
+        assert!(INDEX_HTML.contains("initMapControls();"));
+        for hook in ["wheel", "pointerdown", "pointermove", "keydown"] {
+            assert!(
+                INDEX_HTML.contains(&format!("addEventListener('{hook}'")),
+                "the map lost its {hook} handler"
+            );
+        }
+        assert!(INDEX_HTML.contains("function resetView()"));
+    }
+
+    /// Glyph sizes are divided by the zoom; world quantities are not. Lose
+    /// that and zooming in magnifies two overlapping labels by exactly as
+    /// much as it separates them, which is the whole reason to zoom.
+    #[test]
+    fn glyphs_scale_with_the_zoom_and_kilometres_do_not() {
+        assert!(INDEX_HTML.contains("const px = n => n * (view.w / VIEW);"));
+        // The server's own uncertainty formula, drawn in kilometres.
+        assert!(INDEX_HTML.contains("const unc = (t.speed_kmh ?? 0) * (age / 60);"));
+        assert!(INDEX_HTML.contains("Math.max(px(3), x(unc))"));
+    }
+
+    /// Four sandboxes were running, one appeared in the panel, and the
+    /// panel looked broken. It was right: only a `scripts/09` sandbox
+    /// carries the auditor. The caveat is what makes that readable.
+    #[test]
+    fn the_heartbeat_panel_says_what_it_is_a_list_of() {
+        assert!(INDEX_HTML.contains("const AGENTS_SCOPE_NOTE ="));
+        assert!(INDEX_HTML.contains("scripts/09 carries the session auditor"));
+        // An age a human reads, computed server-side by humanize_age.
+        assert!(INDEX_HTML.contains("a.age_text"));
+    }
 }

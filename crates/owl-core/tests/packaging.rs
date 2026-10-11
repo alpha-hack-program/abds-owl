@@ -188,12 +188,11 @@ fn shell_loop_variables_are_scoped() {
                 locals.push(word.split('=').next().unwrap_or(word).to_string());
             }
         }
-        if let Some(rest) = t.strip_prefix("for ") {
-            if let Some(var) = rest.split_whitespace().next() {
-                if !locals.iter().any(|l| l == var) {
-                    unscoped.push(format!("{current_fn}: for {var}"));
-                }
-            }
+        if let Some(rest) = t.strip_prefix("for ")
+            && let Some(var) = rest.split_whitespace().next()
+            && !locals.iter().any(|l| l == var)
+        {
+            unscoped.push(format!("{current_fn}: for {var}"));
         }
     }
     assert!(
