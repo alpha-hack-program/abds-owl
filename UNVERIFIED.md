@@ -474,6 +474,45 @@ with the current subject. Add it to the recovery list beside
 `headless-login.sh`, which only restores the CLI session and is not
 enough on its own.
 
+### MQTT runs on the cluster, against Postgres — except the generator
+
+Deployed at image tag `0.1.6` with `OWL_INGEST=mqtt`. First time any of
+the MQTT work has run outside a laptop, and the first time it has
+touched a database.
+
+Verified:
+
+- **Migrations 0002 (run counter) and 0003 (ingest inbox) applied to
+  Postgres.** `_sqlx_migrations` lists all three. §14 said these had
+  "never touched a database"; they have now.
+- `/state` reports `ingest: mqtt` and a `run_id`.
+- **`release_tracks_only` does what it claims on Pg**: at 05:33Z with no
+  feed the store holds **0 sensor events and 3 tracks** — nothing
+  released from the seed, tracks still seeded, which is Lane B exactly.
+- **`reset` bumps `run_id` on Postgres** (1 → 2), so `shared.run_marker`
+  survives the wipe as designed.
+- Mosquitto is up.
+
+**Blocked: `owl-sensor-gen` cannot be pulled.**
+
+    unauthorized: access to the requested resource is not authorized
+
+The image built and pushed. The other nine pulled fine at the same tag
+from the same path, so this is not credentials or a typo: **quay creates
+a new repository private by default**, and `owl-sensor-gen` is the only
+one that did not already exist. It needs making public in the quay UI,
+or an imagePullSecret. Nothing in the cluster can fix it.
+
+Worth keeping as a trap: every future new binary will hit this once, and
+the symptom — one image unauthorized while nine siblings pull — points
+at the registry rather than the build.
+
+**Also observed, and already predicted in the code**: switching
+`OWL_INGEST` against a database that already holds seed-released reports
+strands them. `advance` in mqtt mode never withdraws what the seed put
+there. A `reset` clears it. The comment on `ingest::advance` says the
+mode is set once at deploy; this is what happens when it is not.
+
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
 3. `federation.bundleEndpoint` key path against the actual SPIRE chart --
