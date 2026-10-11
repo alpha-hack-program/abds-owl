@@ -143,8 +143,76 @@ mod tests {
     /// starts with. Two copies of one string, so they are pinned together.
     #[test]
     fn the_boot_prompt_in_the_markup_is_the_one_the_script_compares_with() {
-        assert!(INDEX_HTML.contains(">Sign in to begin.</pre>"));
+        assert!(INDEX_HTML.contains(r#"<div id="out">Sign in to begin.</div>"#));
         assert!(INDEX_HTML.contains("const BOOT_PROMPT = 'Sign in to begin.';"));
+    }
+
+    /// `playwright/console-action.js` drives this page headlessly and
+    /// `scripts/demo-console.sh` reads what it prints. Those selectors are
+    /// in another directory, so nothing over there notices a rename here:
+    /// an unattended run just reports "DISABLED" or times out.
+    #[test]
+    fn the_headless_harness_still_finds_every_control_it_clicks() {
+        for id in ["btnSign", "btnFire", "btnApprove", "out", "coas", "whoami", "loginBtn"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "console-action.js clicks or reads #{id}"
+            );
+        }
+        // Matched by text, not by id.
+        assert!(INDEX_HTML.contains(">Evaluate the courses of action<"));
+    }
+
+    /// The decision used to be welded to TAI-2. It is now whatever the
+    /// operation graphics carry, evaluated side by side, and the scene's
+    /// own point — TAI-1 refused on timing — has to be visible as a result
+    /// with its numbers rather than asserted in a caption.
+    #[test]
+    fn the_target_area_is_chosen_rather_than_compiled_in() {
+        assert!(INDEX_HTML.contains("async function compareTargetAreas()"));
+        // Every TAI the server reports, not a list kept in the page.
+        assert!(INDEX_HTML.contains("graphics?.target_areas_of_interest"));
+        // ... and the combination, which is what was actually asked for.
+        assert!(INDEX_HTML.contains("function chooseOption(id)"));
+        // The refusal is rendered from the evaluation the error carries.
+        assert!(INDEX_HTML.contains("r.payload?.error?.details"));
+        // The request carries whatever was chosen. One literal survives --
+        // DEFAULT_TAI, for the headless harness that clicks the button
+        // without comparing anything first -- and it is the only one.
+        assert!(INDEX_HTML.contains("tai_id: tai, effect: FIRES_EFFECT,"));
+        assert_eq!(
+            INDEX_HTML.matches("'TAI-2'").count(),
+            1,
+            "a target area is being named somewhere other than DEFAULT_TAI"
+        );
+    }
+
+    /// No commander reads a payload. A result is a headline, named facts
+    /// and a verdict; the payload sits behind a disclosure that starts
+    /// closed. Losing either half loses the audience: the raw view is the
+    /// provenance story, the rendered one is the whole point of the page.
+    #[test]
+    fn results_are_rendered_and_the_evidence_is_one_click_away() {
+        assert!(INDEX_HTML.contains("<summary>show the evidence</summary>"));
+        // Closed by default: no `open` attribute on the disclosure.
+        assert!(!INDEX_HTML.contains("<details class=\"evidence\" open"));
+        assert!(INDEX_HTML.contains("function refusalHeadline(err)"));
+        assert!(INDEX_HTML.contains("function provenance(tool, payload, when)"));
+        // Nothing may print a payload at a human as its primary form.
+        assert!(
+            !INDEX_HTML.contains("out.textContent = JSON.stringify"),
+            "the payload dump is back"
+        );
+    }
+
+    /// `PowerRange` has no constructor that drops the uncertainty and the
+    /// page must not either: 0.80 alone hides that the same evidence
+    /// allows 0.88.
+    #[test]
+    fn a_range_is_printed_as_a_range() {
+        assert!(INDEX_HTML.contains("`${n2(r.nominal)} [${n2(r.range[0])}, ${n2(r.range[1])}]`"));
+        // A pair with no nominal behind it is never given one.
+        assert!(INDEX_HTML.contains("const fmtBand ="));
     }
 
     /// The map takes the screen's height and the page does not scroll; the

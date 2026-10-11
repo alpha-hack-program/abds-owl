@@ -42,17 +42,43 @@ pub async fn me(State(console): State<Console>, headers: HeaderMap) -> Response 
         "nation": claims.nation,
         "compartments": claims.compartments,
         "roles": claims.roles,
-        "can": {
-            "sign_order": claims.has_role("order-signer"),
-            "request_fire_support": claims.has_role("fire-requester"),
-            "approve_tier_1_2": claims.has_role("fires-approver-tier-1-2"),
-            "approve_tier_3": claims.has_role("fires-approver-tier-3"),
-            "draft": claims.has_role("coa-drafter"),
-        },
+        "can": capabilities(&claims),
         "system": owl_core::SYSTEM_NAME,
         "tagline": owl_core::TAGLINE,
     }))
     .into_response()
+}
+
+/// What this identity may reach, in the page's own terms.
+///
+/// Each entry mirrors a `RoleReq` in `owl-core`, and only that: the page
+/// greys a control out, the server is what refuses. They are listed together
+/// here because the console's whole demonstration is that the three humans
+/// see three different screens — Diego holds `fires-approver-tier-3` and
+/// nothing else, so he can neither evaluate a target area (`fires-evaluator`
+/// or `fire-requester`) nor price one (`mcp-maneuver-user`), and offering him
+/// a "compare the target areas" button would be offering him a refusal.
+fn capabilities(claims: &Claims) -> serde_json::Value {
+    serde_json::json!({
+        "sign_order": claims.has_role("order-signer"),
+        "request_fire_support": claims.has_role("fire-requester"),
+        "approve_tier_1_2": claims.has_role("fires-approver-tier-1-2"),
+        "approve_tier_3": claims.has_role("fires-approver-tier-3"),
+        "draft": claims.has_role("coa-drafter"),
+        // mcp-fires.evaluate_target_area
+        "evaluate_fires": claims.has_any_role(&["fires-evaluator", "fire-requester"]),
+        // mcp-maneuver and the rest of the planning board. The tools are
+        // ServerOnly or staff-or-commander; Envoy's own `mcp-maneuver-user`
+        // is the gate that actually matters, and it travels with these.
+        "plan": claims.has_any_role(&["staff", "commander", "maneuver-calc"]),
+        // mcp-fires.list_fire_requests
+        "list_fire_requests": claims.has_any_role(&[
+            "staff",
+            "commander",
+            "fires-approver-tier-1-2",
+            "fires-approver-tier-3",
+        ]),
+    })
 }
 
 /// Relay fusion's SSE feed, carrying the browser's token upstream.
@@ -419,6 +445,38 @@ mod tests {
         assert_eq!(out["newest_seen_unix"], 999_980);
         assert_eq!(out["newest_age_text"], "20s");
         assert_eq!(out["agents"][0]["age_text"], "16m");
+    }
+
+    /// The three humans see three different screens, and that is the point.
+    /// Bruno plans and asks; Celia plans, asks and approves tiers 1-2;
+    /// Diego approves tier 3 and can do nothing else at all. A capability
+    /// that drifts from the server's `RoleReq` shows up as a button that
+    /// looks live and produces a refusal.
+    #[test]
+    fn each_identity_gets_only_what_its_roles_reach() {
+        let bruno = capabilities(&owl_core::testing::who("bruno"));
+        assert_eq!(bruno["sign_order"], true);
+        assert_eq!(bruno["request_fire_support"], true);
+        assert_eq!(bruno["evaluate_fires"], true);
+        assert_eq!(bruno["plan"], true);
+        assert_eq!(bruno["list_fire_requests"], true);
+        assert_eq!(bruno["approve_tier_1_2"], false);
+
+        let celia = capabilities(&owl_core::testing::who("celia"));
+        assert_eq!(celia["approve_tier_1_2"], true);
+        assert_eq!(celia["approve_tier_3"], false);
+        assert_eq!(celia["evaluate_fires"], true);
+
+        // The one that drove this: a national approver offered a planning
+        // board he holds no role for sees only refusals.
+        let diego = capabilities(&owl_core::testing::who("diego"));
+        assert_eq!(diego["approve_tier_3"], true);
+        assert_eq!(diego["approve_tier_1_2"], false);
+        assert_eq!(diego["evaluate_fires"], false);
+        assert_eq!(diego["plan"], false);
+        assert_eq!(diego["sign_order"], false);
+        // He still needs to SEE what he is being asked to approve.
+        assert_eq!(diego["list_fire_requests"], true);
     }
 
     /// A node with no beat behind it is "never", not fifty-odd years: aging

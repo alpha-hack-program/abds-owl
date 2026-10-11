@@ -32,8 +32,11 @@
   header .tagline { color: var(--dim); font-size: 12px; }
   header .spacer { flex: 1; }
   #whoami { color: var(--dim); font-size: 12px; }
+  /* The right column is wider than it was because the options now sit side
+     by side in it: at 560px three decision cards fit across, which is what
+     makes "TAI-1 or TAI-2 or both" a comparison rather than a list. */
   main {
-    display: grid; grid-template-columns: minmax(420px, 1fr) minmax(360px, 460px);
+    display: grid; grid-template-columns: minmax(360px, 1fr) minmax(380px, 560px);
     gap: 1rem; padding: 1rem; align-items: stretch;
     flex: 1; min-height: 0;
   }
@@ -85,6 +88,50 @@
   .err { color: var(--red); } .ok { color: var(--green); }
   .stale { color: var(--amber); }
   .legend { color: var(--dim); font-size: 12px; display: flex; gap: .9rem; flex-wrap: wrap; margin-top: .4rem; }
+
+  /* ---- decision cards -------------------------------------------------
+     A commander reads a headline, a column of named facts, and a verdict.
+     The payload that produced them is one disclosure triangle away and
+     starts closed: the human view is the default, the evidence is for the
+     technical audience in the room. */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: .5rem; }
+  .card {
+    background: #0d1117; border: 1px solid var(--line); border-left: 4px solid var(--dim);
+    border-radius: 4px; padding: .5rem .6rem; min-width: 0;
+  }
+  .card.go { border-left-color: var(--green); }
+  .card.no { border-left-color: var(--red); }
+  .card.wait { border-left-color: var(--amber); }
+  .card.chosen { background: #141d29; box-shadow: inset 0 0 0 1px var(--blue); }
+  .card h3 { font-size: 13px; margin: 0 0 .2rem; display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
+  .card h3 .spacer { flex: 1; }
+  .card .sub { color: var(--dim); font-size: 11px; margin-bottom: .3rem; }
+  /* Flex column with the button pushed to the bottom: the cards are the
+     same height in a grid row, and three "Choose" buttons at three
+     different heights do not read as one choice. */
+  .card { display: flex; flex-direction: column; }
+  .card button { width: 100%; margin: .4rem 0 0; }
+  .card > button { margin-top: auto; }
+  /* The verdict badge never travels alone: GO / NO / WAIT is also the
+     border colour AND the word, so it survives a projector and a reader
+     who cannot separate red from green. */
+  .badge { font-size: 10px; letter-spacing: .09em; padding: .05rem .3rem; border: 1px solid currentColor; border-radius: 3px; }
+  .badge.go { color: var(--green); } .badge.no { color: var(--red); } .badge.wait { color: var(--amber); }
+  /* Label over value, not beside it. Three cards across a 560px column
+     leaves a value about sixteen characters wide, and "1.30 [1.17, 1.42]"
+     is seventeen: side by side, every range in the comparison broke across
+     three lines and stopped being readable as a range. Stacked, the value
+     gets the whole card and the rows still line up across cards, which is
+     what makes them comparable. */
+  .fact { font-size: 12px; padding: .15rem 0; border-bottom: 1px dotted #1e2733; }
+  .fact .k { display: block; color: var(--dim); font-size: 10px; letter-spacing: .05em; text-transform: uppercase; }
+  .fact .v { display: block; word-break: break-word; }
+  .verdict { font-size: 12px; margin: .35rem 0 0; }
+  .foot { color: var(--dim); font-size: 11px; margin-top: .4rem; }
+  details.evidence { margin-top: .35rem; }
+  details.evidence > summary { color: var(--dim); font-size: 11px; cursor: pointer; }
+  details.evidence > summary:hover { color: var(--text); }
+  details.evidence pre { max-height: 14rem; }
 </style>
 </head>
 <body>
@@ -133,7 +180,16 @@
       <h2>Latest decision time</h2>
       <div id="countdown" class="countdown label">—</div>
       <div id="countdownBasis" class="label"></div>
-      <button onclick="evaluateCoas()">Evaluate the courses of action</button>
+      <button id="btnEvaluate" onclick="evaluateCoas()" disabled>Evaluate the courses of action</button>
+    </section>
+
+    <section id="firesPanel">
+      <h2>Where to engage</h2>
+      <div id="firesIntro" class="label">
+        Every target area the operation graphics carry, evaluated side by side.
+      </div>
+      <button id="btnCompare" onclick="compareTargetAreas()" disabled>Compare the target areas</button>
+      <div id="options" class="label">Not compared yet.</div>
     </section>
 
     <section>
@@ -149,7 +205,12 @@
         <button id="btnApprove" onclick="approveFires()" disabled>Approve the fire request</button>
       </div>
       <div id="decideNote" class="label"></div>
-      <pre id="out">Sign in to begin.</pre>
+      <div id="out">Sign in to begin.</div>
+    </section>
+
+    <section id="requestsPanel" hidden>
+      <h2>Fire requests</h2>
+      <div id="requests" class="label">—</div>
     </section>
 
     <section>
@@ -188,12 +249,220 @@ async function api(path, body) {
 }
 const call = (server, tool, args = {}) => api(`/api/call/${server}/${tool}`, args);
 
-function show(result, what) {
+/* ------------------------------------------------------- decision cards
+
+   Nothing on this page prints a tool payload at a commander. A result is a
+   headline, a short column of named facts and a verdict; the payload that
+   produced it sits behind "show the evidence", closed by default, for the
+   technical audience in the room.
+
+   The provenance line is not decoration. Every number in this system
+   carries the result_id of the call that produced it, and draft_coa
+   refuses a course of action that cites one which does not exist — so the
+   console has to carry those ids forward rather than quietly drop them on
+   the way to a pretty box. */
+
+/* A PowerRange never collapses to its nominal on the server and must not
+   collapse here: 0.80 alone hides that the same evidence allows 0.88.
+   Two decimals, because that is what the server rounds ratios to. */
+const n2 = v => (typeof v === 'number' ? v.toFixed(2) : '—');
+const n1 = v => (typeof v === 'number' ? v.toFixed(1) : '—');
+const fmtRange = r =>
+  r && typeof r.nominal === 'number' && Array.isArray(r.range)
+    ? `${n2(r.nominal)} [${n2(r.range[0])}, ${n2(r.range[1])}]`
+    : '—';
+/* A pair with no nominal behind it — enemy_power_after_fires and the
+   attrition band are [low, high] and nothing else. Saying "0.84" of one
+   of those would be inventing the middle. */
+const fmtBand = (p, f = n2) => (Array.isArray(p) && p.length === 2 ? `${f(p[0])} – ${f(p[1])}` : '—');
+
+const facts = rows => rows
+  .filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== '—')
+  .map(([k, v, title]) => `<div class="fact"${title ? ` title="${esc(title)}"` : ''}>
+      <span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`)
+  .join('');
+
+/* "from evaluate_target_area at 05:33Z · dfaa28b4". The id is shortened
+   because no one reads a UUID off a screen, and carried in full in the
+   tooltip and in the evidence below, because an auditor does. */
+function provenance(tool, payload, when) {
+  const id = payload?.result_id;
+  const at = payload?.scenario_time ?? when ?? scenarioNow;
+  const stamp = at ? ` at ${esc(at)}` : '';
+  return id
+    ? `<div class="foot" title="result_id ${esc(id)}">from ${esc(tool)}${stamp} · ${esc(String(id).slice(0, 8))}</div>`
+    : `<div class="foot">from ${esc(tool)}${stamp}</div>`;
+}
+
+const evidence = payload =>
+  `<details class="evidence"><summary>show the evidence</summary>
+     <pre>${esc(JSON.stringify(payload, null, 2))}</pre></details>`;
+
+function card({ tone = '', title, badge, sub, rows = [], verdict = '', foot = '', payload, action = '', chosen = false, key }) {
+  return `<div class="card ${tone}${chosen ? ' chosen' : ''}"${key ? ` data-option="${esc(key)}"` : ''}>
+    <h3>${esc(title)}<span class="spacer"></span>${badge ? `<span class="badge ${tone}">${esc(badge)}</span>` : ''}</h3>
+    ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+    ${facts(rows)}
+    ${verdict ? `<div class="verdict">${verdict}</div>` : ''}
+    ${foot}
+    ${payload === undefined ? '' : evidence(payload)}
+    ${action}
+  </div>`;
+}
+
+/* A refusal is a RESULT. The server's own sentence is kept verbatim —
+   it is already written for a human and it is the authoritative one —
+   and only the headline is translated into the language of the room:
+   a commander hears "division approval required", not
+   "FORBIDDEN_ROLE: this identity holds none of the roles ...". */
+const AUTHORITY = {
+  'fires-approver-tier-1-2': 'Division approval required',
+  'fires-approver-tier-3': 'National command approval required',
+  'fire-requester': 'Only a fire-support requesting authority may ask for this',
+  'order-signer': 'Only the commander may sign an order',
+  'coa-drafter': 'Only a planner may draft this',
+};
+
+function refusalHeadline(err) {
+  const message = err?.message ?? '';
+  switch (err?.code) {
+    case 'FORBIDDEN_ROLE': {
+      const hit = Object.keys(AUTHORITY).find(r => message.includes(r));
+      return hit ? AUTHORITY[hit] : 'Outside this identity’s authority';
+    }
+    case 'FORBIDDEN_SCOPE': return 'Outside this identity’s command';
+    case 'INFEASIBLE': return 'Not possible in the time left';
+    case 'EXPIRED_INFEASIBLE': return 'No longer possible — the window closed while it waited';
+    case 'ROE_VIOLATION': return 'Refused by the rules of engagement';
+    case 'CITATION_INVALID': return 'A figure could not be traced to the result it came from';
+    case 'LEAK_RISK': return 'Would disclose a protected source';
+    case 'NOT_FOUND': return 'Nothing of that name';
+    case 'INVALID_ARGUMENT': return 'The request was not well formed';
+    default: return 'Refused';
+  }
+}
+
+/* The one place a tool reply becomes something a commander reads. Returns
+   true when the call succeeded, so the callers keep reading like prose. */
+function show(result, what, title) {
   const out = document.getElementById('out');
-  const failed = !result.ok;
-  out.className = failed ? 'err' : 'ok';
-  out.textContent = `${what}: ${failed ? 'REFUSED' : 'OK'}\n` + JSON.stringify(result.payload, null, 2);
-  return !failed;
+  out.className = '';
+  if (result.ok) {
+    out.innerHTML = `<div class="cards">${successCard(result.payload, what, title)}</div>`;
+    return true;
+  }
+  out.innerHTML = `<div class="cards">${refusalCard(result, what, title)}</div>`;
+  return false;
+}
+
+function refusalCard(result, what, title) {
+  // A tool refusal carries an error OBJECT. A relay failure carries
+  // `{"error": "<string>"}`, which is a different thing and must not be
+  // read for a .message that is not there.
+  const raw = result.payload?.error;
+  const err = raw && typeof raw === 'object' ? raw : null;
+  if (!err) {
+    // Not a tool refusal: the relay itself could not reach the server.
+    return card({
+      tone: 'no', title: title ?? what, badge: 'NO REPLY',
+      verdict: `<span class="err">${esc(result.payload?.error ?? result.payload?.text ?? `HTTP ${result.status}`)}</span>`,
+      foot: `<div class="foot">${esc(what)}${scenarioNow ? ` at ${esc(scenarioNow)}` : ''}</div>`,
+      payload: result.payload,
+    });
+  }
+  const clauses = (err.clauses ?? []).join(', ');
+  // The details of an INFEASIBLE refusal ARE the evaluation: the numbers
+  // that make the refusal checkable, not an error blob.
+  const d = err.details ?? {};
+  return card({
+    tone: 'no', title: title ?? what, badge: 'REFUSED',
+    sub: refusalHeadline(err),
+    rows: [
+      ['Enemy arrives', d.enemy_arrival_min != null ? `${n1(d.enemy_arrival_min)} min · ${d.enemy_arrival_at ?? ''}`.trim() : null],
+      ['This needs', Array.isArray(d.needed_min) ? `${fmtBand(d.needed_min, n1)} min` : null],
+      ['Approval', d.approver ? `${echelon(d.approver)} · CDE tier ${d.cde_tier}` : null, d.cde_rule],
+      ['Rules cited', clauses || null],
+    ],
+    verdict: `<span class="err">${esc(err.message)}</span>`,
+    foot: `<div class="foot">refused by ${esc(what)}${scenarioNow ? ` at ${esc(scenarioNow)}` : ''}</div>`,
+    payload: result.payload,
+  });
+}
+
+/* Known result shapes, rendered as themselves. Anything unrecognised still
+   gets a card — headline, provenance, evidence — rather than falling back
+   to a wall of JSON. */
+function successCard(p, what, title) {
+  if (p.request_id) return fireRequestCard(p, what);
+  if (p.order_id) return orderCard(p, what);
+  return card({
+    tone: 'go', title: title ?? what, badge: 'DONE',
+    rows: Object.entries(p)
+      .filter(([k, v]) => !['result_id', 'scenario_time'].includes(k) && (typeof v !== 'object' || v === null))
+      .slice(0, 8)
+      .map(([k, v]) => [k.replace(/_/g, ' '), String(v)]),
+    foot: provenance(what, p),
+    payload: p,
+  });
+}
+
+/* The seed's approver is an ECHELON, not a person: "hq" is national
+   command, "division" is the division commander. Only the capitalisation
+   is the console's -- inventing a friendlier word would be inventing a
+   chain of command. */
+const ECHELON = { hq: 'HQ', division: 'Division' };
+const echelon = a => ECHELON[a] ?? a ?? '—';
+
+const REQUEST_TONE = { APPROVED: 'go', PENDING_APPROVAL: 'wait', DENIED: 'no', EXPIRED_INFEASIBLE: 'no' };
+const REQUEST_WORD = {
+  APPROVED: 'Approved and released to the firing unit.',
+  PENDING_APPROVAL: 'Waiting on the approving authority.',
+  DENIED: 'Denied.',
+  EXPIRED_INFEASIBLE: 'Expired: it could no longer be executed when it was decided.',
+};
+
+/* `src` is the payload the card was READ from, which for a listed request
+   is the list call, not the stored record: the record body carries no
+   result_id of its own, and citing one it does not have is worse than
+   citing the call that produced the screen. */
+function fireRequestCard(p, what, action = '', src = null) {
+  const status = p.status ?? 'UNKNOWN';
+  const e = p.evaluation_at_approval ?? p.evaluation_at_request ?? {};
+  return card({
+    tone: REQUEST_TONE[status] ?? '', title: `Fires at ${p.tai_id} — ${p.request_id}`,
+    badge: status.replace(/_/g, ' '),
+    sub: `${p.effect ?? ''} · asked for by ${p.requested_by ?? '—'} at ${p.requested_at ?? '—'}`,
+    rows: [
+      ['Approval', p.approver ? `${echelon(p.approver)} · CDE tier ${p.cde_tier}` : null],
+      ['Decide by', p.hard_limit],
+      ['Enemy arrives', e.enemy_arrival_min != null ? `${n1(e.enemy_arrival_min)} min · ${e.enemy_arrival_at ?? ''}`.trim() : null],
+      ['Enemy power', e.enemy_power ? fmtRange(e.enemy_power) : null],
+      ['After these fires', e.enemy_power_after_fires ? fmtBand(e.enemy_power_after_fires) : null],
+      ['Decided by', p.decided_by ? `${p.decided_by} at ${p.decided_at}` : null],
+      ['Reason', p.denial_reason],
+    ],
+    verdict: `<span class="label">${esc(p.rationale ?? '')}</span>`,
+    foot: `<div class="foot">${esc(REQUEST_WORD[status] ?? '')}</div>` + provenance(what, src ?? p),
+    payload: p, action,
+  });
+}
+
+function orderCard(p, what) {
+  return card({
+    tone: p.signed_by ? 'go' : 'wait',
+    title: `${p.type ?? 'Order'} ${p.order_id}`,
+    badge: p.signed_by ? 'SIGNED' : 'DRAFT',
+    rows: [
+      ['Unit', p.unit],
+      ['Drafted by', p.author ? `${p.author} at ${p.drafted_at}` : null],
+      ['Signed by', p.signed_by ? `${p.signed_by} at ${p.signed_at}` : null],
+      // sign_order records it under signature_rationale, not rationale.
+      ['Rationale', p.signature_rationale],
+    ],
+    verdict: `<span class="label">${esc(p.body ?? '')}</span>`,
+    foot: provenance(what, p),
+    payload: p,
+  });
 }
 
 /* ------------------------------------------------------- map: pan and zoom
@@ -447,6 +716,17 @@ const toMinutes = hhmm => { const m = /^(\d{2}):(\d{2})/.exec(hhmm ?? ''); retur
 /* ---------------------------------------------------------------- flows */
 
 let mission = null, coaResults = [];
+/* The decision is not pinned to TAI-2 any more. `options` is what the
+   comparison produced, `chosen` is the one the commander is pointing at,
+   and the Decide buttons read both. `both` is a combination of two
+   evaluations rather than an evaluation of its own, and says so. */
+let options = [], chosen = null;
+const FIRES_EFFECT = 'attrit';
+/* Only where nothing has been compared yet: scripts/demo-console.sh clicks
+   the fire button straight after signing in, and the scene's one feasible
+   target area is the answer it has always given. */
+const DEFAULT_TAI = 'TAI-2';
+const REQUESTS_REFRESH_MS = 15000;
 
 async function boot() {
   const who = await api('/api/me');
@@ -459,8 +739,20 @@ async function boot() {
   document.getElementById('btnSign').disabled = !me.can.sign_order;
   document.getElementById('btnFire').disabled = !me.can.request_fire_support;
   document.getElementById('btnApprove').disabled = !(me.can.approve_tier_1_2 || me.can.approve_tier_3);
-  document.getElementById('decideNote').textContent =
-    'A greyed-out button means this identity holds no such role. The server refuses either way.';
+  // Diego holds fires-approver-tier-3 and nothing else: no fires-evaluator,
+  // so he cannot evaluate a target area, and no mcp-maneuver-user, so he
+  // cannot price one either. The greying is the demonstration -- a national
+  // approver sees what he is asked to approve, not the whole planning board.
+  document.getElementById('btnCompare').disabled = !me.can.evaluate_fires;
+  // evaluate_coa lives on mcp-maneuver, which Diego cannot reach at all.
+  document.getElementById('btnEvaluate').disabled = !me.can.plan;
+  renderDecideNote();
+  document.getElementById('requestsPanel').hidden = !me.can.list_fire_requests;
+  if (!me.can.evaluate_fires) {
+    document.getElementById('options').textContent =
+      'This identity may not evaluate target areas. Comparing them needs fires-evaluator or '
+      + 'fire-requester; the server refuses either way.';
+  }
 
   const unit = me.unit ?? 'TF-1';
   const g = await call('mcp-j3-ops', 'get_graphics', { unit });
@@ -485,6 +777,12 @@ async function boot() {
   setInterval(renderFeed, 1000);
   refreshAgents();
   setInterval(refreshAgents, AGENTS_REFRESH_MS);
+  // Celia and Diego have no other screen: a request made by Bruno has to
+  // appear in front of them without anyone clicking anything.
+  if (me.can.list_fire_requests) {
+    refreshRequests();
+    setInterval(refreshRequests, REQUESTS_REFRESH_MS);
+  }
 }
 
 async function refreshBlue() {
@@ -611,14 +909,19 @@ function subscribe() {
 }
 
 async function evaluateCoas() {
+  // The combined course of action strikes whatever the commander is
+  // pointing at, not whatever this page was written with. Evaluating
+  // "reinforce and attrit at TAI-2" while TAI-1 is selected answers a
+  // question nobody asked.
+  const firesTai = options.find(x => x.id === chosen)?.tais?.[0] ?? DEFAULT_TAI;
   const specs = [
     { name: 'COA 1 — reinforce BP-1',
       actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' }] },
     { name: 'COA 2 — withdraw to the bridge',
       actions: [{ type: 'withdraw', unit: 'CO-A', from: 'BP-1', to: 'BP-2' }, { type: 'displace', hva_id: 'ADR-2' }] },
-    { name: 'COA 1 + 3 — reinforce and attrit at TAI-2',
+    { name: `COA 1 + 3 — reinforce and attrit at ${firesTai}`,
       actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' },
-                { type: 'fires', tai_id: 'TAI-2', effect: 'attrit' }] },
+                { type: 'fires', tai_id: firesTai, effect: FIRES_EFFECT }] },
   ];
   const el = document.getElementById('coas');
   el.textContent = 'Evaluating…';
@@ -630,29 +933,262 @@ async function evaluateCoas() {
   el.innerHTML = `<table>
     <tr><th>COA</th><th>Time</th><th>Ratio at the fight</th><th>Latest decision</th><th>Approvals</th></tr>
     ${coaResults.map(({ spec, r }) => {
-      if (!r.ok) return `<tr><td>${esc(spec.name)}</td><td colspan="4" class="err">${esc(r.payload.error?.code ?? 'refused')}: ${esc(r.payload.error?.message ?? '')}</td></tr>`;
+      if (!r.ok) return `<tr><td>${esc(spec.name)}</td><td colspan="4" class="err">${esc(refusalHeadline(r.payload.error))}: ${esc(r.payload.error?.message ?? '')}</td></tr>`;
       const p = r.payload, fires = p.ratio_at_decisive_position_after_fires;
-      const ratio = fires ? `${fires[0]}–${fires[1]} (after fires)`
-                          : `${p.ratio_at_decisive_position.nominal} [${p.ratio_at_decisive_position.range.join(', ')}]`;
+      // Both forms are ranges. The after-fires pair has no nominal behind
+      // it -- the attrition estimate is a band -- so it is not given one.
+      const ratio = fires ? `${fmtBand(fires)} (after fires)`
+                          : fmtRange(p.ratio_at_decisive_position);
       return `<tr>
         <td>${esc(spec.name)}</td>
-        <td>${esc(p.time_needed_min)} min</td>
+        <td>${esc(n1(p.time_needed_min))} min</td>
         <td>${esc(ratio)}</td>
         <td>${esc(p.latest_decision_time)}</td>
         <td>${esc((p.approvals_needed ?? []).map(a => `${a.approver} (tier ${a.cde_tier})`).join('; ') || 'none')}</td>
       </tr>`;
     }).join('')}
   </table>
-  <div class="label">Every number above carries the result_id it came from; see the raw payloads below.</div>`;
+  <div class="label">Every number above carries the result_id it came from; the evidence is under each
+    card below.</div>`;
 
   // The soonest deadline any evaluated option still has.
   const times = coaResults.filter(c => c.r.ok).map(c => c.r.payload.latest_decision_time).filter(Boolean);
   if (times.length) {
     deadline = times.sort()[0];
-    deadlineBasis = 'Earliest deadline across the evaluated options.';
+    deadlineBasis = 'Earliest deadline across the evaluated courses of action.';
     renderCountdown();
   }
-  document.getElementById('out').textContent = JSON.stringify(coaResults.map(c => c.r.payload), null, 2);
+  document.getElementById('out').innerHTML = `<div class="cards">${coaResults.map(({ spec, r }) => {
+    if (!r.ok) return refusalCard(r, 'evaluate_coa', spec.name);
+    const p = r.payload;
+    return card({
+      tone: p.feasible ? 'go' : 'no',
+      title: spec.name,
+      badge: p.feasible ? 'FEASIBLE' : 'NOT IN TIME',
+      sub: `decisive position ${p.decisive_position_grid}`,
+      rows: [
+        ['Time needed', `${n1(p.time_needed_min)} min`],
+        ['Decide by', p.latest_decision_time],
+        ['Ratio at the fight', fmtRange(p.ratio_at_decisive_position)],
+        ['After fires', p.ratio_at_decisive_position_after_fires ? fmtBand(p.ratio_at_decisive_position_after_fires) : null],
+        ['Approvals', (p.approvals_needed ?? []).map(a => `${a.approver} (tier ${a.cde_tier})`).join('; ') || 'none'],
+      ],
+      foot: provenance('evaluate_coa', p),
+      payload: p,
+    });
+  }).join('')}</div>`;
+}
+
+/* ------------------------------------------- where to engage: the choice
+
+   The console used to hard-code TAI-2, which hid the scene's own point:
+   TAI-1 is the better target and is rejected on TIMING, not on taste. So
+   every target area in the operation graphics is evaluated, the results
+   are laid side by side, and the refusal is shown as a result with its
+   numbers rather than asserted in a caption.
+
+   Two tools, not one. evaluate_target_area answers the fires question
+   (CDE tier, who approves, how long that takes, when the enemy gets
+   there); combat_power_ratio answers "and then what", because the tier
+   and the timing differ per target area but the fight does not. */
+async function compareTargetAreas() {
+  const el = document.getElementById('options');
+  const tais = graphics?.target_areas_of_interest ?? [];
+  if (!tais.length) {
+    el.textContent = 'The operation graphics carry no target areas for this identity.';
+    return;
+  }
+  el.textContent = `Evaluating ${tais.length} target area(s)…`;
+  options = [];
+  chosen = null;
+
+  // In parallel: each is its own MCP session and the clock is running.
+  const evaluations = await Promise.all(
+    tais.map(t => call('mcp-fires', 'evaluate_target_area', { tai_id: t.id, effect: FIRES_EFFECT })
+      .then(r => ({ tai: t, r }))));
+
+  // The fight is the same fight whichever target area is struck, so the
+  // ratio is priced ONCE, from the first evaluation that got far enough to
+  // name the tracks closing and the friendly element they are closing on.
+  // An ROE refusal carries no details, so it names nothing.
+  const basis = evaluations.map(e => e.r.ok ? e.r.payload : e.r.payload?.error?.details)
+    .find(d => d && Array.isArray(d.track_ids) && d.nearest_friendly);
+  let ratio = null;
+  if (basis && me?.can?.plan) {
+    const rr = await call('mcp-maneuver', 'combat_power_ratio', {
+      red_track_ids: basis.track_ids, blue_unit_ids: [basis.nearest_friendly],
+    });
+    if (rr.ok) ratio = rr.payload;
+  }
+
+  options = evaluations.map(({ tai, r }) => {
+    const d = r.ok ? r.payload : (r.payload?.error?.details ?? null);
+    return {
+      id: tai.id, tais: [tai.id], note: tai.note, payload: r.payload, d,
+      ok: r.ok, err: r.ok ? null : r.payload?.error ?? null,
+      feasible: !!(d && d.feasible),
+    };
+  });
+  // "or both" was the ask. It is not an evaluation of its own -- it is the
+  // two above, and it inherits the worse of them, including two separate
+  // approval chains.
+  if (options.length > 1) {
+    options.push({
+      id: options.map(o => o.id).join(' + '),
+      tais: options.map(o => o.id),
+      combined: options.slice(),
+      feasible: options.every(o => o.feasible),
+    });
+  }
+  chosen = (options.find(o => o.feasible) ?? options[0]).id;
+  renderOptions(ratio);
+  renderDecideNote();
+}
+
+/* The force ratio is a property of the FIGHT, not of the target area: the
+   same force closes whichever area is struck. So it is stated once, above
+   the comparison, and only what the fires change — the ratio after them —
+   goes on each card. Repeating it in every column made three identical
+   numbers look like three different findings. */
+function renderOptions(ratio) {
+  const el = document.getElementById('options');
+  el.className = '';
+  const basis = ratio ? `<div class="banner">
+      <div>The fight: ${esc((ratio.red_track_ids ?? []).join(', '))} against
+        ${esc((ratio.friendly_breakdown ?? []).map(b => `${b.unit_id} (${b.readiness}, ${(b.posture ?? '').replace(/_/g, ' ')})`).join(', '))}</div>
+      <div><span class="label">force ratio</span> ${esc(fmtRange(ratio.ratio))}
+        · <span class="label">enemy power</span> ${esc(fmtRange(ratio.enemy_power))}
+        · <span class="label">below 1.0 favours the defender</span></div>
+      ${provenance('combat_power_ratio', ratio)}
+    </div>` : '';
+  el.innerHTML = basis
+    + `<div class="cards">${options.map(o => optionCard(o, ratio)).join('')}</div>`
+    + `<div class="label" style="margin-top:.4rem">Same fight in every column. What differs is the
+        approval each target area needs and whether it can be done before the enemy gets there.
+        ${ratio ? `“Ratio after these fires” is the enemy power left after the mission, from
+        evaluate_target_area, over the friendly power above, from combat_power_ratio — the two
+        together, the way evaluate_coa does it server-side.` : ''}</div>`;
+}
+
+function optionCard(o, ratio) {
+  const chosenNow = o.id === chosen;
+  // No inline onclick: an option id is server data, and building a JS
+  // string literal out of server data is how injection happens. The
+  // listener on #options reads data-option instead.
+  const choose = `<button type="button" class="choose"${chosenNow ? ' disabled' : ''}>
+      ${chosenNow ? 'Chosen' : o.feasible ? 'Choose' : 'Choose anyway'}</button>`;
+
+  if (o.combined) {
+    const approvals = o.combined.map(c => c.d?.approver
+      ? `${c.id}: ${echelon(c.d.approver)} (tier ${c.d.cde_tier})` : `${c.id}: unknown`).join('; ');
+    const blocked = o.combined.filter(c => !c.feasible);
+    return card({
+      tone: o.feasible ? 'go' : 'no', title: o.id, key: o.id, chosen: chosenNow,
+      badge: o.feasible ? 'POSSIBLE' : 'PART REFUSED',
+      sub: 'both target areas, one after the other',
+      rows: [
+        ['Approvals', approvals],
+        ['Ask by', o.combined.map(c => c.d?.latest_request_time).filter(Boolean).sort()[0]],
+      ],
+      verdict: blocked.length
+        ? `<span class="err">${esc(blocked.map(c => `${c.id} cannot be done in time`).join('; '))}.</span>
+           <span class="label">Asking anyway is allowed: the server re-checks and refuses that half.</span>`
+        : '<span class="ok">Both can be requested.</span>',
+      foot: `<div class="foot">combined from the ${o.combined.length} evaluations beside it; not an
+        evaluation of its own</div>`,
+      action: choose,
+    });
+  }
+
+  // An ROE refusal (nothing closing, no PID, a friendly too near) comes
+  // back with no details at all. It is still a result, and still says why.
+  if (!o.d) {
+    return card({
+      tone: 'no', title: o.id, key: o.id, chosen: chosenNow, badge: 'NO TARGET',
+      sub: o.note, verdict: `<span class="err">${esc(o.err?.message ?? 'refused')}</span>`,
+      foot: `<div class="foot">refused by evaluate_target_area${scenarioNow ? ` at ${esc(scenarioNow)}` : ''}</div>`,
+      payload: o.payload, action: choose,
+    });
+  }
+
+  const d = o.d;
+  // Enemy power after fires over the SAME friendly power the ratio was
+  // priced at. This is the server's own arithmetic -- evaluate_coa
+  // publishes ratio_at_decisive_position_after_fires exactly this way --
+  // repeated here only because the two halves come from two tools. It is
+  // labelled as derived and cites both.
+  const after = ratio && Array.isArray(d.enemy_power_after_fires)
+    ? d.enemy_power_after_fires.map(v => v / ratio.friendly_effective_power)
+    : null;
+  return card({
+    tone: o.feasible ? 'go' : 'no', title: o.id, key: o.id, chosen: chosenNow,
+    badge: o.feasible ? 'GO' : 'NOT IN TIME',
+    sub: [o.note, d.grid].filter(Boolean).join(' · '),
+    rows: [
+      ['Enemy arrives', `${n1(d.enemy_arrival_min)} min · ${d.enemy_arrival_at}`],
+      ['Approval', `${echelon(d.approver)} · CDE tier ${d.cde_tier}`, d.cde_rule],
+      ['Needs', `${fmtBand(d.needed_min, n1)} min`,
+        `${fmtBand(d.approval_latency_min, n1)} min of approval plus ${n1(d.execution_time_min)} to execute`],
+      ['Ask by', d.latest_request_time],
+      ['Ratio after these fires', after ? fmtBand(after) : null,
+        'enemy power after fires over the same friendly power'],
+      ['Enemy power left', `${fmtBand(d.enemy_power_after_fires)} of ${n2(d.enemy_power?.nominal)}`,
+        `${fmtBand(d.attrition_pct, n1)}% attrition`],
+      ['Identified', `${(d.pid_confirmed_track_ids ?? []).length} confirmed`
+        + ((d.pid_covered_track_ids ?? []).length ? `, ${d.pid_covered_track_ids.length} in formation` : ''),
+        [...(d.pid_confirmed_track_ids ?? []), ...(d.pid_covered_track_ids ?? [])].join(', ')],
+      ['Nearest friendly', `${d.nearest_friendly} · ${n1(d.fratricide_distance_km)} km`],
+      ['Nearest people', `${d.nearest_populated_or_protected} · ${Math.round(d.nearest_populated_distance_m)} m`],
+    ],
+    verdict: o.feasible
+      ? `<span class="ok">${n1(d.enemy_arrival_min - d.needed_min[1])} min to spare, worst case.</span>`
+      : `<span class="err">${esc(o.err?.message ?? 'not feasible')}</span>`,
+    foot: o.ok
+      ? provenance('evaluate_target_area', d)
+      : `<div class="foot">refused by evaluate_target_area${scenarioNow ? ` at ${esc(scenarioNow)}` : ''}</div>`,
+    payload: o.payload, action: choose,
+  });
+}
+
+function chooseOption(id) {
+  chosen = id;
+  // Re-mark in place rather than re-rendering: a rebuild would collapse any
+  // evidence panel the room is currently reading.
+  for (const el of document.querySelectorAll('#options .card[data-option]')) {
+    const name = el.dataset.option;
+    const isIt = name === id;
+    el.classList.toggle('chosen', isIt);
+    const b = el.querySelector('button.choose');
+    if (b) {
+      b.disabled = isIt;
+      const o = options.find(x => x.id === name);
+      b.textContent = isIt ? 'Chosen' : (o && o.feasible ? 'Choose' : 'Choose anyway');
+    }
+  }
+  const o = options.find(x => x.id === id);
+  // The countdown follows the choice: the deadline that matters is the one
+  // on the option in front of you.
+  const by = o?.d?.latest_request_time
+    ?? o?.combined?.map(c => c.d?.latest_request_time).filter(Boolean).sort()[0];
+  if (by) {
+    deadline = by;
+    deadlineBasis = `Last moment fires at ${id} can still be asked for and finish in time.`;
+    renderCountdown();
+  }
+  renderDecideNote();
+}
+
+function renderDecideNote() {
+  const o = options.find(x => x.id === chosen);
+  document.getElementById('btnFire').textContent =
+    `Request fires at ${o ? o.id : DEFAULT_TAI}`;
+  const warning = o && !o.feasible
+    ? ' This option was evaluated as not possible in the time left; the server will refuse it, '
+      + 'which is the point of asking.'
+    : '';
+  document.getElementById('decideNote').textContent =
+    'A greyed-out button means this identity holds no such role. The server refuses either way.'
+    + warning;
 }
 
 async function signOrder() {
@@ -668,12 +1204,37 @@ async function signOrder() {
   show(await call('mcp-j3-ops', 'sign_order', { order_id: lastOrderId, rationale }), 'sign_order');
 }
 
+/* Fires at whatever the commander chose, which may be two target areas.
+   Each one is its own request with its own approval chain, so each gets
+   its own card -- including the one the server refuses. */
 async function requestFires() {
-  const r = await call('mcp-fires', 'request_fire_support', {
-    tai_id: 'TAI-2', effect: 'attrit',
-    rationale: 'Attrit the advance guard in open ground before it closes on BP-1.',
-  });
-  if (show(r, 'request_fire_support')) lastRequestId = r.payload.request_id;
+  const o = options.find(x => x.id === chosen);
+  const targets = o ? o.tais ?? o.combined.map(c => c.id) : [DEFAULT_TAI];
+  // The waiting message goes on the BUTTON, not in the result box.
+  // console-action.js reads #out the moment its text changes, so a
+  // placeholder there is what the headless run reports instead of the
+  // result -- and two target areas take two round trips.
+  const btn = document.getElementById('btnFire');
+  btn.disabled = true;
+  btn.textContent = `Requesting fires at ${targets.join(' + ')}…`;
+  const cards = [];
+  for (const tai of targets) {
+    const r = await call('mcp-fires', 'request_fire_support', {
+      tai_id: tai, effect: FIRES_EFFECT,
+      rationale: `Attrit the advance guard at ${tai} before it closes on BP-1.`,
+    });
+    if (r.ok) {
+      lastRequestId = r.payload.request_id;
+      cards.push(successCard(r.payload, 'request_fire_support'));
+    } else {
+      cards.push(refusalCard(r, 'request_fire_support', `Fires at ${tai}`));
+    }
+  }
+  document.getElementById('out').className = '';
+  document.getElementById('out').innerHTML = `<div class="cards">${cards.join('')}</div>`;
+  btn.disabled = !me?.can?.request_fire_support;
+  renderDecideNote();
+  refreshRequests();
 }
 
 async function approveFires() {
@@ -681,11 +1242,83 @@ async function approveFires() {
   if (!id) {
     const list = await call('mcp-fires', 'list_fire_requests', {});
     const pending = (list.payload.fire_requests ?? []).find(f => f.status === 'PENDING_APPROVAL');
-    if (!pending) { show(list, 'list_fire_requests (nothing pending)'); return; }
+    if (!pending) {
+      document.getElementById('out').innerHTML = `<div class="cards">${card({
+        tone: 'wait', title: 'Nothing to approve', badge: 'NONE PENDING',
+        verdict: '<span class="label">No fire request is waiting on this identity.</span>',
+        foot: provenance('list_fire_requests', list.payload),
+        payload: list.payload,
+      })}</div>`;
+      return;
+    }
     id = pending.request_id;
   }
   show(await call('mcp-fires', 'approve_fire_request', { request_id: id }), 'approve_fire_request');
+  refreshRequests();
 }
+
+async function decideRequest(id, approve) {
+  let args = { request_id: id };
+  if (!approve) {
+    const reason = prompt('Reason recorded with the denial:', 'Insufficient collateral margin.');
+    if (!reason) return;
+    args = { request_id: id, reason };
+  }
+  show(await call('mcp-fires', approve ? 'approve_fire_request' : 'deny_fire_request', args),
+    approve ? 'approve_fire_request' : 'deny_fire_request');
+  refreshRequests();
+}
+
+/* ------------------------------------------------------- fire requests
+
+   Celia and Diego hold no planning roles at all: list, approve and deny
+   are the only tools they can reach, so this panel IS their console. The
+   two approve buttons are gated on the request's own CDE tier, which is
+   why a tier-3 target is dead to the division commander and a tier-1 one
+   is dead to national command. */
+async function refreshRequests() {
+  if (!me?.can?.list_fire_requests) return;
+  const el = document.getElementById('requests');
+  const r = await call('mcp-fires', 'list_fire_requests', {});
+  if (!r.ok) { el.innerHTML = `<div class="cards">${refusalCard(r, 'list_fire_requests')}</div>`; return; }
+  const list = r.payload.fire_requests ?? [];
+  if (!list.length) {
+    el.innerHTML = '<span class="label">No fire request has been made yet.</span>'
+      + provenance('list_fire_requests', r.payload);
+    return;
+  }
+  el.innerHTML = `<div class="cards">${list.map(f => {
+    const tier = Number(f.cde_tier);
+    const mayDecide = tier === 3 ? !!me.can.approve_tier_3 : !!me.can.approve_tier_1_2;
+    const pending = f.status === 'PENDING_APPROVAL';
+    // Asking and answering in one step is refused by the server for a pair
+    // of records, not by a role, so the page cannot know it in advance --
+    // but it can at least not invite it.
+    const mine = f.requested_by === me.sub;
+    const action = pending
+      ? `<button type="button" class="approve" data-request="${esc(f.request_id)}"
+           ${mayDecide && !mine ? '' : 'disabled'}>Approve</button>
+         <button type="button" class="deny" data-request="${esc(f.request_id)}"
+           ${mayDecide && !mine ? '' : 'disabled'}>Deny</button>
+         ${mine ? '<div class="foot">You asked for this one. Fires are approved by someone else.</div>'
+                : mayDecide ? '' : `<div class="foot">Tier ${esc(tier)} is decided by
+                    ${esc(echelon(f.approver) ?? 'another authority')}, not by this identity.</div>`}`
+      : '';
+    return fireRequestCard(f, 'list_fire_requests', action, r.payload);
+  }).join('')}</div>`;
+}
+
+// Delegated, because every card in these two panels is rebuilt from a tool
+// reply and an inline onclick would mean pasting server data into a
+// JavaScript string literal.
+document.getElementById('options').addEventListener('click', ev => {
+  const b = ev.target.closest('button.choose');
+  if (b) chooseOption(b.closest('.card').dataset.option);
+});
+document.getElementById('requests').addEventListener('click', ev => {
+  const b = ev.target.closest('button.approve, button.deny');
+  if (b) decideRequest(b.dataset.request, b.classList.contains('approve'));
+});
 
 // After the whole script has been evaluated: applyView() draws the map, and
 // drawMap() reads `mission`, which is a `let` declared further up. Calling
