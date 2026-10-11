@@ -88,6 +88,51 @@ helm upgrade --install spire spiffe/spire \
   --set "spire-server.nodeAttestor.k8sPSAT.serviceAccountAllowList[0]=${SPIRE_NAMESPACE}:${AGENT_SA}" \
   --wait --timeout 10m
 
+# ------------------------------------------------------------- selinux
+#
+# RELABEL THE WORKLOAD API SOCKET, or nothing can use it.
+#
+# SPIRE's agent creates the socket srwxrwxrwx but labelled
+# `container_var_run_t`. An ordinary container runs as `container_t`,
+# which the base policy does not allow to write a `container_var_run_t`
+# sock_file, so every consumer is refused:
+#
+#   avc: denied { write } for comm="tokio-rt-worker" name="spire-agent.sock"
+#     scontext=system_u:system_r:container_t:s0:c20,c30
+#     tcontext=system_u:object_r:container_var_run_t:s0 tclass=sock_file
+#
+# Mode 0777 makes it look like it should work, and it is not a mode
+# problem. What OpenShell reports is "failed to connect to SPIFFE Workload
+# API endpoint", and what the sandbox sees is a 502 from its own egress
+# proxy -- neither of which points at SELinux. The chart's own OIDC
+# discovery provider fails the same way, which is a useful second opinion
+# that this is environmental rather than something OWL has misconfigured.
+#
+# OpenShell 0.1.2 exposes no securityContext for supervisor pods, so the
+# usual fix -- seLinuxOptions on the consumer -- is not available here.
+# The socket is relabelled to the type containers are allowed to write.
+#
+# NOT DURABLE. The label is lost whenever the agent recreates the socket,
+# i.e. on any agent restart or node reboot; re-run this script then. A
+# MachineConfig carrying a permanent file-context rule would survive, at
+# the cost of rebooting every node, and is the right answer for anything
+# longer-lived than a demo.
+say "Relabelling the Workload API socket on every node"
+SOCKET_DIR="${SPIRE_AGENT_SOCKET_DIR:-/run/spire/agent-sockets}"
+RELABELLED=0
+for node in $(oc get nodes -o name 2>/dev/null | sed 's|node/||'); do
+  if oc debug "node/${node}" -- chroot /host \
+       chcon -t container_file_t "${SOCKET_DIR}/spire-agent.sock" >/dev/null 2>&1; then
+    RELABELLED=$((RELABELLED + 1))
+  else
+    warn "could not relabel the socket on ${node} (no agent running there yet?)"
+  fi
+done
+say "Relabelled on ${RELABELLED} node(s)"
+[[ "${RELABELLED}" -gt 0 ]] || warn "No node was relabelled. Every token grant will fail with
+  'failed to connect to SPIFFE Workload API endpoint', and the sandbox
+  will see a 502 from its own egress proxy. Check the agents are Running."
+
 # ---------------------------------------------------------------- bundle CA
 #
 # Keycloak fetches the SPIFFE trust bundle from the federation endpoint

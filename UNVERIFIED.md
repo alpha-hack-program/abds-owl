@@ -314,6 +314,54 @@ Two more found the same way, after the first pass:
   `~/.local/state/abds-owl/keycloak-backup-*`, including the openclaw
   proxy's original client secret.
 
+### SENTINEL RUNS ON SPIFFE. 2026-10-11.
+
+End to end, with no static secret anywhere. SPIRE attests the sandbox
+supervisor; the supervisor fetches a JWT-SVID, exchanges it at Keycloak as
+a federated client assertion, and injects the resulting token on egress;
+SENTINEL reads fusion and matches CCIR-1 on T-101 and T-102, nearest
+13.9 km. The provider is type `owl-sentinel-spiffe` and holds no secret.
+
+Critical point 11 is demonstrated rather than asserted.
+
+Three things had to be found to get there, none of them in any document:
+
+1. **The `owl` namespace needed `pod-security enforce=privileged`.** With
+   the token grant on, the chart mounts the Workload API socket into the
+   gateway and every supervisor as an inline CSI volume, which PSS allows
+   only at privileged. Without it the StatefulSet cannot create
+   `openshell-0` at all: no CrashLoop, no pod, just a FailedCreate event.
+   `oc get pods` simply shows the gateway missing. Now in `scripts/02`,
+   and only for `SENTINEL_AUTH=spiffe`.
+
+2. **The sandbox had to be destroyed and rebuilt.** A sandbox created
+   under `client-secret` keeps that provider and never gets the socket;
+   `scripts/08` reports "provider already exists" and carries on, which
+   looks like success. Delete the sandbox and the provider first.
+
+3. **SELinux refuses the socket, and says so nowhere useful.** The agent
+   creates it `srwxrwxrwx` but labelled `container_var_run_t`, and
+   `container_t` is not allowed to write that type of `sock_file`:
+
+       avc: denied { write } for comm="tokio-rt-worker" name="spire-agent.sock"
+         scontext=...:container_t:s0:c20,c30
+         tcontext=...:container_var_run_t:s0 tclass=sock_file
+
+   0777 makes it look like a mode problem and it is not. OpenShell says
+   "failed to connect to SPIFFE Workload API endpoint"; the sandbox sees a
+   502 from its own egress proxy. The chart's own OIDC discovery provider
+   fails identically, which is what established it as environmental.
+
+   OpenShell 0.1.2 exposes no securityContext for supervisor pods, so the
+   usual fix is unavailable and `scripts/06` relabels the socket instead.
+   **This does not survive an agent restart or a node reboot** -- re-run
+   `scripts/06` after either. A MachineConfig with a permanent file-context
+   rule is the durable answer and costs a reboot of every node.
+
+Still to prove: the model actually writing the alert
+(`OWL_SENTINEL_DRY_RUN=1` is still set), and the Landlock question --
+`scripts/persona.sh sentinel run ls /spiffe-workload-api` must fail.
+
 **Still open, and it needs the cluster:**
 2. `spec.truststores` sub-shape against the RHBK 26.6 CRD.
 3. `federation.bundleEndpoint` key path against the actual SPIRE chart --

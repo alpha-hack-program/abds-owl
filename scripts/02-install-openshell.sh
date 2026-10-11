@@ -17,6 +17,26 @@ say "Namespace ${OPENSHELL_NAMESPACE}"
 oc get ns "${OPENSHELL_NAMESPACE}" >/dev/null 2>&1 \
   || oc create ns "${OPENSHELL_NAMESPACE}"
 
+# Pod Security Standards, for the SPIFFE path only.
+#
+# With providerTokenGrants.spiffe on, the chart mounts the Workload API
+# socket into the gateway AND every sandbox supervisor as an inline CSI
+# volume, and PSS permits that only at `privileged`. Without the label the
+# StatefulSet cannot create openshell-0 at all -- the pod does not
+# CrashLoop, it never appears, and the only trace is a FailedCreate event
+# on the StatefulSet saying the namespace "has a pod security enforce
+# level that is lower than privileged". `oc get pods` just shows the
+# gateway missing.
+#
+# Only for `spiffe`: the client-secret fallback needs no socket, and a
+# namespace relaxed to privileged for no reason is a thing to explain.
+if [[ "${SENTINEL_AUTH:-spiffe}" == "spiffe" ]]; then
+  for level in enforce audit warn; do
+    oc label ns "${OPENSHELL_NAMESPACE}" \
+      "pod-security.kubernetes.io/${level}=privileged" --overwrite >/dev/null
+  done
+fi
+
 # The sandbox service account needs privileged: OpenShell's sandboxes use
 # it. This is upstream's requirement, not OWL's.
 say "Granting the privileged SCC to openshell-sandbox"
