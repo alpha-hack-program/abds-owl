@@ -16,7 +16,11 @@
 #      the endpoints listed below.
 #
 # The agent process never sees the SVID or the access token: the policy in
-# policies/ denies it /run/spiffe/, and the injection happens outside it.
+# The socket lives in the SUPERVISOR pod -- a sandbox is two pods -- so
+# the agent cannot reach it at all; inside the sandbox
+# /spiffe-workload-api does not exist. The injection happens outside it.
+# NOTE the ACCESS TOKEN is a different matter: it does reach the agent,
+# as $OWL_ACCESS_TOKEN and in the rendered MCP config. See docs/SPIFFE.md.
 # That is the point. A SENTINEL with a tampered image fails attestation,
 # never gets an SVID, and so can never raise an alert.
 #

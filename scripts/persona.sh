@@ -180,7 +180,18 @@ case "${1:-whoami}" in
     resolve_agent plain
     agent_env
     [[ "${AGENT_RECIPE}" == "codex" ]] && binary=codex || binary=claude
+    shift
     say "${PERSONA}'s agent (${binary}) in ${OWL_SANDBOX} against ${AGENT_BASE_URL:-the vendor default}"
+    # With a prompt, run it once and exit; without, open a session.
+    #
+    # The one-shot form is what makes `leak_attempt` and `overreach`
+    # runnable without a human at a keyboard. Both switches are "ask her
+    # agent to do something it must not be able to do", and a switch that
+    # can only be demonstrated by typing is one nobody re-tests.
+    if [[ $# -gt 0 ]]; then
+      exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" \
+        --no-login-shell "${AGENT_ENV[@]}" -- "${binary}" -p "$*"
+    fi
     exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" \
       "${AGENT_ENV[@]}" -- "${binary}"
     ;;

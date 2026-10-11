@@ -46,7 +46,10 @@ server:
     spiffe:
       # SENTINEL's path: the supervisor reads a JWT-SVID from the Workload
       # API socket and exchanges it at Keycloak. The agent process never
-      # sees it -- the sandbox policy denies /run/spiffe.
+      # sees it: the socket is mounted into the SUPERVISOR pod, not the
+      # agent pod, so the agent cannot reach it at all. (The path is
+      # /spiffe-workload-api, not /run/spiffe, which earlier comments
+      # here named.)
       #
       # PREVIEW. See docs/SPIFFE.md and UNVERIFIED.md before relying on it.
       enabled: true

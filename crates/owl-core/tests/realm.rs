@@ -184,7 +184,7 @@ fn the_sentinel_client_carries_no_secret() {
     // FEDERATED client authentication -- a client assertion signed by a
     // registered identity provider -- and SPIFFE is one flavour of it.
     // An earlier pass guessed `client-jwt-spiffe`, which exists nowhere
-    // upstream. See docs/SPIFFE.md section 3.
+    // upstream. See "The Keycloak side" in docs/SPIFFE.md.
     assert_eq!(client["clientAuthenticatorType"], "federated-jwt");
 
     // A JWT-SVID has no `iss`. The `sub` carries the trust domain AND the

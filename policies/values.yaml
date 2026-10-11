@@ -25,7 +25,8 @@ llmHost: "api.anthropic.com"
 # WHAT this identity may reach in OWL. Independent of `agent` below.
 #
 #   sentinel  alert-only workload. Five MCP servers, no mcp-fires, no
-#             internet beyond the LLM, and /run/spiffe denied so the agent
+#             internet beyond the LLM, and the Workload API socket out of
+#             reach -- by pod separation, not by this policy -- so the agent
 #             process cannot read its own SVID.
 #   staff     Amaya's or Bruno's sandbox. All six MCP servers; their realm
 #             roles decide what they can actually do on each.

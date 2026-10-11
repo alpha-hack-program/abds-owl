@@ -53,7 +53,9 @@ filesystem_policy:
     - /tmp
     - /dev/null
 {{- if $isSentinel }}
-  ## /run/spiffe and /run/spire appear in NEITHER list, and that is the
+  ## /spiffe-workload-api, /run/spiffe and /run/spire appear in NEITHER
+  ## list. Belt and braces: the socket is in the supervisor pod, so the
+  ## agent could not reach it even if this policy allowed it. That is the
   ## whole mechanism. The sandbox supervisor reads the SVID socket to mint
   ## SENTINEL's token; the agent process must not, because an agent that
   ## can read its own workload credential can replay it and the "no static

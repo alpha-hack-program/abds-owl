@@ -37,7 +37,7 @@ case "${MODE}" in
     #
     # scripts/02 has already imported owl-sentinel-tf1 from the main realm
     # export, where it is the SPIFFE client -- `clientAuthenticatorType:
-    # client-jwt-spiffe`, no secret. This step is what turns it into the
+    # federated-jwt`, no secret. This step is what turns it into the
     # client-secret variant, so finding it already there is the normal
     # case, not an error. The default SKIP reported `partial import: 409`
     # and changed nothing, leaving SENTINEL pointed at a preview
