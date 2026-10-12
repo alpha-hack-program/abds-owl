@@ -1,0 +1,32 @@
+[package]
+name = "owl-app-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Spelled out although `src/lib.rs` would imply it: the Containerfile's
+# dependency-cache layer writes a dummy `src/main.rs` for every crate
+# that does not declare `[lib]`, and a dummy bin-only owl-app-core makes
+# the crate that depends on it fail to resolve -- inside the image only.
+[lib]
+name = "owl_app_core"
+path = "src/lib.rs"
+
+[dependencies]
+openshell-sdk = { workspace = true }
+openshell-bootstrap = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+futures = { workspace = true }
+prost-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

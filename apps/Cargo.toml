@@ -1,0 +1,76 @@
+# The operator's desktop app: a SECOND workspace, on purpose.
+#
+# WHY NOT ONE WORKSPACE
+#
+# The root workspace is thirteen services that get containerised. This is
+# one application that runs on a person's laptop. They share no code --
+# `owl-app-core` does not depend on `owl-core` -- and they do not share a
+# platform, a release cadence or a toolchain: this half wants the
+# OpenShell SDK, tonic, and (for the shell) a JavaScript build.
+#
+# The cost of merging them is paid by everyone, on every change. Measured
+# on this repository:
+#
+#     services only                296 crates
+#     + owl-app-core (SDK, tonic)  409 crates
+#     + gpui                       870 crates
+#
+# so folding the app in makes `cargo test --workspace` 38% heavier for
+# someone editing the scenario player, and a native UI toolkit would have
+# tripled it. On the 2019 mobile i7 this is developed on, that is the
+# difference between a feedback loop and a coffee break.
+#
+# `default-members` does NOT solve this, which is worth stating because
+# it is the obvious thing to reach for: `cargo test --workspace` and
+# `cargo clippy --workspace` name the workspace explicitly and override
+# it. AGENTS.md's pre-commit ritual uses exactly those two commands, so
+# default-members would have protected the image build and nothing else.
+#
+# The price of two workspaces is two `cargo test` invocations. That is
+# the right trade and it is what the CI split should mirror: the services
+# on every push, the app on merge.
+[workspace]
+resolver = "3"
+members = ["owl-app-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/alpha-hack-program/abds-owl"
+
+[workspace.dependencies]
+# The SDK, not the CLI: the app drives sandboxes over gRPC with the
+# operator's own OIDC token, so a laptop needs no cluster credentials.
+# Pinned to the same tag as OPENSHELL_CHART_VERSION in .env (0.1.2).
+# Neither crate is published, so both come from the tag and both move
+# together.
+openshell-sdk = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
+openshell-bootstrap = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
+
+anyhow = "1.0"
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+# Versions chosen by openshell-sdk v0.1.2: the streaming exec path builds
+# `tonic` requests and `prost_types::Duration` by hand, so a mismatch is
+# a type error rather than a runtime surprise.
+tonic = "0.14"
+prost-types = "0.14"
+
+# Link time dominates a debug build on macOS, and most of it is
+# debuginfo. Line tables are enough for a backtrace with file and line.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Dependencies are compiled once and then cached; our own crates are
+# rebuilt constantly. Optimise theirs, not ours.
+[profile.dev.package."*"]
+opt-level = 2
