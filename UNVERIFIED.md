@@ -566,6 +566,12 @@ the IdP's `providerId` and config; the client, `federated-jwt` and the
 provider profile all stay.
 
 ### 3. The SPIFFE path — preview, and untested end to end
+>
+> **SUPERSEDED by §3a and the sections after it.** Everything below was
+> written before any of it ran. It is kept because the guesses it records
+> are the ones that turned out wrong, and knowing which is useful — but
+> do not act on it. SENTINEL now runs on SPIFFE, and the corrected
+> configuration is in §3a and `docs/SPIFFE.md`.
 
 This is the largest unknown, and the build prompt said as much.
 
@@ -594,6 +600,11 @@ features: `SENTINEL_AUTH=client-secret` with
 grant identical roles and claims.
 
 ### 4. SPIRE deployment
+>
+> **SUPERSEDED.** This describes `spire/values-spire-server.yaml` and
+> `values-spire-agent.yaml`, which no longer exist: there is one umbrella
+> chart and one values file, `spire/values-spire.yaml`. SPIRE is deployed
+> and attesting. See §3a onward.
 
 `spire/values-spire-server.yaml` and `values-spire-agent.yaml` are drafts.
 Every key is marked `[VERIFY]` in the files. In particular:
@@ -1102,7 +1113,9 @@ cluster run.
 
 ## What to do first, in order
 
-1. `cargo test --workspace` — should stay at 242 green.
+1. `cargo test --workspace` — 261 green in the services workspace. The
+   desktop app is a SECOND workspace (`apps/`) with its own `cargo test`;
+   see `apps/Cargo.toml` for why.
 2. Build the two sandbox images. One `chmod` each; if they fail, something
    else is wrong and it is cheap to find out now.
 3. Build one OWL image:

@@ -31,7 +31,7 @@
 # on every push, the app on merge.
 [workspace]
 resolver = "3"
-members = ["owl-app-core"]
+members = ["owl-app-core", "owl-app-probe"]
 
 [workspace.package]
 version = "0.1.0"
