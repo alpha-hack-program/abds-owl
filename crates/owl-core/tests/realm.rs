@@ -618,3 +618,95 @@ fn the_fallback_and_the_spiffe_client_are_the_same_client() {
         "the SPIFFE path and the fallback must describe the same sandbox"
     );
 }
+
+#[test]
+fn the_desktop_app_has_its_own_public_client_with_pkce() {
+    // RFC 8252: a native app cannot hold a secret, so it is a public
+    // client authenticating with PKCE and a loopback redirect.
+    //
+    // Its own client, NOT a second redirect on owl-console, for two
+    // reasons. A loopback redirect on the browser client would relax
+    // the redirect policy for Celia and Diego, who have no desktop app
+    // and no reason to pay for one. And `azp` is on every audit row, so
+    // a separate client is what lets the trail say whether a call came
+    // from a desktop or a browser.
+    let realm = realm();
+    let app = realm["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-app")
+        .expect("the realm declares an owl-app client");
+
+    assert_eq!(app["publicClient"], true, "a laptop cannot keep a secret");
+    assert_eq!(app["attributes"]["pkce.code.challenge.method"], "S256");
+    assert_eq!(app["serviceAccountsEnabled"], false);
+    assert_eq!(app["directAccessGrantsEnabled"], false, "no password grant");
+
+    // Loopback only, and a FIXED port. Keycloak would accept
+    // `http://127.0.0.1*`, which matches any port and any path suffix on
+    // the loopback interface -- a wider door than this needs.
+    let uris: Vec<&str> = app["redirectUris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert!(!uris.is_empty());
+    for u in &uris {
+        assert!(
+            u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"),
+            "redirect {u} is not a loopback address"
+        );
+        assert!(!u.contains('*'), "redirect {u} is a wildcard");
+    }
+
+    // It must carry the same claims the console does, or tokens reach
+    // the MCP servers without unit, nation or compartments and every
+    // tool refuses on data it cannot scope.
+    let scopes: Vec<&str> = app["defaultClientScopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    // Only `owl-claims` is asserted. The export deliberately lists a
+    // minimal set -- `roles`, `web-origins`, `acr` and `basic` are
+    // Keycloak's own built-ins and it adds them itself. A realm import
+    // carrying a `clientScopes` array REPLACES those built-ins, which is
+    // the trap `realm_sanitize` and `keycloak_apply_client_scopes` in
+    // scripts/lib-owl.sh exist to avoid; asserting them here would push
+    // the file back towards that shape.
+    assert!(scopes.contains(&"owl-claims"), "got {scopes:?}");
+
+    // Same list as the console, whatever that list is: both carry a
+    // person's identity to the same servers, and a desktop token that
+    // resolved differently would be a second thing to reason about.
+    let console = realm["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["clientId"] == "owl-console")
+        .expect("owl-console");
+    assert_eq!(app["defaultClientScopes"], console["defaultClientScopes"]);
+}
+
+#[test]
+fn no_client_description_would_be_rejected_unsanitised() {
+    // Keycloak stores a client description in a varchar(255) and a
+    // longer one fails the whole import with an opaque 500 --
+    // "value too long for type character varying(255)" appears only in
+    // the server log. `realm_sanitize` in scripts/lib-owl.sh trims the
+    // one offender; this test is here so a NEW client is not added
+    // relying on that, because the sanitiser is a transport fix and the
+    // file should be importable as written wherever it can be.
+    const SANITISED: &[&str] = &["owl-sentinel-tf1"];
+    for c in realm()["clients"].as_array().unwrap() {
+        let id = c["clientId"].as_str().unwrap();
+        if SANITISED.contains(&id) {
+            continue;
+        }
+        let len = c["description"].as_str().unwrap_or_default().chars().count();
+        assert!(len <= 255, "{id}'s description is {len} chars; Keycloak takes 255");
+    }
+}

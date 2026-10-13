@@ -334,6 +334,37 @@
       ]
     },
     {
+      "clientId": "owl-app",
+      "name": "OWL desktop app",
+      "description": "Public client with PKCE for the operator's desktop app (RFC 8252 loopback redirect). Separate from owl-console so the browser client keeps a strict redirect policy, and so azp distinguishes desktop from browser in the audit trail.",
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "http://127.0.0.1:8765/callback",
+        "http://localhost:8765/callback"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
+      "defaultClientScopes": [
+        "openid",
+        "profile",
+        "email",
+        "owl-claims"
+      ],
+      "optionalClientScopes": [
+        "offline_access"
+      ]
+    },
+    {
       "clientId": "owl-sentinel-tf1",
       "description": "SENTINEL's workload identity. Authenticates with a JWT-SVID client assertion issued by SPIRE for spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1 -- no static secret. SPIFFE client authentication is a PREVIEW feature in the Red Hat build of Keycloak 26.6; see docs/SPIFFE.md and UNVERIFIED.md. The client-secret fallback is in keycloak/realm-sentinel-client-secret.json.",
       "publicClient": false,
