@@ -155,10 +155,16 @@ mod tests {
         let env = settings.environment();
         assert_eq!(env.get("ANTHROPIC_BASE_URL").unwrap(), "https://maas.example");
         assert_eq!(settings.harness, Harness::ClaudeCode);
-        assert_eq!(
-            settings.one_shot("who is out there"),
-            ["claude", "-p", "who is out there"]
-        );
+
+        // This asserted ["claude", "-p", prompt] and was pinning a bug:
+        // with no --mcp-config the agent has no tools at all, because
+        // Claude Code does not read the path scripts/05 uploads to. The
+        // flags are owl-app-core's; the assertions that matter about
+        // them live beside them, in agent.rs's mcp_flag_tests.
+        let argv = settings.one_shot("who is out there");
+        assert!(argv.contains(&"--mcp-config".to_string()), "{argv:?}");
+        let n = argv.len();
+        assert_eq!(&argv[n - 2..], ["-p", "who is out there"]);
     }
 
     /// The appended panel listens for exactly these three event names

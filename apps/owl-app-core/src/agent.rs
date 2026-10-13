@@ -31,6 +31,32 @@ pub enum Harness {
     Codex,
 }
 
+/// Where scripts/05-onboard-human.sh uploads a human's MCP config.
+pub const MCP_CONFIG_PATH: &str = "/sandbox/.claude/mcp-servers.json";
+
+/// The six servers scripts/05 renders, as Claude Code tool prefixes.
+///
+/// Server-level, not individual tools: the tool list belongs to the MCP
+/// server, and a copy here would refuse whatever was added yesterday.
+/// The keys are the server name with `mcp-` stripped, which is what
+/// `render_mcp_config` in scripts/lib-owl.sh writes.
+pub const MCP_SERVERS: &[&str] = &[
+    "fusion",
+    "j2-intel",
+    "j3-ops",
+    "j4-logistics",
+    "maneuver",
+    "fires",
+];
+
+fn allowed_tools() -> String {
+    MCP_SERVERS
+        .iter()
+        .map(|s| format!("mcp__{s}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 impl Harness {
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim() {
@@ -166,8 +192,42 @@ impl AgentSettings {
     /// nobody re-tests.
     pub fn one_shot(&self, prompt: &str) -> Vec<String> {
         match self.harness {
+            // WITHOUT THESE THREE FLAGS THE AGENT HAS NO TOOLS.
+            //
+            // This was `[claude, -p, prompt]` and it shipped the same
+            // hole `scripts/persona.sh` had, because the exec plumbing
+            // was ported from parrot-core and the flag injection in its
+            // `build_turn` was left behind.
+            //
+            // --mcp-config: scripts/05 uploads the config to
+            //   /sandbox/.claude/mcp-servers.json, and Claude Code does
+            //   not read that path. Its own config is ~/.claude.json,
+            //   which the sandbox has and which carries no mcpServers.
+            //   Omit this and the model answers "the six MCP servers in
+            //   my instructions aren't connected here".
+            // --strict-mcp-config: use only that file, so a stray server
+            //   in someone's own config cannot widen the tool surface of
+            //   an identity whose point is a narrow one.
+            // --allowed-tools: Claude Code's permission prompt has nobody
+            //   to answer it under -p, so an unlisted tool is refused --
+            //   reported as "the permission request to use
+            //   mcp__fusion__get_tracks was denied", which reads like the
+            //   server refusing and is not.
+            //
+            // Deliberately NOT --permission-mode bypassPermissions, which
+            // parrot uses: that also auto-approves Bash, Write and Edit.
+            // The argument this demo makes is that authority is checked
+            // server-side, and granting blanket local approval to make it
+            // work would contradict that in the implementation.
+            //
+            // Keep in step with the `agent)` case in scripts/persona.sh.
             Harness::ClaudeCode => vec![
                 self.harness.binary().to_string(),
+                "--mcp-config".to_string(),
+                MCP_CONFIG_PATH.to_string(),
+                "--strict-mcp-config".to_string(),
+                "--allowed-tools".to_string(),
+                allowed_tools(),
                 "-p".to_string(),
                 prompt.to_string(),
             ],
@@ -284,5 +344,54 @@ mod tests {
     fn a_turn_skips_the_login_shell_banner() {
         let opts = AgentSettings::resolve(env(&[])).exec_options();
         assert!(opts.no_login_shell);
+    }
+}
+
+#[cfg(test)]
+mod mcp_flag_tests {
+    use super::*;
+
+    fn claude() -> AgentSettings {
+        AgentSettings::resolve(|k| match k {
+            "OWL_AGENT" => Some("claude-code".to_string()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_turn_carries_the_mcp_config_or_the_agent_has_no_tools() {
+        // The whole bug, in one assertion. `[claude, -p, prompt]` loads
+        // nothing: Claude Code does not read the path scripts/05 uploads
+        // to, and the model then reports its servers "aren't connected".
+        let argv = claude().one_shot("status?");
+        assert!(argv.contains(&"--mcp-config".to_string()), "{argv:?}");
+        assert!(argv.contains(&MCP_CONFIG_PATH.to_string()), "{argv:?}");
+        assert!(argv.contains(&"--strict-mcp-config".to_string()), "{argv:?}");
+    }
+
+    #[test]
+    fn the_tools_are_permitted_but_nothing_else_is() {
+        // Under -p nobody can answer Claude Code's permission prompt, so
+        // an unlisted tool is refused. --allowed-tools names the servers
+        // and only the servers: NOT bypassPermissions, which would also
+        // auto-approve Bash, Write and Edit in an identity whose point
+        // is that it cannot do those things.
+        let argv = claude().one_shot("status?");
+        let i = argv.iter().position(|a| a == "--allowed-tools").expect("flag");
+        let value = &argv[i + 1];
+        assert_eq!(value, "mcp__fusion,mcp__j2-intel,mcp__j3-ops,mcp__j4-logistics,mcp__maneuver,mcp__fires");
+        assert!(!argv.iter().any(|a| a.contains("bypassPermissions")), "{argv:?}");
+    }
+
+    #[test]
+    fn the_prompt_is_still_last_and_still_behind_dash_p() {
+        // -p takes the prompt as its value; a flag inserted between them
+        // makes Claude Code read the next flag as the prompt. An earlier
+        // attempt at this in a shell did exactly that and reported
+        // "MCP config file not found: /sandbox/Call mcp-fusion...".
+        let argv = claude().one_shot("the prompt");
+        let n = argv.len();
+        assert_eq!(argv[n - 2], "-p");
+        assert_eq!(argv[n - 1], "the prompt");
     }
 }
