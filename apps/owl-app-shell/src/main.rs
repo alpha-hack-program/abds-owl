@@ -73,10 +73,17 @@ fn start(persona: &str) -> anyhow::Result<()> {
     // left until later.
     let (app, listener, addr) = runtime.block_on(async {
         let app = owl_app_router::connect(persona, |k| std::env::var(k).ok()).await?;
-        let addr = owl_app_router::resolve_bind_address(|k| std::env::var(k).ok());
-        let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| {
-            anyhow::anyhow!("cannot bind {addr}: {e}. Is another owl-app window open?")
+        let requested = owl_app_router::resolve_bind_address(|k| std::env::var(k).ok());
+        let listener = tokio::net::TcpListener::bind(&requested).await.map_err(|e| {
+            anyhow::anyhow!(
+                "cannot bind {requested}: {e}.\n  \
+                 The default is an ephemeral port, so this only happens when \
+                 OWL_APP_BIND names one that is taken."
+            )
         })?;
+        // The BOUND address. The requested one is "127.0.0.1:0" by
+        // default, and a window opened on that is blank.
+        let addr = listener.local_addr()?;
         Ok::<_, anyhow::Error>((app, listener, addr))
     })?;
 

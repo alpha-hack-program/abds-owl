@@ -54,12 +54,28 @@ use owl_app_core::{AgentSettings, GatewayContext, OwlClient, Persona, Scope};
 /// The port the window loads and the one the page's relative URLs
 /// resolve against.
 ///
-/// Fixed rather than ephemeral for two reasons. An operator debugging a
-/// blank window needs an address they can curl without reading a log
-/// line first; and the realm's public `owl-app` client registers
-/// `http://127.0.0.1:8765/callback` as its redirect, so if a browser
-/// login is ever needed the port is already the right one. It is not
-/// needed today -- see [`mcp`], "which token".
+/// RESERVED, not the default. The default is an ephemeral port.
+///
+/// This was the fixed default, and that was wrong. The justification
+/// was the realm's public `owl-app` client, which registers
+/// `http://127.0.0.1:8765/callback` -- but the app does no browser
+/// login at all (see [`mcp`], "which token"), so the one reason to pin
+/// it applies to no code path that exists.
+///
+/// Meanwhile it broke something the core went to trouble to allow.
+/// `owl_app_core`'s `Scope` carries each persona's XDG scope as a value
+/// precisely because "one process is several people at once"; a fixed
+/// port then made two windows impossible, and
+///
+/// ```text
+/// cannot bind 127.0.0.1:8765: Address already in use
+/// ```
+///
+/// is what an operator got for trying to watch Amaya draft while Bruno
+/// signs -- which is the demo, not a convenience.
+///
+/// Kept as a constant so the number survives for the day a browser flow
+/// lands and the redirect has to match. Set `OWL_APP_BIND` to use it.
 pub const DEFAULT_PORT: u16 = 8765;
 
 /// Everything a request handler needs. Cheap to clone -- one `Arc`.
@@ -189,7 +205,10 @@ pub fn resolve_bind_address(get: impl Fn(&str) -> Option<String>) -> String {
     get("OWL_APP_BIND")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}"))
+        // Port 0: the OS picks a free one. Callers must report
+        // `listener.local_addr()`, never this string -- it still says
+        // ":0" after binding, and a window opened on it is blank.
+        .unwrap_or_else(|| "127.0.0.1:0".to_string())
 }
 
 #[cfg(test)]
@@ -197,8 +216,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_bind_is_loopback() {
-        assert_eq!(resolve_bind_address(|_| None), "127.0.0.1:8765");
+    fn the_default_bind_is_loopback_and_ephemeral() {
+        // Ephemeral by default, so two personas can have a window each.
+        assert_eq!(resolve_bind_address(|_| None), "127.0.0.1:0");
     }
 
     #[test]
@@ -207,6 +227,30 @@ mod tests {
         // Taking that literally binds nothing and the window is blank.
         assert_eq!(
             resolve_bind_address(|k| (k == "OWL_APP_BIND").then(|| "  ".to_string())),
+            "127.0.0.1:0"
+        );
+    }
+
+    #[test]
+    fn two_windows_get_two_ports() {
+        // The reason the default changed. A fixed port made the second
+        // window die with "Address already in use", and two windows at
+        // once -- Amaya drafting while Bruno signs -- is the demo.
+        let a = resolve_bind_address(|_| None);
+        assert!(a.ends_with(":0"), "{a}");
+        assert_eq!(a, resolve_bind_address(|_| None));
+    }
+
+    #[test]
+    fn the_reserved_port_is_still_reachable_on_purpose() {
+        // Kept for the day a browser login lands: the realm's public
+        // owl-app client registers http://127.0.0.1:8765/callback and
+        // the redirect would have to match. Until then it is opt-in.
+        assert_eq!(DEFAULT_PORT, 8765);
+        assert_eq!(
+            resolve_bind_address(|k| {
+                (k == "OWL_APP_BIND").then(|| format!("127.0.0.1:{DEFAULT_PORT}"))
+            }),
             "127.0.0.1:8765"
         );
     }

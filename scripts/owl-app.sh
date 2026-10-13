@@ -11,9 +11,12 @@
 #
 #   owl-app-core    connect, enumerate, stream an exec
 #   owl-app-probe   prints what it found -- "does the gateway agree?"
-#   owl-app-router  axum on 127.0.0.1:8765, serving owl-console's page
-#                   and its API -- "is the thing behind the window
-#                   answering?" Try `curl -s localhost:8765/api/me | jq`
+#   owl-app-router  axum on 127.0.0.1, an EPHEMERAL port, serving
+#                   owl-console's page and its API -- "is the thing
+#                   behind the window answering?" The port is in the
+#                   first log line; `curl -s localhost:<port>/api/me`.
+#                   Pin it with OWL_APP_BIND=127.0.0.1:8765 if you want
+#                   a fixed one.
 #   owl-app-shell   Tauri: a window pointed at that URL, and nothing else
 #
 # When the window is blank, go down a layer. That ordering is why the
@@ -42,7 +45,7 @@ need cargo
 usage() {
   die "usage:
   $0 window <persona>          open the window
-  $0 serve  <persona>          the router only, on 127.0.0.1:8765
+  $0 serve  <persona>          the router only, on a loopback port it prints
   $0 <persona> [-- <cmd>...]   the probe
 
   personas with a sandbox: admin, amaya, bruno, sentinel

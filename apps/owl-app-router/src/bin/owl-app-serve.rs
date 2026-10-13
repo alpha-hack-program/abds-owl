@@ -64,8 +64,11 @@ async fn run(persona: &str) -> anyhow::Result<()> {
         tracing::warn!("no CLUSTER_APPS_DOMAIN: the heartbeat panel will have nothing to read");
     }
 
-    let addr = owl_app_router::resolve_bind_address(|k| std::env::var(k).ok());
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let requested = owl_app_router::resolve_bind_address(|k| std::env::var(k).ok());
+    let listener = tokio::net::TcpListener::bind(&requested).await?;
+    // The BOUND address, not the requested one: the default asks for
+    // port 0 and that string still says ":0" afterwards.
+    let addr = listener.local_addr()?;
     tracing::info!(%addr, "open http://{addr} as {persona}");
     axum::serve(listener, owl_app_router::router(app)).await?;
     Ok(())
