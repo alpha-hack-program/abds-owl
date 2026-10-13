@@ -260,6 +260,54 @@ let lastTickAt = 0, feedTrouble = null;
 const BOOT_PROMPT = 'Sign in to begin.';
 const BLUE_REFRESH_MS = 30000, AGENTS_REFRESH_MS = 10000;
 
+/* ---- polling, and why the desktop app pays for it differently --------
+
+   In a browser this page is a pod talking to a Service: a poll costs an
+   HTTP request and nothing else, and these intervals are chosen for how
+   fresh the panel should look.
+
+   In the desktop app every one of those calls is an `exec` into the
+   operator's sandbox, and each exec resolves a name, and each resolution
+   makes the supervisor publish a DNS mapping it already has. Measured on
+   2026-10-13: two publications per tool call, and a visible idle window
+   -- nothing clicked, just these two timers -- cost twelve a minute. The
+   supervisor stops publishing at about five hundred and the sandbox is
+   then dead until it is restarted (AGENTS.md). Forty minutes of an open
+   window.
+
+   So the app polls on a different schedule, and the schedule is adaptive
+   rather than merely slower: nothing in this scene changes the blue
+   laydown except an executed order, and fire requests only matter at the
+   speed a human reads them while one is actually pending. With no
+   pending request a window now costs well under one publication a
+   minute, and the minute that matters -- Bruno has asked, the room is
+   waiting for Celia -- is as responsive as it ever was.
+
+   `document.hidden` is belt and braces: WebKit already suspends timers
+   in a background window, which is observable in the supervisor log as
+   polling that stops dead when the window goes behind a terminal. Making
+   it explicit means the behaviour does not depend on that. */
+let requestPending = false;
+
+function pollInterval(which) {
+  if (!me?.app) return which === 'blue' ? BLUE_REFRESH_MS : REQUESTS_REFRESH_MS;
+  if (which === 'blue') return 180000;
+  return requestPending ? REQUESTS_REFRESH_MS : 90000;
+}
+
+/* setTimeout rather than setInterval: the interval is decided per round,
+   and a slow call cannot stack up behind itself. */
+function poll(fn, which) {
+  const again = () => setTimeout(tick, pollInterval(which));
+  const tick = async () => {
+    if (!document.hidden) {
+      try { await fn(); } catch (e) { console.warn('poll failed', which, e); }
+    }
+    again();
+  };
+  again();
+}
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined
     ? {}
@@ -804,15 +852,18 @@ async function boot() {
   // The feed carries tracks and the clock, and nothing else. The blue
   // laydown changes only when an order is executed, so it is polled slowly
   // rather than pushed; the heartbeats come from the audit dashboard.
-  setInterval(refreshBlue, BLUE_REFRESH_MS);
+  poll(refreshBlue, 'blue');
+  // Local: it redraws what the feed already delivered and costs nothing.
   setInterval(renderFeed, 1000);
+  // Over the audit dashboard's Route, from this machine -- not through
+  // the sandbox -- so it is free in both hosts.
   refreshAgents();
   setInterval(refreshAgents, AGENTS_REFRESH_MS);
   // Celia and Diego have no other screen: a request made by Bruno has to
   // appear in front of them without anyone clicking anything.
   if (me.can.list_fire_requests) {
     refreshRequests();
-    setInterval(refreshRequests, REQUESTS_REFRESH_MS);
+    poll(refreshRequests, 'requests');
   }
 }
 
@@ -1321,6 +1372,11 @@ async function refreshRequests() {
   const r = await call('mcp-fires', 'list_fire_requests', {});
   if (!r.ok) { el.innerHTML = `<div class="cards">${refusalCard(r, 'list_fire_requests')}</div>`; return; }
   const list = r.payload.fire_requests ?? [];
+  // What makes the next poll a fast one. See `pollInterval`: a window
+  // with nothing pending has no reason to ask again soon, and in the
+  // desktop app asking costs a DNS publication out of a budget of five
+  // hundred.
+  requestPending = list.some(f => f.status === 'PENDING_APPROVAL');
   if (!list.length) {
     el.innerHTML = '<span class="label">No fire request has been made yet.</span>'
       + provenance('list_fire_requests', r.payload);
