@@ -93,6 +93,33 @@ mod tests {
         }
     }
 
+    /// The agent's answer is markdown **a model wrote**, rendered into
+    /// the operator's window as HTML. Every path through the renderer
+    /// escapes before it inserts markup; a path that did not would let
+    /// a sensor report containing `<script>` -- and sensor free text is
+    /// explicitly untrusted in this scene, see the staff standing
+    /// orders, section 8 -- run in the window that holds the
+    /// operator's token.
+    ///
+    /// Checked textually because this crate cannot execute the page.
+    /// Weak, and better than nothing: it fails on the obvious way to
+    /// break it, which is someone interpolating a raw string.
+    #[test]
+    fn the_markdown_renderer_escapes_before_it_marks_up() {
+        assert!(
+            APP_PANELS.contains("return appEsc(text)"),
+            "inline() must escape its input before applying any markup"
+        );
+        assert!(
+            APP_PANELS.contains(r"<pre>${appEsc(body.join('\n'))}</pre>"),
+            "a fenced code block must be escaped, not passed through"
+        );
+        // Links render as their text. A navigation in this webview
+        // replaces the whole application and there is no back button
+        // on a window.
+        assert!(!APP_PANELS.contains("<a href"), "the panel must not emit links");
+    }
+
     /// Nothing the app appends may collide with a name the page already
     /// declares at top level: a duplicate `let` is a SyntaxError that
     /// takes the whole appended script with it, panels and all.

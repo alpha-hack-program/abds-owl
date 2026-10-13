@@ -47,12 +47,23 @@
 - OWL App
   - [] At Compare Target Areas => TAI-1 + TAI-2 it's too long. To make it look coherent put TAI-X in one line and the verdict [GO], [NOT IN TIME], etc. in the next one.
   - [] In the Your agent" area  
-    - [] "Run turn" sounds a bit strange => Send. 
-    - [] MD in answer is not rendered and looks odd.
-    - [] It doesn't stream the response although it claims so. 
-    - [] Showing this "$ claude (deepseek-flash-anthropic at https://maas.apps.ocp.sandbox341.opentlc.com)
+    - [x] "Run turn" sounds a bit strange => Send. 
+    - [x] MD in answer is not rendered and looks odd.
+    - [x] It doesn't stream the response although it claims so. 
+      The harness was never asked to: `claude -p` buffers its prose to
+      the end of the turn. Now `--output-format stream-json --verbose
+      --include-partial-messages`, parsed in owl-app-router/transcript.rs.
+      Measured: 715 text frames and 2 tool calls on one turn.
+    - [x] Showing this "$ claude (deepseek-flash-anthropic at https://maas.apps.ocp.sandbox341.opentlc.com)
   "deepseek-flash-anthropic" ..." it's weird. Show only the answer.
-    - [] This prompt: "Using your MCP tools: get the current tracks from fusion, assess the threat they represent to TF-1, and tell me in three sentences what has changed and what I should recommend to the commander. Cite the result_id of every call." It's not something a human would write. There's a button to hide this "Assess the threat" which I would separate and pull up under ALERTS. The agent area should be down for those commands we don't have pre-defined
+      Gone. The model warning and the sandbox's own chatter are behind
+      "harness output", which opens by itself when a turn fails. One
+      turn went from 274 of those lines to 1.
+    - [x] This prompt: "Using your MCP tools: get the current tracks from fusion, assess the threat they represent to TF-1, and tell me in three sentences what has changed and what I should recommend to the commander. Cite the result_id of every call." It's not something a human would write.
+      Now "What is out there, and what should I tell the commander
+      about TF-1?" -- the rest was already in the agent's standing
+      orders, baked into the image at /sandbox/AGENTS.md.
+    - [] There's a button to hide this "Assess the threat" which I would separate and pull up under ALERTS. The agent area should be down for those commands we don't have pre-defined
   - [] I don't understand "Pull source [E8]" Then => To [TF-1]  Sanitized... how do I use this?
   - [] ALERTS should be up to be seen clearly
   - [] Grid doesn't cover the whole map

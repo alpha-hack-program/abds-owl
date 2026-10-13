@@ -43,6 +43,7 @@ pub mod mcp;
 pub mod me;
 pub mod page;
 pub mod sandbox;
+pub mod transcript;
 
 use std::sync::Arc;
 

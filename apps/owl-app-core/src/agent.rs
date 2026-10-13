@@ -49,6 +49,30 @@ pub const MCP_SERVERS: &[&str] = &[
     "fires",
 ];
 
+/// How the harness should print a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transcript {
+    /// Prose on stdout. Claude Code buffers this until the turn is
+    /// over, so a panel showing it sits blank for a minute and then
+    /// fills in one go -- which is what "it doesn't stream although it
+    /// claims so" looked like.
+    Plain,
+    /// NDJSON, one object per event, as the turn happens.
+    ///
+    /// Three flags, and all three are needed: `--output-format
+    /// stream-json` only works under `--print`, it refuses to run
+    /// without `--verbose`, and without `--include-partial-messages`
+    /// the text still arrives one whole assistant message at a time.
+    ///
+    /// It is worth more than live text. The `system`/`init` object
+    /// names every MCP server the harness connected, which is the
+    /// direct answer to the question that cost this repository a day
+    /// -- "does this agent actually have its tools?" -- and the
+    /// `tool_use` objects show the agent reaching for `sign_order` and
+    /// being refused, which is the demo.
+    Stream,
+}
+
 fn allowed_tools() -> String {
     MCP_SERVERS
         .iter()
@@ -191,6 +215,25 @@ impl AgentSettings {
     /// do", and a switch that can only be demonstrated by typing is one
     /// nobody re-tests.
     pub fn one_shot(&self, prompt: &str) -> Vec<String> {
+        self.turn(prompt, Transcript::Plain)
+    }
+
+    /// What this harness can say about itself while it works.
+    ///
+    /// Only Claude Code, for now. `codex exec --json` emits a different
+    /// schema and `OWL_AGENT=codex` has an older problem in front of
+    /// this one -- it needs a TOML `[mcp_servers.<name>]` config, not
+    /// the JSON file `scripts/05` writes -- so it stays on prose and
+    /// the panel renders that as one block.
+    pub fn transcript(&self) -> Transcript {
+        match self.harness {
+            Harness::ClaudeCode => Transcript::Stream,
+            Harness::Codex => Transcript::Plain,
+        }
+    }
+
+    /// One turn, in the shape the caller can read.
+    pub fn turn(&self, prompt: &str, transcript: Transcript) -> Vec<String> {
         match self.harness {
             // WITHOUT THESE THREE FLAGS THE AGENT HAS NO TOOLS.
             //
@@ -221,16 +264,32 @@ impl AgentSettings {
             // work would contradict that in the implementation.
             //
             // Keep in step with the `agent)` case in scripts/persona.sh.
-            Harness::ClaudeCode => vec![
-                self.harness.binary().to_string(),
-                "--mcp-config".to_string(),
-                MCP_CONFIG_PATH.to_string(),
-                "--strict-mcp-config".to_string(),
-                "--allowed-tools".to_string(),
-                allowed_tools(),
-                "-p".to_string(),
-                prompt.to_string(),
-            ],
+            Harness::ClaudeCode => {
+                let mut argv = vec![
+                    self.harness.binary().to_string(),
+                    "--mcp-config".to_string(),
+                    MCP_CONFIG_PATH.to_string(),
+                    "--strict-mcp-config".to_string(),
+                    "--allowed-tools".to_string(),
+                    allowed_tools(),
+                ];
+                if transcript == Transcript::Stream {
+                    argv.extend(
+                        [
+                            "--output-format",
+                            "stream-json",
+                            "--verbose",
+                            "--include-partial-messages",
+                        ]
+                        .map(String::from),
+                    );
+                }
+                // -p LAST, and the prompt after it. A flag between the
+                // two makes Claude Code read the flag as the prompt.
+                argv.push("-p".to_string());
+                argv.push(prompt.to_string());
+                argv
+            }
             // `codex exec <prompt>` is the non-interactive form; plain
             // `codex <prompt>` opens the TUI.
             Harness::Codex => vec![

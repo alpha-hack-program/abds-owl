@@ -29,7 +29,7 @@ pub mod identity;
 pub mod persona;
 pub mod scope;
 
-pub use agent::{AgentSettings, AuditorSettings, Harness};
+pub use agent::{AgentSettings, AuditorSettings, Harness, Transcript};
 pub use auth::{access_token, unix_now};
 pub use client::OwlClient;
 pub use error::{OwlAppError, Result};
