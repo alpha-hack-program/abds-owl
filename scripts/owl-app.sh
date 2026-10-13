@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # The operator's desktop app, in its three layers.
 #
+#   scripts/owl-app.sh build                     once, before a demo
 #   scripts/owl-app.sh window amaya              the window
 #   scripts/owl-app.sh serve  amaya              the router behind it, no window
 #   scripts/owl-app.sh        amaya              the probe under both
 #   scripts/owl-app.sh        amaya -- echo hi   stream one command
+#
+# TWO WINDOWS AT ONCE IS THE POINT. Each process picks its own loopback
+# port and resolves its own XDG scope, so Amaya drafting beside Bruno
+# signing is two terminals and no configuration:
+#
+#   scripts/owl-app.sh window amaya
+#   scripts/owl-app.sh window bruno
+#
+# Run `build` first or each of them costs six seconds of cargo deciding
+# it has nothing to do.
 #
 # THE LAYERS, bottom up. Each one stays after the one above it works,
 # because each is the diagnostic for the next:
@@ -44,6 +55,7 @@ need cargo
 
 usage() {
   die "usage:
+  $0 build                     compile all three, once, for an instant start
   $0 window <persona>          open the window
   $0 serve  <persona>          the router only, on a loopback port it prints
   $0 <persona> [-- <cmd>...]   the probe
@@ -57,14 +69,65 @@ usage() {
 # apps/ is a SEPARATE workspace: the desktop app shares no code with the
 # thirteen services and would otherwise put a hundred-odd extra crates
 # into every `cargo test --workspace` in the root. See apps/Cargo.toml.
+MANIFEST="${OWL_ROOT}/apps/Cargo.toml"
+RELEASE_DIR="${OWL_ROOT}/apps/target/release"
+
 run_app() {
-  exec cargo run --quiet --manifest-path "${OWL_ROOT}/apps/Cargo.toml" "$@"
+  exec cargo run --quiet --manifest-path "${MANIFEST}" "$@"
+}
+
+# Has anything the binary was built from changed since it was built?
+#
+# `find -newer` rather than comparing timestamps: `stat` takes -c on
+# GNU and -f on BSD, and this repository has already been bitten once
+# by assuming the GNU spelling (owl_tmpfile, and `mktemp --suffix`).
+#
+# The console's page is in the list because owl-app-router compiles it
+# in with include_str!: editing it changes the window and nothing in
+# apps/ at all, which is exactly the stale binary nobody would suspect.
+stale() {
+  local binary="$1"
+  [[ -x "${binary}" ]] || return 0
+  [[ -n "$(find "${OWL_ROOT}/apps" -name target -prune -o -type f \
+             \( -name '*.rs' -o -name '*.toml' -o -name '*.html' -o -name '*.json' \) \
+             -newer "${binary}" -print -quit)" ]] && return 0
+  [[ "${OWL_ROOT}/crates/owl-console/static/index.html" -nt "${binary}" ]]
+}
+
+# The fast path, and why it is opt-in.
+#
+# `cargo run` on this workspace is six seconds before anything happens
+# even when nothing has changed -- that is cargo walking 870 crates to
+# decide it has nothing to do, and on a demo it is six seconds of a
+# dead terminal per window. A release binary starts immediately.
+#
+# It is never built implicitly: a first release build of Tauri is
+# minutes, and a script that silently does that when somebody expected
+# a window is worse than one that is slow. So `build` is a command, and
+# everything else uses the result only if it is there and current.
+prefer_built() {
+  local binary="${RELEASE_DIR}/$1"; shift
+  if [[ -x "${binary}" ]]; then
+    if stale "${binary}"; then
+      warn "${binary##*/} was built before the last edit -- using cargo. Re-run: $0 build"
+    else
+      exec "${binary}" "$@"
+    fi
+  fi
 }
 
 case "${1:-}" in
+  build)
+    shift
+    [[ $# -eq 0 ]] || usage
+    say "building all three in release. The first one is slow; after that a window opens at once."
+    exec cargo build --release --manifest-path "${MANIFEST}" \
+      -p owl-app-shell -p owl-app-router -p owl-app-probe
+    ;;
   serve)
     shift
     [[ $# -eq 1 ]] || usage
+    prefer_built owl-app-serve "$1"
     run_app -p owl-app-router --bin owl-app-serve -- "$1"
     ;;
   window)
@@ -73,12 +136,14 @@ case "${1:-}" in
     # The shell starts the same router in-process and opens a window on
     # it, so there is nothing to start first and nothing left running
     # after the window closes.
+    prefer_built owl-app-shell "$1"
     run_app -p owl-app-shell -- "$1"
     ;;
   -*)
     usage
     ;;
   *)
+    prefer_built owl-app-probe "$@"
     run_app -p owl-app-probe -- "$@"
     ;;
 esac

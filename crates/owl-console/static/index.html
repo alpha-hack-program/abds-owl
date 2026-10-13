@@ -51,7 +51,11 @@
      the panel grows past the viewport instead of the map shrinking into it.
      touch-action:none so a drag pans the map rather than the device
      deciding it was a scroll. */
-  #map { flex: 1; min-height: 0; width: 100%; height: auto; touch-action: none; cursor: grab; }
+  /* No background here: the ground is a rect inside the viewBox, so
+     the letterbox bands either side of a non-square element are panel
+     rather than ungridded map. See drawMap. */
+  #map { flex: 1; min-height: 0; width: 100%; height: auto; touch-action: none;
+         cursor: grab; background: none; }
   #map.dragging { cursor: grabbing; }
   #map:focus-visible { outline: 1px solid var(--blue); }
   svg { width: 100%; height: auto; display: block; background: #0d1117; border-radius: 4px; }
@@ -103,8 +107,20 @@
   .card.no { border-left-color: var(--red); }
   .card.wait { border-left-color: var(--amber); }
   .card.chosen { background: #141d29; box-shadow: inset 0 0 0 1px var(--blue); }
-  .card h3 { font-size: 13px; margin: 0 0 .2rem; display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
-  .card h3 .spacer { flex: 1; }
+  /* Name on one line, verdict on the next.
+     These sat side by side with a spacer between them, which works
+     until a name is long: "TAI-1 + TAI-2" beside "PART REFUSED" in a
+     165px column wrapped into a shape that read as two separate
+     headings. Stacked, every card in the row puts its badge at the
+     same height, which is what makes three cards read as one
+     comparison. */
+  .card h3 {
+    font-size: 13px; margin: 0 0 .25rem;
+    display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
+  }
+  /* A flex:1 spacer in a column grows downwards. The markup keeps it
+     because the same card() builds panels that are not in a grid. */
+  .card h3 .spacer { display: none; }
   .card .sub { color: var(--dim); font-size: 11px; margin-bottom: .3rem; }
   /* Flex column with the button pushed to the bottom: the cards are the
      same height in a grid row, and three "Choose" buttons at three
@@ -584,6 +600,16 @@ function initMapControls() {
 
 function drawMap() {
   const p = [];
+  /* The ground itself, as a rect in world units rather than as a
+     background on the <svg>.
+
+     The element is `width:100%` in a flex column, so it is only square
+     when the window happens to be: everywhere else `xMidYMid meet`
+     letterboxes the 400x400 viewBox inside it. With the dark fill on
+     the element, those bands were dark too, and the grid stopping
+     partway across them read as a grid that does not cover the map.
+     Now what is dark IS the map, and the bands are panel. */
+  p.push(`<rect x="0" y="0" width="${VIEW}" height="${VIEW}" fill="#0d1117"/>`);
   // Grid every 2 km, matching the A-T / 1-20 labels the tools report.
   for (let k = 0; k <= MAP_KM; k += 2) {
     p.push(`<line x1="${x(k)}" y1="0" x2="${x(k)}" y2="${VIEW}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);

@@ -45,7 +45,7 @@
 - [] Cosmetic chang in owl-console, the map should match the height of the screen so no need to scroll the page. Moving the map it's also required as well as zoom in/out.
 - [] Diagram that explains how SPIFFE works, step by step in Sentinel. Fix docs/SPIFFE.md to match reality
 - OWL App
-  - [] At Compare Target Areas => TAI-1 + TAI-2 it's too long. To make it look coherent put TAI-X in one line and the verdict [GO], [NOT IN TIME], etc. in the next one.
+  - [x] At Compare Target Areas => TAI-1 + TAI-2 it's too long. To make it look coherent put TAI-X in one line and the verdict [GO], [NOT IN TIME], etc. in the next one.
   - [] In the Your agent" area  
     - [x] "Run turn" sounds a bit strange => Send. 
     - [x] MD in answer is not rendered and looks odd.
@@ -71,10 +71,22 @@
     the restricted report (optional, and the one that changes what may
     be published), write it, publish to an audience.
   - [x] ALERTS should be up to be seen clearly
-  - [] Grid doesn't cover the whole map
-  - [] it would be great to see level curves
-  - [] Blast areas from anything with a artillery gun to our assets would be great to generate alerts?
-  - This "scripts/owl-app.sh window amaya" has a slow start, how can we fix it?
+  - [x] Grid doesn't cover the whole map
+    It did -- it covered the viewBox. The <svg> is only square when the
+    window happens to be, and the dark background on the element made
+    the letterbox bands look like ungridded map. The ground is a rect
+    in world units now.
+  - [x] This "scripts/owl-app.sh window amaya" has a slow start, how can we fix it?
+    Six seconds of cargo walking 870 crates to decide it had nothing to
+    do. `scripts/owl-app.sh build` once, and window/serve/probe use the
+    release binary when it is current: 1.6s end to end, gateway round
+    trip included.
+  - [] it would be great to see level curves -- needs elevation in the
+    seed; there is none today, so this is scenario data before it is UI.
+  - [] Blast areas from anything with a artillery gun to our assets would be
+    great to generate alerts? -- mcp-maneuver has threat_envelope, so the rings
+    can be drawn from a tool. Turning them into ALERTS is a CCIR in the
+    engine, not a console change.
  # Questions
 
 - How is the identity or Sentinel composed in the SPIRE URI? Does it survive a sandbox deletion? Is it based on the sandbox name?
