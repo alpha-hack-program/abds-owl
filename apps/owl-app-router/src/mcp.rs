@@ -163,6 +163,37 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// than this, and so each generation picks up a freshly rotated token.
 const FEED_GENERATION: Duration = Duration::from_secs(300);
 
+/// How long to wait before remaking a feed that delivered nothing, and
+/// the ceiling that wait climbs to.
+///
+/// THIS IS THE RETRY STORM, AND IT WAS OURS.
+///
+/// The gap used to be a flat second, with a comment saying the loop
+/// "remakes this every second, which covers the same ground honestly".
+/// It does when the feed is working: a generation runs its full five
+/// minutes and the second costs nothing. It is a different thing
+/// entirely when the curl fails immediately -- a lost name resolves in
+/// about 0.2s -- because then the loop is one exec per second, per
+/// window, forever, and it never stops on its own.
+///
+/// Measured on a live cluster with two windows open: both supervisors
+/// logging `ssh relay open` and `ssh relay closed` once a second,
+/// continuously, with nothing else running. Every one of those is a
+/// DNS lookup that republishes the sandbox's policy and bumps its
+/// generation, and work admitted under the previous one is dropped
+/// (see the module docs). So the feed's recovery loop was manufacturing
+/// exactly the condition it was recovering from, and the operator's
+/// own tool calls were losing the race to it: a click that should take
+/// half a second returned `Could not resolve host` four times and then
+/// a 502.
+///
+/// Backing off is the whole fix. Thirty seconds is still well inside
+/// what the `ddil` switch needs -- the link comes back and the map
+/// refills without anyone touching it -- and it is two execs a minute
+/// instead of sixty.
+const FEED_RETRY_MIN: Duration = Duration::from_secs(1);
+const FEED_RETRY_MAX: Duration = Duration::from_secs(30);
+
 fn base_url(app: &App, server: &str) -> String {
     format!(
         "http://{server}.{}.svc.cluster.local:8000",
@@ -644,6 +675,19 @@ fn feed_exec(
     (argv, env)
 }
 
+/// How long to wait before the next generation.
+///
+/// A generation that delivered is a working link, whatever else
+/// happened in it, so the next gap is the minimum. One that delivered
+/// nothing doubles, to the ceiling.
+fn next_retry(current: Duration, delivered: bool) -> Duration {
+    if delivered {
+        FEED_RETRY_MIN
+    } else {
+        (current * 2).min(FEED_RETRY_MAX)
+    }
+}
+
 /// `GET /api/events`: fusion's SSE feed, relayed from the sandbox.
 ///
 /// The page's map is driven entirely by this, so it must never simply
@@ -655,7 +699,13 @@ pub async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Eve
     let url = format!("{}/events", base_url(&app, "mcp-fusion"));
 
     let stream = async_stream::stream! {
+        let mut retry = FEED_RETRY_MIN;
         loop {
+            // Reset per generation. "Did this one deliver anything" is
+            // the only honest test of whether the link is up: an exec
+            // that starts and a curl that connects both succeed when
+            // the name does not resolve.
+            let mut delivered = false;
             let token = match app.bearer().await {
                 Ok(token) => token,
                 Err(e) => {
@@ -698,6 +748,7 @@ pub async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Eve
                                         ));
                                     }
                                 } else if let Some(data) = line.strip_prefix("data:") {
+                                    delivered = true;
                                     yield Ok(Event::default().event("tick").data(data.trim()));
                                 }
                             }
@@ -719,7 +770,19 @@ pub async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Eve
                         .data(json!({ "unreachable": e.to_string() }).to_string()));
                 }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+
+            if delivered {
+                retry = FEED_RETRY_MIN;
+            } else {
+                // Say how long the map will be out of date for. "Feed
+                // interrupted" with no number sends a commander looking
+                // for a fault; "retrying in 8s" is a state to wait out.
+                yield Ok(Event::default().event("error").data(
+                    json!({ "retry_in_s": retry.as_secs(), "backoff": true }).to_string(),
+                ));
+            }
+            tokio::time::sleep(retry).await;
+            retry = next_retry(retry, delivered);
         }
     };
 
@@ -931,6 +994,36 @@ mod tests {
         assert_eq!(cmd[max + 1], FEED_GENERATION.as_secs().to_string());
         assert_eq!(env["OWL_USER_TOKEN"], TOKEN);
         assert!(!cmd.join(" ").contains(TOKEN));
+    }
+
+    /// THE regression test for the retry storm.
+    ///
+    /// A flat one-second gap is one exec per second per window into a
+    /// sandbox that cannot resolve a name, forever -- and each exec
+    /// republishes the policy that is breaking the operator's own tool
+    /// calls. Measured live: two windows, two supervisors, `ssh relay
+    /// open` once a second in both, and every click returning 502.
+    #[test]
+    fn a_feed_that_delivers_nothing_backs_off_and_one_that_delivers_does_not() {
+        // Ten minutes of a dead link must not be six hundred execs.
+        let mut retry = FEED_RETRY_MIN;
+        let mut total = Duration::ZERO;
+        let mut attempts = 0;
+        while total < Duration::from_secs(600) {
+            total += retry;
+            attempts += 1;
+            retry = next_retry(retry, false);
+        }
+        assert!(
+            attempts < 30,
+            "{attempts} execs in ten minutes is still a storm"
+        );
+        assert_eq!(retry, FEED_RETRY_MAX, "the backoff must have a ceiling");
+
+        // But a generation that delivered is a working link: come back
+        // at once, because this is also how the ddil switch recovers.
+        assert_eq!(next_retry(FEED_RETRY_MAX, true), FEED_RETRY_MIN);
+        assert!(FEED_RETRY_MAX < FEED_GENERATION, "the gap must not outlast a generation");
     }
 
     #[test]

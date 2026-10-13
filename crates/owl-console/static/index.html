@@ -933,9 +933,17 @@ function subscribe() {
       return;
     }
     // What the DDIL switch looks like from the commander's chair.
+    //
+    // With a number when there is one. The relay backs off when the
+    // link is down -- it used to remake the feed every second, which
+    // was a retry storm of its own -- so "retrying in 8s" is a state
+    // to wait out, where an unqualified "interrupted" sends a
+    // commander looking for a fault nobody can fix from here.
     feedTrouble = 'feed interrupted';
+    const again = d?.retry_in_s ? `, retrying in ${d.retry_in_s}s` : '';
     document.getElementById('mapStatus').innerHTML =
-      '<span class="stale">feed interrupted — track ages are growing and the last alert is stale</span>';
+      `<span class="stale">feed interrupted${esc(again)} — track ages are growing `
+      + 'and the last alert is stale</span>';
   });
 }
 
