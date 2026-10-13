@@ -1,0 +1,24 @@
+[package]
+name = "owl-app-shell"
+description = "The operator's window: Tauri, pointed at the local router, and nothing else."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-app-router = { path = "../owl-app-router" }
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# No feature flags and no plugins. The page talks to the router over
+# HTTP and uses no Tauri API at all, so this crate needs none of the
+# IPC surface -- which also means the remote origin needs no capability
+# grant, because there is no command for it to reach.
+tauri = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

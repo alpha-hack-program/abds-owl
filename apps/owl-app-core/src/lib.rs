@@ -30,6 +30,7 @@ pub mod persona;
 pub mod scope;
 
 pub use agent::{AgentSettings, AuditorSettings, Harness};
+pub use auth::{access_token, unix_now};
 pub use client::OwlClient;
 pub use error::{OwlAppError, Result};
 pub use exec::{ExecOutcome, ExecStream, StreamedExecOptions};

@@ -54,6 +54,23 @@ pub struct ExecStream {
     pub stdout: ReceiverStream<String>,
     pub stderr: ReceiverStream<String>,
     pub outcome: oneshot::Receiver<ExecOutcome>,
+    /// Tears the gRPC stream down, and with it the command in the
+    /// sandbox.
+    ///
+    /// Needed because a reader that simply walks away does NOT stop
+    /// the command: the demux task below ignores a closed channel --
+    /// it has to, a half-read exec is still an exec that must be
+    /// drained -- so it would sit there consuming output nobody wants.
+    /// The router's SSE relay runs `curl -N` against a feed that never
+    /// ends, and one orphan per browser reload would be a sandbox
+    /// slowly filling with curls.
+    ///
+    /// NOT a `Drop` impl on this struct, deliberately: the natural way
+    /// to use `ExecStream` is to destructure it so each channel can go
+    /// to its own task, and a drop-guard field would then fire
+    /// immediately and kill the exec at the moment it was set up.
+    /// Hold it somewhere that outlives the read instead.
+    pub abort: tokio::task::AbortHandle,
 }
 
 impl OwlClient {
@@ -118,7 +135,7 @@ impl OwlClient {
         let (stderr_tx, stderr_rx) = mpsc::channel::<String>(64);
         let (outcome_tx, outcome_rx) = oneshot::channel();
 
-        tokio::spawn(async move {
+        let demux = tokio::spawn(async move {
             let mut stdout_buf: Vec<u8> = Vec::new();
             let mut stderr_buf: Vec<u8> = Vec::new();
             let mut exit_code = None;
@@ -162,6 +179,7 @@ impl OwlClient {
             stdout: ReceiverStream::new(stdout_rx),
             stderr: ReceiverStream::new(stderr_rx),
             outcome: outcome_rx,
+            abort: demux.abort_handle(),
         })
     }
 }

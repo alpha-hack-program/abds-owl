@@ -29,9 +29,24 @@
 # The price of two workspaces is two `cargo test` invocations. That is
 # the right trade and it is what the CI split should mirror: the services
 # on every push, the app on merge.
+#
+# WHAT EACH LAYER OF THE APP COSTS, measured here with
+# `cargo tree -p <crate> --prefix none --no-dedupe | sort -u | wc -l`:
+#
+#     owl-app-core    (SDK, tonic)      262
+#     owl-app-router  (+ axum, rmcp-free) 270
+#     owl-app-shell   (+ tauri)         402
+#
+# The router is eight crates, because it reuses the HTTP stack the SDK
+# already pulled in and speaks MCP through a shell script rather than a
+# client library. Tauri is 132, which is the honest price of a window --
+# and still less than half of what `gpui = "0.2"` cost when it was
+# tried. Only `owl-app-shell` pays it: `cargo test -p owl-app-router`
+# does not build Tauri at all, which is why the whole app is testable
+# and runnable (`scripts/owl-app.sh serve`) without it.
 [workspace]
 resolver = "3"
-members = ["owl-app-core", "owl-app-probe"]
+members = ["owl-app-core", "owl-app-probe", "owl-app-router", "owl-app-shell"]
 
 [workspace.package]
 version = "0.1.0"
@@ -50,12 +65,21 @@ openshell-sdk = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
 openshell-bootstrap = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
 
 anyhow = "1.0"
+async-stream = "0.3"
 async-trait = "0.1"
+axum = "0.8"
 base64 = "0.22"
 futures = "0.3"
+# rustls, not the system TLS stack: the one thing fetched from the
+# laptop rather than from inside the sandbox is the audit dashboard's
+# public route, and a bundled root store keeps that identical on every
+# machine the app is built on.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 # Versions chosen by openshell-sdk v0.1.2: the streaming exec path builds

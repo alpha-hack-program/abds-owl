@@ -119,10 +119,16 @@ async fn run(persona: &str, command: Vec<String>) -> Result<(), Box<dyn std::err
         .await?;
 
     // Split the struct up front so each task owns its own channel.
+    // `abort` is bound and held, not dropped: letting it fall out of
+    // scope here would be harmless -- an AbortHandle has no Drop -- but
+    // naming it keeps the reason it exists next to the one place that
+    // deliberately does not use it. The probe reads the command to the
+    // end; the router's SSE relay is the one that has to cut it short.
     let owl_app_core::ExecStream {
         mut stdout,
         mut stderr,
         outcome,
+        abort: _abort,
     } = stream;
 
     let out = tokio::spawn(async move {

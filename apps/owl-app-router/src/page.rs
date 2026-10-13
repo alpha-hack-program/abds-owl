@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The page the window loads: `owl-console`'s, plus the two panels only
+//! the app can serve.
+//!
+//! ONE COPY OF THE PAGE. `crates/owl-console/static/index.html` is
+//! included at build time, byte for byte, and never edited from here --
+//! another surface depends on it, and two copies of 1300 lines of UI
+//! would drift silently and quickly. Everything the app adds is
+//! appended; nothing in the console's own markup or script is touched.
+//!
+//! The append is a splice at `</body>` rather than a concatenation
+//! after `</html>`. Both work -- a parser moves trailing content into
+//! the body -- but one of them is defined behaviour and the other is
+//! error recovery, and the test below fails loudly if the marker ever
+//! goes.
+
+/// The console's page, unmodified.
+pub const CONSOLE_PAGE: &str = include_str!("../../../crates/owl-console/static/index.html");
+
+/// What the app adds: an agent panel and an assessment panel, which
+/// appear only because `/api/me` advertises capabilities the console
+/// does not serve.
+pub const APP_PANELS: &str = include_str!("../static/app-panels.html");
+
+pub fn page() -> String {
+    splice(CONSOLE_PAGE, APP_PANELS)
+}
+
+fn splice(page: &str, extra: &str) -> String {
+    match page.rfind("</body>") {
+        Some(at) => format!("{}{extra}\n{}", &page[..at], &page[at..]),
+        // Still serve something: a page with the panels in the wrong
+        // place beats a window that renders nothing.
+        None => format!("{page}{extra}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_console_page_is_included_whole_and_unedited() {
+        // The bottom of the console's script. If this is missing we are
+        // not serving the page we think we are.
+        assert!(CONSOLE_PAGE.contains("initMapControls();"));
+        assert!(CONSOLE_PAGE.contains("boot();"));
+        let served = page();
+        assert!(served.contains(CONSOLE_PAGE.trim_end_matches(|c: char| c.is_whitespace())
+            .rsplit_once("</body>")
+            .map(|(head, _)| head)
+            .unwrap()));
+    }
+
+    #[test]
+    fn the_panels_land_inside_the_body_and_after_the_consoles_own_script() {
+        let served = page();
+        let panels = served.find("owl-app-panels").expect("the panels are not there");
+        let body = served.rfind("</body>").expect("no </body> in the result");
+        let boot = served.find("boot();").expect("the console's script is not there");
+        assert!(boot < panels, "the panels run before the page they extend");
+        assert!(panels < body, "the panels are outside the document body");
+    }
+
+    /// The splice depends on one marker in a file this crate may not
+    /// edit. If it ever moves, say so here rather than silently falling
+    /// back to appending after `</html>`.
+    #[test]
+    fn the_marker_the_splice_needs_is_there_exactly_once() {
+        assert_eq!(CONSOLE_PAGE.matches("</body>").count(), 1);
+    }
+
+    /// The appended script reads the console's own top-level
+    /// declarations -- `call`, `esc` and `tracks` are shared through
+    /// the global lexical scope, which is the entire reason the panels
+    /// can be appended instead of rewritten. A rename over there is a
+    /// `ReferenceError` over here, and the panel simply never appears.
+    #[test]
+    fn the_helpers_the_panels_borrow_are_still_declared_by_the_page() {
+        for decl in [
+            "const call = (server, tool",
+            "const esc = s =>",
+            "const facts = rows =>",
+            "const fmtRange = r =>",
+            "function provenance(tool, payload, when)",
+            "let me = null, graphics = null, blue = [], tracks = new Map()",
+        ] {
+            assert!(
+                CONSOLE_PAGE.contains(decl),
+                "the panels borrow `{decl}` from the page and it is gone"
+            );
+        }
+    }
+
+    /// Nothing the app appends may collide with a name the page already
+    /// declares at top level: a duplicate `let` is a SyntaxError that
+    /// takes the whole appended script with it, panels and all.
+    #[test]
+    fn the_panels_declare_nothing_the_page_already_declares() {
+        for line in APP_PANELS.lines().map(str::trim) {
+            for taken in ["me", "tracks", "alerts", "options", "mission", "call", "api", "esc"] {
+                for form in ["const", "let", "var", "function"] {
+                    let decl = format!("{form} {taken}");
+                    assert!(
+                        !(line.starts_with(&decl)
+                            && !line[decl.len()..].starts_with(|c: char| {
+                                c.is_alphanumeric() || c == '_'
+                            })),
+                        "`{decl}` shadows a declaration in the console's page: {line}"
+                    );
+                }
+            }
+        }
+    }
+}

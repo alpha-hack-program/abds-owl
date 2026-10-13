@@ -1,0 +1,37 @@
+[package]
+name = "owl-app-router"
+description = "The desktop app's local router: the console's page and its API, served on loopback over the operator's own OpenShell session."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Spelled out for the same reason owl-app-core spells it out: the
+# Containerfile's dependency-cache layer writes a dummy `src/main.rs`
+# for every crate that does not declare `[lib]`.
+[lib]
+name = "owl_app_router"
+path = "src/lib.rs"
+
+# The router without a window. This is step one of the build order and it
+# stays: `curl http://127.0.0.1:8765/api/me` is the diagnostic when the
+# Tauri window renders nothing.
+[[bin]]
+name = "owl-app-serve"
+path = "src/bin/owl-app-serve.rs"
+
+[dependencies]
+owl-app-core = { path = "../owl-app-core" }
+anyhow.workspace = true
+async-stream.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

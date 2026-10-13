@@ -47,6 +47,9 @@ pub enum OwlAppError {
     )]
     UnsupportedAuthMode { gateway: String, mode: String },
 
+    #[error("cannot rotate {persona}'s access token: {reason}\nIf it has lapsed entirely: scripts/headless-login.sh")]
+    TokenRotation { persona: String, reason: String },
+
     #[error("{path}: {source}")]
     ReadFile {
         path: PathBuf,

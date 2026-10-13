@@ -1,0 +1,17 @@
+# The root .gitignore says `/target`, which is anchored: it ignores the
+# services' build directory and not this one. Building the app therefore
+# dropped eleven thousand untracked files into `git status`, which is
+# how the 6465 already in the index got there.
+#
+# This stops the bleeding. It does NOT untrack what is already tracked --
+# gitignore has no effect on a file git is already following -- so the
+# committed ones still need one deliberate
+#
+#     git rm -r --cached apps/target
+#
+# in a commit of its own.
+/target
+
+# Written by tauri-build on every build, from tauri.conf.json and the
+# plugins in Cargo.toml. Derived, not source.
+owl-app-shell/gen/schemas/

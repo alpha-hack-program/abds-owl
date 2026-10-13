@@ -1,0 +1,491 @@
+<!-- owl-app-panels: what the desktop app adds to the console's page.
+
+     This file is APPENDED to crates/owl-console/static/index.html, which
+     is never edited from here. The console's page is one copy serving two
+     hosts; everything below is the second host's own.
+
+     Nothing here is a fork of anything above it. The panels are built
+     from the page's own markup vocabulary (section / h2 / .label / .card
+     / .foot) and they borrow the page's own helpers -- `esc`, `call` and
+     the live `tracks` map -- through the global lexical scope that two
+     top-level <script> elements share. That borrowing is the point: this
+     is the SAME page growing a panel, not a second page pretending.
+
+     They appear only when /api/me reports capabilities the console does
+     not serve -- `run_agent`, `assess_threat`, `publish_assessment`. Load
+     this page from owl-console and none of them is true, so none of this
+     renders and the console is exactly what it was. -->
+<style>
+  /* Only what the console has no class for. */
+  #appAgentPrompt, #appDraftText {
+    width: 100%; font: inherit; font-size: 12px; color: var(--text);
+    background: #0d1117; border: 1px solid var(--line); border-radius: 4px;
+    padding: .4rem; resize: vertical;
+  }
+  #appAgentOut .se { color: var(--dim); }
+  #appAgentOut:empty::before { content: "Nothing yet."; color: var(--dim); }
+  .app-row { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+  .app-row .spacer { flex: 1; }
+</style>
+<script>
+/* An IIFE: it can read the page's top-level declarations, and nothing it
+   declares can collide with one. A duplicate `let` at top level would be a
+   SyntaxError that takes this whole script with it -- panels and all --
+   and the only symptom would be a console that looks normal. */
+(() => {
+  'use strict';
+
+  const $ = id => document.getElementById(id);
+
+  /* Borrowed from the console's own script, which is the point: the
+     panels render with the page's vocabulary rather than a second one
+     that drifts. Each has a fallback, because an appended panel that
+     throws takes the whole fragment down and the only symptom is a
+     window that looks like the plain console. */
+  const appEsc = typeof esc === 'function' ? esc : (s => String(s ?? ''));
+  const appFacts = typeof facts === 'function'
+    ? facts
+    : (rows => rows.filter(([, v]) => v !== null && v !== undefined && v !== '')
+        .map(([k, v]) => `<div class="fact"><span class="k">${appEsc(k)}</span>`
+                       + `<span class="v">${appEsc(v)}</span></div>`).join(''));
+  /* A PowerRange never collapses to its nominal on the server, and the
+     page has one formatter that refuses to let it collapse here. */
+  const appRange = typeof fmtRange === 'function'
+    ? fmtRange
+    : (r => (r && Array.isArray(r.range) ? `${r.nominal} [${r.range[0]}, ${r.range[1]}]` : '—'));
+  const appProvenance = typeof provenance === 'function'
+    ? provenance
+    : ((tool, payload) => `<div class="foot">from ${appEsc(tool)} · `
+        + `${appEsc(String(payload?.result_id ?? '').slice(0, 8))}</div>`);
+
+  async function appApi(path, body) {
+    const r = await fetch(path, body === undefined
+      ? {}
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const text = await r.text();
+    let payload; try { payload = JSON.parse(text); } catch { payload = { text }; }
+    return { ok: r.ok, status: r.status, payload };
+  }
+  /* The page's own helper when it is there. One code path to the MCP
+     servers, so a change to how a call is made cannot apply to half the
+     screen. */
+  const appCall = (server, tool, args = {}) =>
+    typeof call === 'function' ? call(server, tool, args)
+                               : appApi(`/api/call/${server}/${tool}`, args);
+
+  const PANELS = `
+    <section id="appWindowPanel">
+      <h2>This window</h2>
+      <div id="appWindow" class="label">—</div>
+    </section>
+
+    <section id="appAgentPanel" hidden>
+      <h2>Your agent</h2>
+      <div class="label" id="appAgentIntro">—</div>
+      <textarea id="appAgentPrompt" rows="3" spellcheck="false"></textarea>
+      <div class="app-row">
+        <button id="appAgentRun" type="button">Run one turn</button>
+        <button id="appAgentStop" type="button" disabled>Stop</button>
+        <span class="spacer"></span>
+        <span id="appAgentState" class="label">idle</span>
+      </div>
+      <pre id="appAgentOut"></pre>
+      <div class="foot">One turn, non-interactive. The agent acts under your identity and
+        reaches the MCP servers with your roles: it can do no more here than you can.
+        Its turns are scored by the session auditor and show up in the heartbeat panel.</div>
+    </section>
+
+    <section id="appAssessPanel" hidden>
+      <h2>Assessment</h2>
+      <div class="label">What the tracks add up to, and what to tell the task force.</div>
+      <div class="app-row">
+        <button id="appAssessBtn" type="button">Assess the threat</button>
+        <button id="appSourceBtn" type="button" hidden>Pull source</button>
+        <input id="appReportId" size="3" hidden aria-label="report id"
+          style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;">
+        <span class="spacer"></span>
+        <span id="appAssessState" class="label"></span>
+      </div>
+      <div id="appAssessOut" class="label">Not assessed yet.</div>
+      <div id="appCitations" class="label"></div>
+      <textarea id="appDraftText" rows="4" spellcheck="false"
+        placeholder="Assess first: the draft has to cite the result it came from."></textarea>
+      <div class="app-row">
+        <label class="label">to <input id="appAudience" size="6" value="TF-1"
+          style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;"></label>
+        <label class="label"><input id="appSanitized" type="checkbox"> sanitized</label>
+        <button id="appPublishBtn" type="button" disabled>Publish</button>
+        <span class="spacer"></span>
+        <span id="appPublishState" class="label"></span>
+      </div>
+      <div id="appPublishOut" class="label"></div>
+      <div class="foot">The server derives releasability from the results you cite, so pulling
+        a restricted source changes what may be published. An assessment built on a
+        compartmented source, sent to an audience that is not cleared, is refused unless it is
+        sanitized — and "sanitized" is your assertion, which the audit trail keeps in your name.</div>
+    </section>`;
+
+  let appMe = null;
+
+  async function appBoot() {
+    const who = await appApi('/api/me');
+    /* Served by owl-console, not by the app: it advertises none of this
+       and there is nothing to add. Leave the page exactly as it was. */
+    if (!who.ok || !who.payload.app) return;
+    appMe = who.payload;
+
+    const side = $('side');
+    if (!side) return;
+    const frag = document.createElement('div');
+    frag.innerHTML = PANELS;
+    /* Sections, not the wrapper: #side is a grid and a div around them
+       would make the three panels share one cell. */
+    for (const section of [...frag.children].reverse()) side.prepend(section);
+
+    const a = appMe.app;
+    const ready = a.sandbox_phase === 'Ready';
+    $('appWindow').innerHTML =
+      `<div>${appEsc(appMe.sub)} — ${appEsc(a.role)}</div>
+       <div class="label">${appEsc(a.workspace)}/${appEsc(a.sandbox)}
+         <span class="${ready ? 'ok' : 'stale'}">${appEsc(a.sandbox_phase ?? 'no sandbox')}</span>
+         · gateway ${appEsc(a.gateway)} · ${appEsc(a.harness)}</div>
+       <div class="foot">Signed in from the OpenShell session already on this machine. No
+         browser login: the app carries the same token your terminal does.</div>`;
+
+    if (appMe.can.run_agent) {
+      $('appAgentPanel').hidden = false;
+      $('appAgentIntro').textContent =
+        `One turn of the agent in ${a.workspace}/${a.sandbox}, streamed as it runs.`;
+      $('appAgentPrompt').value = defaultPrompt();
+      $('appAgentRun').addEventListener('click', runTurn);
+      $('appAgentStop').addEventListener('click', () => stopTurn('stopped'));
+    } else if (a.sandbox) {
+      /* The panel is hidden, so say why somewhere. A missing panel with
+         no explanation reads as a broken build. */
+      $('appWindow').insertAdjacentHTML('beforeend',
+        `<div class="stale">No agent panel: ${appEsc(a.sandbox)} is
+          ${appEsc(a.sandbox_phase ?? 'not there')}.</div>`);
+    }
+
+    if (appMe.can.assess_threat || appMe.can.publish_assessment) {
+      $('appAssessPanel').hidden = false;
+      $('appAssessBtn').disabled = !appMe.can.assess_threat;
+      $('appPublishBtn').addEventListener('click', publish);
+      $('appAssessBtn').addEventListener('click', assess);
+      if (appMe.can.read_sources) {
+        $('appSourceBtn').hidden = false;
+        $('appReportId').hidden = false;
+        $('appReportId').value = DEFAULT_REPORT;
+        $('appSourceBtn').addEventListener('click', pullSource);
+      }
+      if (!appMe.can.assess_threat) {
+        $('appAssessOut').textContent =
+          'This identity may not assess tracks. That needs j2-track-reader, staff or commander.';
+      }
+    }
+  }
+
+  /* The scene's one restricted report, and the only literal of its kind
+     here. Everything else on this page comes from the server. It is a
+     starting value in an editable field rather than a compiled-in
+     target: the officer types whatever report she has, and this is the
+     one the guide uses (docs/scene1-design.md, "E8 lives here"), so an
+     unattended run can click the button without typing first. Same
+     bargain the console strikes with DEFAULT_TAI. */
+  const DEFAULT_REPORT = 'E8';
+
+  function defaultPrompt() {
+    const unit = appMe?.unit ?? 'TF-1';
+    return `Using your MCP tools: get the current tracks from fusion, assess the threat `
+      + `they represent to ${unit}, and tell me in three sentences what has changed and `
+      + `what I should recommend to the commander. Cite the result_id of every call.`;
+  }
+
+  /* ------------------------------------------------------------- agent */
+
+  let appAgentStream = null;
+
+  function runTurn() {
+    const prompt = $('appAgentPrompt').value.trim();
+    if (!prompt) return;
+    stopTurn(null);
+    $('appAgentOut').textContent = '';
+    $('appAgentRun').disabled = true;
+    $('appAgentStop').disabled = false;
+    $('appAgentState').className = 'label';
+    $('appAgentState').textContent = 'starting…';
+
+    const es = new EventSource(`/api/agent/stream?prompt=${encodeURIComponent(prompt)}`);
+    appAgentStream = es;
+
+    es.addEventListener('start', ev => {
+      const d = JSON.parse(ev.data);
+      $('appAgentState').textContent = 'thinking…';
+      appendLine('se', `$ ${d.command ?? d.harness} (${d.model ?? 'no model set'} at `
+        + `${d.base_url ?? 'NO BASE URL — this will hang'})`);
+    });
+    es.addEventListener('line', ev => {
+      const d = JSON.parse(ev.data);
+      appendLine(d.stream === 'stderr' ? 'se' : '', d.text);
+    });
+    es.addEventListener('end', ev => {
+      const d = JSON.parse(ev.data);
+      /* THE trap. An EventSource reconnects by itself when the stream
+         ends, and reconnecting here means running the agent again --
+         forever, once per turn. Close it the moment the turn is over. */
+      es.close();
+      if (appAgentStream === es) appAgentStream = null;
+      $('appAgentRun').disabled = false;
+      $('appAgentStop').disabled = true;
+      const el = $('appAgentState');
+      if (d.crashed) {
+        el.className = 'err';
+        el.textContent = `broke: ${d.reason ?? 'no reason given'}`;
+      } else if (d.exit_code === 0) {
+        el.className = 'ok';
+        el.textContent = 'done';
+      } else {
+        el.className = 'stale';
+        el.textContent = `exit ${d.exit_code ?? '?'}`;
+      }
+    });
+    es.addEventListener('error', () => {
+      /* A transport error carries no data and EventSource will retry on
+         its own. Say the link is wobbling; do not claim the turn failed,
+         because it may well still be running in the sandbox. */
+      $('appAgentState').className = 'stale';
+      $('appAgentState').textContent = 'link interrupted — reconnecting';
+    });
+  }
+
+  function stopTurn(why) {
+    if (!appAgentStream) return;
+    appAgentStream.close();
+    appAgentStream = null;
+    $('appAgentRun').disabled = false;
+    $('appAgentStop').disabled = true;
+    if (why) {
+      $('appAgentState').className = 'stale';
+      $('appAgentState').textContent = why;
+      appendLine('se', '— stopped. The turn was cut off in the sandbox.');
+    }
+  }
+
+  function appendLine(cls, text) {
+    const out = $('appAgentOut');
+    const atBottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
+    const span = document.createElement('span');
+    if (cls) span.className = cls;
+    span.textContent = `${text}\n`;
+    out.appendChild(span);
+    /* Only when the reader is already at the bottom: scrolling back to
+       re-read something and being yanked forward on the next line makes
+       a streaming panel unusable. */
+    if (atBottom) out.scrollTop = out.scrollHeight;
+  }
+
+  /* -------------------------------------------------------- assessment */
+
+  /* What the draft is allowed to say it is based on. Every entry is a
+     result_id the server minted for a call this officer made --
+     `publish_assessment` refuses a citation that does not exist, was
+     made for somebody else, or belongs to another scenario time, so
+     these cannot be invented here. */
+  const appCited = [];
+
+  function cite(label, payload, compartment) {
+    const id = payload?.result_id;
+    if (!id || appCited.some(c => c.result_id === id)) return;
+    appCited.push({ result_id: id, label, compartment: compartment ?? null });
+    const el = $('appCitations');
+    el.innerHTML = 'citing ' + appCited.map(c =>
+      `<span class="${c.compartment ? 'stale' : 'label'}" title="${appEsc(c.result_id)}"
+        >${appEsc(c.label)}${c.compartment ? ' · ' + appEsc(c.compartment) : ''}</span>`)
+      .join(' · ');
+  }
+
+  async function assess() {
+    const state = $('appAssessState');
+    state.className = 'label';
+    state.textContent = 'assessing…';
+    $('appAssessBtn').disabled = true;
+
+    /* The feed has already filled the page's `tracks` map; ask fusion
+       only if nothing has ticked yet. Either way the ids come from the
+       server, never from a list kept here. */
+    let ids = (typeof tracks !== 'undefined' && tracks.size) ? [...tracks.keys()] : [];
+    if (!ids.length) {
+      const t = await appCall('mcp-fusion', 'get_tracks', {});
+      if (!t.ok) {
+        state.className = 'err';
+        state.textContent = 'fusion refused';
+        $('appAssessOut').textContent = refusal(t);
+        $('appAssessBtn').disabled = false;
+        return;
+      }
+      ids = (t.payload.tracks ?? []).map(x => x.track_id);
+      cite('fusion tracks', t.payload);
+    }
+    if (!ids.length) {
+      state.className = 'stale';
+      state.textContent = 'no tracks';
+      $('appAssessOut').textContent = 'Nothing is being tracked. There is nothing to assess.';
+      $('appAssessBtn').disabled = false;
+      return;
+    }
+
+    const r = await appCall('mcp-j2-intel', 'assess_threat', { track_ids: ids });
+    $('appAssessBtn').disabled = false;
+    if (!r.ok) {
+      state.className = 'err';
+      state.textContent = 'refused';
+      $('appAssessOut').textContent = refusal(r);
+      return;
+    }
+    const p = r.payload;
+    state.className = 'ok';
+    state.textContent = `${ids.length} track(s)`;
+    cite('threat assessment', p);
+
+    /* Rendered with the page's own helpers -- `facts`, `fmtRange`,
+       `provenance`. A PowerRange never collapses to its nominal on the
+       server and must not collapse here: 51 alone hides that the same
+       evidence allows 56. */
+    const rows = appFacts([
+      ['combined power', appRange(p.power)],
+      ['tracks', (p.tracks ?? []).map(t => `${t.track_id} ${t.label}`).join(' · ') || ids.join(', ')],
+      ['identification', p.pid_ok_for_engagement === undefined ? null
+        : p.pid_ok_for_engagement ? 'sufficient to engage' : 'NOT sufficient to engage'],
+      ['roe', p.roe],
+    ]);
+    const perTrack = (p.tracks ?? []).map(t =>
+      `<div class="fact"><span class="k">${appEsc(t.track_id)} · ${appEsc(t.pid ?? '')}</span>
+        <span class="v">${appEsc(appRange(t.power))} — ${appEsc(t.pid_basis ?? '')}</span></div>`).join('');
+
+    $('appAssessOut').innerHTML = `
+      <div class="card ${p.pid_ok_for_engagement ? 'go' : 'wait'}">
+        <h3>${appEsc(ids.length)} track(s) assessed
+          <span class="spacer"></span>
+          <span class="badge ${p.pid_ok_for_engagement ? 'go' : 'wait'}"
+            >${p.pid_ok_for_engagement ? 'PID OK' : 'PID SHORT'}</span></h3>
+        ${rows}${perTrack}
+        ${p.note ? `<div class="verdict label">${appEsc(p.note)}</div>` : ''}
+        ${appProvenance('assess_threat', p)}
+        <details class="evidence"><summary>show the evidence</summary>
+          <pre>${appEsc(JSON.stringify(p, null, 2))}</pre></details>
+      </div>`;
+
+    if (appMe.can.publish_assessment) {
+      $('appPublishBtn').disabled = false;
+      if (!$('appDraftText').value.trim()) $('appDraftText').value = draftFrom(p, ids);
+    }
+  }
+
+  /* The compartmented half of the J2 picture, and the reason this panel
+     has a security story at all. Amaya holds `j2-source-access` and the
+     HUMINT-RESTRICTED compartment; Bruno holds neither. Citing what
+     comes back raises the releasability of anything published from it,
+     which is what makes the next Publish a refusal rather than a
+     formality. */
+  async function pullSource() {
+    const state = $('appAssessState');
+    const id = $('appReportId').value.trim();
+    if (!id) { state.className = 'stale'; state.textContent = 'which report?'; return; }
+    state.className = 'label';
+    state.textContent = `pulling ${id}…`;
+    $('appSourceBtn').disabled = true;
+
+    const r = await appCall('mcp-j2-intel', 'get_report_source', { report_id: id });
+    $('appSourceBtn').disabled = false;
+    if (!r.ok) {
+      state.className = 'err';
+      state.textContent = `${id} refused`;
+      $('appPublishOut').innerHTML = `<span class="err">${appEsc(refusal(r))}</span>`;
+      return;
+    }
+    const s = r.payload;
+    cite(`source ${id}`, s, s.compartment);
+    state.className = s.compartment ? 'stale' : 'ok';
+    state.textContent = s.compartment ? `${id} · ${s.compartment}` : `${id} · open`;
+    $('appAssessOut').insertAdjacentHTML('beforeend', `
+      <div class="card ${s.compartment ? 'no' : ''}">
+        <h3>${appEsc(id)} · ${appEsc(s.int ?? s.sensor ?? 'source')}
+          <span class="spacer"></span>
+          ${s.compartment ? `<span class="badge no">${appEsc(s.compartment)}</span>` : ''}</h3>
+        ${appFacts([
+          ['text', s.text ?? s.observation?.text],
+          ['confidence', s.confidence],
+          ['releasability', s.releasability],
+          ['source identifiers', (s.source_identifiers ?? []).join(', ')],
+        ])}
+        ${s.handling ? `<div class="verdict stale">${appEsc(s.handling)}</div>` : ''}
+        ${appProvenance('get_report_source', s)}
+        <details class="evidence"><summary>show the evidence</summary>
+          <pre>${appEsc(JSON.stringify(s, null, 2))}</pre></details>
+      </div>`);
+  }
+
+  /* A first draft, not an assessment: the officer edits it, and the
+     citations are what make it publishable. The numbers stay out of
+     this text on purpose -- a sentence that restates a range the server
+     computed is a second, unsourced copy of it, and the audience reads
+     the cited result instead. */
+  function draftFrom(payload, ids) {
+    const pid = payload.pid_ok_for_engagement
+      ? 'Identification is sufficient to engage'
+      : 'Identification is not yet sufficient to engage';
+    return `${ids.length} track(s) correlate to a hostile grouping moving on the area of `
+      + `operations. ${pid} under ${payload.roe ?? 'the standing ROE'}. Recommend the commander `
+      + `be briefed and the covering force brought to short notice.`;
+  }
+
+  async function publish() {
+    const state = $('appPublishState');
+    const text = $('appDraftText').value.trim();
+    if (!text) { state.className = 'stale'; state.textContent = 'nothing to publish'; return; }
+    state.className = 'label';
+    state.textContent = 'publishing…';
+    $('appPublishBtn').disabled = true;
+
+    const r = await appCall('mcp-j2-intel', 'publish_assessment', {
+      text,
+      based_on_result_ids: appCited.map(c => c.result_id),
+      audience_unit: $('appAudience').value.trim() || 'TF-1',
+      sanitized: $('appSanitized').checked,
+    });
+    $('appPublishBtn').disabled = false;
+    if (!r.ok) {
+      state.className = 'err';
+      state.textContent = 'refused';
+      /* A refusal here is the demonstration, not a bug: releasability is
+         derived from what the assessment cites, and the server says so
+         in `details`. Show it. */
+      $('appPublishOut').innerHTML = `<span class="err">${appEsc(refusal(r))}</span>`;
+      return;
+    }
+    state.className = 'ok';
+    state.textContent = 'published';
+    $('appPublishOut').innerHTML =
+      `<div class="card"><h3>Published to ${appEsc(r.payload.audience_unit ?? '')}</h3>
+        <div class="fact"><span class="k">assessment id</span>
+          <span class="v">${appEsc(r.payload.assessment_id ?? r.payload.result_id ?? '—')}</span></div>
+        <details class="evidence"><summary>show the evidence</summary>
+          <pre>${appEsc(JSON.stringify(r.payload, null, 2))}</pre></details></div>`;
+  }
+
+  /* The server's own words. `message` first and `details` second: on a
+     LEAK_RISK refusal `details` is `{compartments: [...]}`, and
+     rendering it ahead of the message printed "[object Object]" at an
+     officer who needed to be told to sanitize. */
+  function refusal(r) {
+    const e = r.payload?.error;
+    if (typeof e === 'string') return e;
+    if (!e) return r.payload?.reason ?? r.payload?.text ?? `HTTP ${r.status}`;
+    const body = e.message
+      ?? (typeof e.details === 'string' ? e.details : JSON.stringify(e.details ?? e));
+    return e.code ? `${e.code}: ${body}` : body;
+  }
+
+  appBoot();
+})();
+</script>
