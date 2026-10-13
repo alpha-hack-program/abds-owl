@@ -77,9 +77,9 @@ here is the index:
 | `openshell` has no Intel-macOS build | build from source; [RUN-THE-DEMO](docs/RUN-THE-DEMO.md#getting-the-openshell-cli) |
 | A new crate needs a line in `Containerfile` *and* `build-images.sh`, or it fails only in the image | `crates/owl-core/tests/packaging.rs` guards both |
 | Two MQTT clients sharing a client id evict each other, silently | `feed.rs`, and `Recreate` on the generator |
-| A sandbox's supervisor stops publishing DNS mappings after ~500, and then **nothing in that sandbox ever resolves again** | below |
+| A sandbox stops working after a few thousand execs, and the symptom looks exactly like the `ddil` switch | below |
 
-### The DNS limit, and how to get a sandbox back
+### Execs are a consumable, and a spent sandbox looks like DDIL
 
 Symptom: every call out of one sandbox fails with
 
@@ -87,42 +87,71 @@ Symptom: every call out of one sandbox fails with
 curl: (6) Could not resolve host: mcp-fusion.owl.svc.cluster.local
 ```
 
-100% of the time, while another sandbox is fine. It reads as cluster
-DNS and it is not. Each name a sandbox resolves is republished as a
-synthetic address by its supervisor, and the supervisor stops doing
-it after about five hundred:
+100% of the time, while another sandbox is fine and the pod still
+reports `Ready`. It reads as cluster DNS. It is not — and it reads
+even more like `switch-ddil.sh`, because **degradation in this demo
+is implemented as DNS removal**: take a host out of the sandbox
+policy and the name stops resolving. A spent sandbox is
+indistinguishable from the ddil switch being on for all six servers
+at once, which is how this was misdiagnosed twice.
 
-```bash
-oc -n owl logs os-supervisor-<uuid> | grep -c 'CONFIG:PUBLISHED.*DNS'
-oc -n owl logs os-supervisor-<uuid> | grep 'CONFIG:PUBLISHED.*DNS' | tail -1
-```
+**The cap is on execs, not on names.** OpenShell v0.1.0 through
+**v0.1.2 — which is what this cluster runs** — retains every admitted
+exec request id for the life of the sandbox boundary and rejects new
+work after 4,096. Completed processes do not free a slot. Upstream
+[NVIDIA/OpenShell#4103](https://github.com/NVIDIA/OpenShell/issues/4103),
+fixed by
+[#4105](https://github.com/NVIDIA/OpenShell/pull/4105) ("replace
+lifetime exec cap with retry deadlines"), which shipped in **v0.1.3**
+on 2026-10-09. There is no knob: the fix is the upgrade.
 
-Measured 2026-10-13 on two sandboxes four days apart in age: bruno
-stopped at 502 publications, amaya at 526, six minutes apart. There
-is no error line — publication simply ceases.
+So count execs, because everything here is paid for in them:
 
-**Recovery, about two minutes, and it keeps `/sandbox`, the uploads
-and the OpenShell registration:**
+| | execs |
+|---|---|
+| one agent turn (`claude -p …`) | **1** |
+| one MCP tool call from the app | **2** — initialize, then the call |
+| the SSE feed | 1 per 300s generation |
+| a visible app window, idle | ~0.7 a minute, since `pollInterval` |
+
+A window polling at the old 15s/30s was 6 execs a minute, or 4,096 in
+about eleven hours. The feed's old flat one-second reconnect was one a
+second — the whole budget in **68 minutes**, which is what happened on
+2026-10-13.
+
+**What is NOT the problem,** having cost an hour to get wrong: the
+supervisor republishing a DNS mapping it already has. Each publication
+carries a new `mapping_id` for an unchanged name and synthetic
+address, which looks like a leak and is specified behaviour — policy
+DNS mappings expire (30s) and a re-resolution publishes a replacement,
+with "an opaque mapping ID and generation distinct from policy
+generation"
+([#2712](https://github.com/NVIDIA/OpenShell/issues/2712)). Counting
+`CONFIG:PUBLISHED` tells you how busy a sandbox has been, not how much
+life it has left.
+
+**Recovery, about two minutes, keeping `/sandbox`, the uploads and the
+OpenShell registration:**
 
 ```bash
 oc -n owl delete pod os-supervisor-<uuid>            # suspends the sandbox
 scripts/persona.sh amaya -- openshell sandbox start amaya-tf1 --workspace amaya
 ```
 
-The name is positional; `-n` is not accepted by `start`. Deleting
-only the supervisor takes the sandbox pod with it and leaves the
-`Sandbox` CR in `SandboxSuspended` — that is expected, and `start`
-brings both back with the same UUIDs. Recreating the sandbox also
-works and is what was done on 2026-10-11, but it costs a
-re-provision.
+The name is positional; `-n` is not accepted by `start`. Deleting only
+the supervisor takes the sandbox pod with it and leaves the `Sandbox`
+CR in `SandboxSuspended` — expected, and `start` brings both back with
+the same UUIDs.
 
-**Do not spend the budget.** Every exec that resolves a name costs
-publications, so anything that retries in a tight loop is a sandbox
-with hours to live. `owl-app-router`'s feed relay was exactly that --
-a flat one-second reconnect, which on a broken link is one exec per
-second per window, for ever. See `FEED_RETRY_MIN` in `mcp.rs`; it
-backs off to 30s now, and a healthy feed is one exec per five
-minutes.
+Related upstream faults in the same subsystem, all worth recognising
+because they present as "sandbox is Ready and nothing works":
+[#3642](https://github.com/NVIDIA/OpenShell/pull/3642) (stalled relays
+exhaust the shared HTTP/2 connection window and DNS answers stop —
+merged before v0.1.2, so we have it),
+[#4319](https://github.com/NVIDIA/OpenShell/issues/4319) (FD
+exhaustion preparing the Landlock baseline, fixed 2026-10-09),
+[#3577](https://github.com/NVIDIA/OpenShell/issues/3577) (an unlisted
+hostname kills the policy boundary; still open).
 
 ## Do not break these
 
