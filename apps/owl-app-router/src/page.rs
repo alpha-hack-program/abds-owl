@@ -93,6 +93,26 @@ mod tests {
         }
     }
 
+    /// The app's panels are placed against the console's own, not
+    /// piled on top of them.
+    ///
+    /// All three used to be prepended, which pushed Alerts -- the one
+    /// panel whose job is to interrupt -- off the top of the window.
+    /// The anchor is an id in a file this crate does not edit, so if
+    /// it ever goes, say so here: the fallback is the old behaviour
+    /// and the symptom is cosmetic enough to ship by accident.
+    #[test]
+    fn the_assessment_panel_is_placed_under_the_alerts_it_answers() {
+        assert!(
+            CONSOLE_PAGE.contains(r#"<section id="alertsPanel">"#),
+            "the anchor the app places its assessment panel against is gone"
+        );
+        assert!(APP_PANELS.contains("alertsPanel"));
+        // And the free-text box is last, because it is for what there
+        // is no button for.
+        assert!(APP_PANELS.contains("side.append(frag.querySelector('#appAgentPanel'))"));
+    }
+
     /// The agent's answer is markdown **a model wrote**, rendered into
     /// the operator's window as HTML. Every path through the renderer
     /// escapes before it inserts markup; a path that did not would let

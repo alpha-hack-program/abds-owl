@@ -63,9 +63,14 @@
       Now "What is out there, and what should I tell the commander
       about TF-1?" -- the rest was already in the agent's standing
       orders, baked into the image at /sandbox/AGENTS.md.
-    - [] There's a button to hide this "Assess the threat" which I would separate and pull up under ALERTS. The agent area should be down for those commands we don't have pre-defined
-  - [] I don't understand "Pull source [E8]" Then => To [TF-1]  Sanitized... how do I use this?
-  - [] ALERTS should be up to be seen clearly
+    - [x] There's a button to hide this "Assess the threat" which I would separate and pull up under ALERTS. The agent area should be down for those commands we don't have pre-defined
+      Assessment now sits directly under Alerts; the agent box and
+      "This window" are last. The app was prepending all three.
+  - [x] I don't understand "Pull source [E8]" Then => To [TF-1]  Sanitized... how do I use this?
+    Four numbered steps now, each saying what it costs: assess, read
+    the restricted report (optional, and the one that changes what may
+    be published), write it, publish to an audience.
+  - [x] ALERTS should be up to be seen clearly
   - [] Grid doesn't cover the whole map
   - [] it would be great to see level curves
   - [] Blast areas from anything with a artillery gun to our assets would be great to generate alerts?

@@ -30,8 +30,21 @@
      through it in order. This replaced a <pre> of the harness's raw
      stdout: markdown source and a shell-prompt banner, shown to a J2
      officer, arriving all at once when the turn was already over. */
-  #appAgentPanel h2 { display: flex; align-items: baseline; gap: .5rem; }
-  #appAgentPanel h2 .spacer { flex: 1; }
+  #appAgentPanel h2, #appAssessPanel h2 { display: flex; align-items: baseline; gap: .5rem; }
+  #appAgentPanel h2 .spacer, #appAssessPanel h2 .spacer { flex: 1; }
+
+  /* ---- the assessment, as four steps ---------------------------------
+     It was four unlabelled rows of controls, and "Pull source [E8]"
+     next to "to [TF-1] [ ] sanitized" is unreadable unless you already
+     know the scene: the operator's note was "how do I use this?". The
+     numbers do the explaining, and each step says what it costs. */
+  .app-step { display: grid; grid-template-columns: 1.3rem 1fr; gap: .4rem;
+              align-items: start; margin: .5rem 0; }
+  .app-no {
+    font-size: 11px; color: var(--dim); border: 1px solid var(--line);
+    border-radius: 50%; width: 1.3rem; height: 1.3rem; line-height: 1.2rem;
+    text-align: center;
+  }
   #appAgentTurn { max-height: 26rem; overflow-y: auto; }
   #appAgentTurn:empty::before { content: "Nothing yet."; color: var(--dim); }
   .app-md { font-size: 13px; }
@@ -142,33 +155,61 @@
     </section>
 
     <section id="appAssessPanel" hidden>
-      <h2>Assessment</h2>
-      <div class="label">What the tracks add up to, and what to tell the task force.</div>
-      <div class="app-row">
-        <button id="appAssessBtn" type="button">Assess the threat</button>
-        <button id="appSourceBtn" type="button" hidden>Pull source</button>
-        <input id="appReportId" size="3" hidden aria-label="report id"
-          style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;">
-        <span class="spacer"></span>
-        <span id="appAssessState" class="label"></span>
+      <h2>Assessment <span class="spacer"></span>
+        <span id="appAssessState" class="label"></span></h2>
+
+      <div class="app-step">
+        <span class="app-no">1</span>
+        <div>
+          <button id="appAssessBtn" type="button">Assess the threat</button>
+          <div class="foot">What the tracks on the map add up to. The server does the
+            arithmetic and stamps the answer with a result id; everything below cites it.</div>
+        </div>
       </div>
       <div id="appAssessOut" class="label">Not assessed yet.</div>
-      <div id="appCitations" class="label"></div>
-      <textarea id="appDraftText" rows="4" spellcheck="false"
-        placeholder="Assess first: the draft has to cite the result it came from."></textarea>
-      <div class="app-row">
-        <label class="label">to <input id="appAudience" size="6" value="TF-1"
-          style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;"></label>
-        <label class="label"><input id="appSanitized" type="checkbox"> sanitized</label>
-        <button id="appPublishBtn" type="button" disabled>Publish</button>
-        <span class="spacer"></span>
-        <span id="appPublishState" class="label"></span>
+
+      <div class="app-step" id="appSourceStep" hidden>
+        <span class="app-no">2</span>
+        <div>
+          <button id="appSourceBtn" type="button">Read restricted report</button>
+          <input id="appReportId" size="4" aria-label="report id"
+            style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;">
+          <div class="foot">Optional, and the interesting one. You hold
+            <span class="stale">HUMINT-RESTRICTED</span>; the commander does not. Reading this
+            report and citing it raises what your draft is classified as — which is what makes
+            step 4 refuse unless you sanitize.</div>
+        </div>
+      </div>
+
+      <div class="app-step">
+        <span class="app-no">3</span>
+        <div>
+          <div class="label">Write it, in your own words</div>
+          <textarea id="appDraftText" rows="4" spellcheck="false"
+            placeholder="Assess first: the draft has to cite the result it came from."></textarea>
+          <div id="appCitations" class="foot"></div>
+        </div>
+      </div>
+
+      <div class="app-step">
+        <span class="app-no">4</span>
+        <div>
+          <div class="app-row">
+            <button id="appPublishBtn" type="button" disabled>Publish</button>
+            <label class="label">to <input id="appAudience" size="6" value="TF-1"
+              style="font:inherit;font-size:12px;color:var(--text);background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:.2rem .3rem;"></label>
+            <label class="label" title="The text carries the judgement without the source."
+              ><input id="appSanitized" type="checkbox"> sanitized</label>
+            <span class="spacer"></span>
+            <span id="appPublishState" class="label"></span>
+          </div>
+          <div class="foot">The server derives releasability from what you cited, not from what
+            you typed: an assessment built on a compartmented source and sent to an audience
+            that is not cleared is refused. "Sanitized" is your assertion that the text carries
+            the judgement without the source, and the audit trail keeps it in your name.</div>
+        </div>
       </div>
       <div id="appPublishOut" class="label"></div>
-      <div class="foot">The server derives releasability from the results you cite, so pulling
-        a restricted source changes what may be published. An assessment built on a
-        compartmented source, sent to an audience that is not cleared, is refused unless it is
-        sanitized — and "sanitized" is your assertion, which the audit trail keeps in your name.</div>
     </section>`;
 
   let appMe = null;
@@ -185,8 +226,27 @@
     const frag = document.createElement('div');
     frag.innerHTML = PANELS;
     /* Sections, not the wrapper: #side is a grid and a div around them
-       would make the three panels share one cell. */
-    for (const section of [...frag.children].reverse()) side.prepend(section);
+       would make the three panels share one cell.
+
+       WHERE EACH ONE GOES, and it is not "all at the top", which is
+       what this did. Three appended panels above Alerts pushed the one
+       thing in the column that is meant to interrupt the officer off
+       the top of a 940px window.
+
+       - Assessment sits directly under Alerts. It is the response to
+         an alert: read it, assess it, tell the commander. Putting the
+         canned "Assess the threat" button where the alert is read is
+         the whole of the operator's note about it.
+       - The agent box goes last. It is for what we have no button for,
+         and a free-text prompt is not where anyone should start.
+       - This window is reference: read once, then never again. */
+    const appAlerts = $('alertsPanel');
+    const after = (anchor, node) => anchor
+      ? anchor.insertAdjacentElement('afterend', node)
+      : side.prepend(node);
+    after(appAlerts, frag.querySelector('#appAssessPanel'));
+    side.append(frag.querySelector('#appAgentPanel'));
+    side.append(frag.querySelector('#appWindowPanel'));
 
     const a = appMe.app;
     const ready = a.sandbox_phase === 'Ready';
@@ -219,8 +279,7 @@
       $('appPublishBtn').addEventListener('click', publish);
       $('appAssessBtn').addEventListener('click', assess);
       if (appMe.can.read_sources) {
-        $('appSourceBtn').hidden = false;
-        $('appReportId').hidden = false;
+        $('appSourceStep').hidden = false;
         $('appReportId').value = DEFAULT_REPORT;
         $('appSourceBtn').addEventListener('click', pullSource);
       }

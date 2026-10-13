@@ -171,7 +171,12 @@
   </section>
 
   <div id="side">
-    <section>
+    <!-- First, and it has an id so it stays first. The desktop app
+         appends panels of its own to this column and used to put all
+         of them above this one, which pushed the alerts off the top of
+         a 940px window -- the one thing in the column that is supposed
+         to interrupt whatever the officer was doing. -->
+    <section id="alertsPanel">
       <h2>Alerts</h2>
       <div id="alerts" class="label">none</div>
     </section>
