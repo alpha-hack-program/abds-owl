@@ -564,22 +564,100 @@ render_mcp_config() {
   } > "${out}"
 }
 
-# Substitute the real token into an uploaded MCP config, with retries.
+# The `--allowed-tools` value for a set of MCP servers.
+#
+# Claude Code's permission prompt has nobody to answer it under `-p`, so
+# an unlisted tool is simply DENIED -- the model reports "the permission
+# request to use mcp__fusion__get_tracks was denied", which reads like a
+# server refusing and is not.
+#
+# Server-level prefixes, not individual tools: the tool list is the MCP
+# server's to publish, and a hand-copied list here would refuse whatever
+# somebody added yesterday. The narrow thing being asserted is WHICH
+# SERVERS, which is the same thing the config, the policy's egress
+# allow-list and the realm roles each say in their own way.
+#
+# Deliberately NOT --permission-mode bypassPermissions, which upstream's
+# equivalent uses. That would also auto-approve Bash, Write and Edit.
+# This demo's whole argument is that authority is checked server-side;
+# handing the agent blanket local approval to make the demo work would
+# be arguing the opposite in the implementation.
+#
+# The keys must match what render_mcp_config writes, which is the server
+# name with `mcp-` stripped -- so `mcp-j2-intel` becomes `j2-intel` and
+# the tool prefix is `mcp__j2-intel`.
+mcp_allowed_tools() {
+  local server out=""
+  for server in "$@"; do
+    [[ -z "${out}" ]] || out+=","
+    out+="mcp__${server#mcp-}"
+  done
+  printf '%s' "${out}"
+}
+
+# Substitute the credential placeholder into an uploaded MCP config.
 #
 # A `sandbox exec` immediately after `sandbox create` has been observed to
 # silently no-op on a cold connection, and neither command has a --wait. So
-# verify the substitution took rather than assuming it.
+# verify rather than assume.
+#
+# WHAT IT VERIFIES MATTERS, and the first version got it wrong.
+#
+# It used to sed `__OWL_ACCESS_TOKEN__` and then check the marker was
+# gone. On a RE-RUN against an existing sandbox that check always passes
+# and proves nothing: `sandbox create --upload` is a no-op when the
+# sandbox exists, so the file still holds the PREVIOUS run's placeholder,
+# the marker is long gone, sed matches nothing and grep finds nothing.
+# The function reported success on a stale file.
+#
+# Stale matters because the placeholder is per ATTACHMENT, not per
+# provider: `provider profile update` -- which profile_apply runs on
+# every scripts/05 and scripts/09 -- rotates the attachment and mints a
+# new random component. The baked file then names a credential that no
+# longer exists and every MCP call dies with
+#
+#   DENIED [policy:_provider_owl_<who> engine:credential-binding]
+#          [reason:credential_unavailable]
+#
+# Observed live: the file held ...sf921037... while the sandbox's own
+# OWL_ACCESS_TOKEN was ...s179bedd.... This is the documented 0.1.2
+# gotcha -- see openshell-demos/docs/openshell-0.1.2-upgrade.md, "provider
+# profile update invalidates a baked MCP config" -- and the upstream
+# script this was lifted from has the same flaw.
+#
+# So: rewrite ANY placeholder, not just the marker, and verify against
+# the live value. That makes the function idempotent and self-healing.
 substitute_token() {
   local sandbox="$1" workspace="$2" path="$3"
-  local remaining attempt
+  local live baked attempt
   for attempt in 1 2 3; do
+    # Built with the sed expression SINGLE-quoted so $OWL_ACCESS_TOKEN
+    # reaches the sandbox unexpanded and its own bash expands it. The
+    # first attempt nested '"$VAR"' inside a double-quoted outer string;
+    # it ran, exited 0, and substituted nothing -- which the old
+    # marker-grep check then reported as success. The upstream script
+    # this came from quotes it this way for the same reason.
+    local script
+    script='sed -i -e "s|__OWL_ACCESS_TOKEN__|$OWL_ACCESS_TOKEN|g"'
+    script+=' -e "s|openshell:resolve:env:[A-Za-z0-9_]*|$OWL_ACCESS_TOKEN|g" '"${path}"
     openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
-      bash -c "sed -i 's|__OWL_ACCESS_TOKEN__|'\"\$OWL_ACCESS_TOKEN\"'|g' ${path}" || true
-    remaining="$(openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
-      grep -o __OWL_ACCESS_TOKEN__ "${path}" 2>/dev/null || true)"
-    [[ -z "${remaining}" ]] && return 0
-    warn "token substitution did not take (attempt ${attempt}/3, the post-create cold-connection race) -- retrying"
+      bash -c "${script}" || true
+
+    # Compare, rather than look for the marker. The only question that
+    # matters is whether the file names the credential this sandbox
+    # actually has.
+    live="$(openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
+      printenv OWL_ACCESS_TOKEN 2>/dev/null | tr -d '\r\n' || true)"
+    baked="$(openshell sandbox exec -n "${sandbox}" --workspace "${workspace}" -- \
+      grep -o 'openshell:resolve:env:[A-Za-z0-9_]*' "${path}" 2>/dev/null \
+      | head -1 | tr -d '\r\n' || true)"
+    if [[ -n "${live}" && "${baked}" == "${live}" ]]; then
+      return 0
+    fi
+    warn "MCP config still names a different credential than the sandbox has (attempt ${attempt}/3) -- retrying"
     sleep 2
   done
-  die "could not substitute the access token into ${path} on ${sandbox}"
+  die "could not put this sandbox's own credential into ${path} on ${sandbox}.
+  The placeholder is per attachment, and \`provider profile update\` rotates it.
+  Delete the sandbox and re-provision if this persists."
 }

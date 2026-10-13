@@ -180,6 +180,47 @@ case "${1:-whoami}" in
     resolve_agent plain
     agent_env
     [[ "${AGENT_RECIPE}" == "codex" ]] && binary=codex || binary=claude
+
+    # THE AGENT HAS NO TOOLS WITHOUT THIS.
+    #
+    # scripts/05 uploads the MCP config to /sandbox/.claude/mcp-servers.json,
+    # and Claude Code does not read that path: its own config is
+    # ~/.claude.json (present in the sandbox, and carrying no mcpServers),
+    # or a project .mcp.json (absent), or an explicit --mcp-config.
+    #
+    # So every human persona has been running an agent with no servers
+    # connected. Asked to call one it answers "the six MCP servers in my
+    # instructions aren't connected here" -- and worse, sometimes guesses
+    # tool names off the standing orders in AGENTS.md instead, which reads
+    # like a model being unhelpful rather than a harness being
+    # misconfigured. SENTINEL was never affected: its runner passes the
+    # flag (crates/owl-sentinel-runner/src/main.rs).
+    #
+    # --strict-mcp-config: use ONLY this file. Without it Claude Code also
+    # merges whatever it finds in its own config, so a stray server in a
+    # developer's ~/.claude.json would silently widen the tool surface of
+    # an identity whose whole point is a narrow one.
+    #
+    # --allowed-tools as well, or the tools load and are then refused:
+    # Claude Code's permission prompt has nobody to answer it under -p,
+    # so the model reports "the permission request to use
+    # mcp__fusion__get_tracks was denied" -- which reads like the server
+    # refusing and is not. SENTINEL's runner has always passed it.
+    #
+    # The six are the servers scripts/05 renders into the config. They
+    # are listed here rather than read from the sandbox because
+    # --allowed-tools is an argument, not something the sandbox can
+    # supply, and because an identity's tool surface is worth stating
+    # where a reader can see it.
+    MCP_ARGS=()
+    if [[ "${AGENT_RECIPE}" != "codex" ]]; then
+      MCP_ARGS=(
+        --mcp-config /sandbox/.claude/mcp-servers.json
+        --strict-mcp-config
+        --allowed-tools "$(mcp_allowed_tools mcp-fusion mcp-j2-intel mcp-j3-ops \
+                                             mcp-j4-logistics mcp-maneuver mcp-fires)"
+      )
+    fi
     shift
     say "${PERSONA}'s agent (${binary}) in ${OWL_SANDBOX} against ${AGENT_BASE_URL:-the vendor default}"
     # With a prompt, run it once and exit; without, open a session.
@@ -190,10 +231,11 @@ case "${1:-whoami}" in
     # can only be demonstrated by typing is one nobody re-tests.
     if [[ $# -gt 0 ]]; then
       exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" \
-        --no-login-shell "${AGENT_ENV[@]}" -- "${binary}" -p "$*"
+        --no-login-shell "${AGENT_ENV[@]}" -- "${binary}" \
+        "${MCP_ARGS[@]}" -p "$*"
     fi
     exec openshell sandbox exec -n "${OWL_SANDBOX}" --workspace "${OWL_WORKSPACE}" \
-      "${AGENT_ENV[@]}" -- "${binary}"
+      "${AGENT_ENV[@]}" -- "${binary}" "${MCP_ARGS[@]}"
     ;;
 
   run)
