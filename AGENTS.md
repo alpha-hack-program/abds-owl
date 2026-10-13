@@ -77,6 +77,52 @@ here is the index:
 | `openshell` has no Intel-macOS build | build from source; [RUN-THE-DEMO](docs/RUN-THE-DEMO.md#getting-the-openshell-cli) |
 | A new crate needs a line in `Containerfile` *and* `build-images.sh`, or it fails only in the image | `crates/owl-core/tests/packaging.rs` guards both |
 | Two MQTT clients sharing a client id evict each other, silently | `feed.rs`, and `Recreate` on the generator |
+| A sandbox's supervisor stops publishing DNS mappings after ~500, and then **nothing in that sandbox ever resolves again** | below |
+
+### The DNS limit, and how to get a sandbox back
+
+Symptom: every call out of one sandbox fails with
+
+```text
+curl: (6) Could not resolve host: mcp-fusion.owl.svc.cluster.local
+```
+
+100% of the time, while another sandbox is fine. It reads as cluster
+DNS and it is not. Each name a sandbox resolves is republished as a
+synthetic address by its supervisor, and the supervisor stops doing
+it after about five hundred:
+
+```bash
+oc -n owl logs os-supervisor-<uuid> | grep -c 'CONFIG:PUBLISHED.*DNS'
+oc -n owl logs os-supervisor-<uuid> | grep 'CONFIG:PUBLISHED.*DNS' | tail -1
+```
+
+Measured 2026-10-13 on two sandboxes four days apart in age: bruno
+stopped at 502 publications, amaya at 526, six minutes apart. There
+is no error line — publication simply ceases.
+
+**Recovery, about two minutes, and it keeps `/sandbox`, the uploads
+and the OpenShell registration:**
+
+```bash
+oc -n owl delete pod os-supervisor-<uuid>            # suspends the sandbox
+scripts/persona.sh amaya -- openshell sandbox start amaya-tf1 --workspace amaya
+```
+
+The name is positional; `-n` is not accepted by `start`. Deleting
+only the supervisor takes the sandbox pod with it and leaves the
+`Sandbox` CR in `SandboxSuspended` — that is expected, and `start`
+brings both back with the same UUIDs. Recreating the sandbox also
+works and is what was done on 2026-10-11, but it costs a
+re-provision.
+
+**Do not spend the budget.** Every exec that resolves a name costs
+publications, so anything that retries in a tight loop is a sandbox
+with hours to live. `owl-app-router`'s feed relay was exactly that --
+a flat one-second reconnect, which on a broken link is one exec per
+second per window, for ever. See `FEED_RETRY_MIN` in `mcp.rs`; it
+backs off to 30s now, and a healthy feed is one exec per five
+minutes.
 
 ## Do not break these
 
