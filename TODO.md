@@ -44,10 +44,27 @@
       GPUI half still open.
 - [] Cosmetic chang in owl-console, the map should match the height of the screen so no need to scroll the page. Moving the map it's also required as well as zoom in/out.
 - [] Diagram that explains how SPIFFE works, step by step in Sentinel. Fix docs/SPIFFE.md to match reality
-
+- OWL App
+  - [] At Compare Target Areas => TAI-1 + TAI-2 it's too long. To make it look coherent put TAI-X in one line and the verdict [GO], [NOT IN TIME], etc. in the next one.
+  - [] In the Your agent" area  
+    - [] "Run turn" sounds a bit strange => Send. 
+    - [] MD in answer is not rendered and looks odd.
+    - [] It doesn't stream the response although it claims so. 
+    - [] Showing this "$ claude (deepseek-flash-anthropic at https://maas.apps.ocp.sandbox341.opentlc.com)
+  "deepseek-flash-anthropic" ..." it's weird. Show only the answer.
+    - [] This prompt: "Using your MCP tools: get the current tracks from fusion, assess the threat they represent to TF-1, and tell me in three sentences what has changed and what I should recommend to the commander. Cite the result_id of every call." It's not something a human would write. There's a button to hide this "Assess the threat" which I would separate and pull up under ALERTS. The agent area should be down for those commands we don't have pre-defined
+  - [] I don't understand "Pull source [E8]" Then => To [TF-1]  Sanitized... how do I use this?
+  - [] ALERTS should be up to be seen clearly
+  - [] Grid doesn't cover the whole map
+  - [] it would be great to see level curves
+  - [] Blast areas from anything with a artillery gun to our assets would be great to generate alerts?
+  - This "scripts/owl-app.sh window amaya" has a slow start, how can we fix it?
  # Questions
 
 - How is the identity or Sentinel composed in the SPIRE URI? Does it survive a sandbox deletion? Is it based on the sandbox name?
+
+- How does owl-app talk to the router? how do mcp calls land in the mcp server?
+- we should be using MCP gateway, are we?
 
 - CA for SPIRE, is this fixed so that if we run this guide from scratch the SPIRE related certs are automatically rotated?
 
