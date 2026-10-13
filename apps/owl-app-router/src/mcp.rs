@@ -13,9 +13,10 @@
 //!
 //! So the sandbox makes the call. It sits in the namespace, it can
 //! resolve `mcp-fusion.owl.svc.cluster.local`, and the app already
-//! drives it. That costs an exec per tool call -- roughly a second --
-//! which the page absorbs because it was already making four MCP calls
-//! over the network at boot.
+//! drives it. That costs two execs per tool call -- 0.41 to 0.44s
+//! measured end to end through `/api/call`, against the one exec and
+//! ~0.27s the shell-script form took -- which the page absorbs because
+//! it was already making four MCP calls over the network at boot.
 //!
 //! WHICH TOKEN
 //!
@@ -32,7 +33,7 @@
 //! as an argument. Arguments are visible to anything else in that
 //! sandbox through `ps`, and the gateway logs the command line.
 //!
-//! WHY A SHELL SCRIPT AND NOT A LIBRARY
+//! WHY NOT A LIBRARY
 //!
 //! OWL's MCP servers are STATEFUL: a bare `tools/call` is answered
 //! "Unexpected message, expect initialize request". Every call is
@@ -42,6 +43,83 @@
 //! session is pinned to the pod that issued it. `mcp_tool_call` in
 //! `scripts/lib-owl.sh` is the same handshake and the source of this
 //! one.
+//!
+//! NEVER `bash -c` IN HERE -- AND WHY, WHICH IS NOT THE OBVIOUS REASON
+//!
+//! The obvious way to run four round trips in one exec is a shell
+//! script, and that is what this module did. It produced, for amaya and
+//! bruno but never for admin, a stream of
+//!
+//! ```text
+//! curl: (6) Could not resolve host: mcp-fusion.owl.svc.cluster.local
+//! ```
+//!
+//! which reads like cluster DNS being down and is not.
+//!
+//! The tempting explanation is the policy. A staff sandbox's
+//! `policies/templates/policy.yaml` grants the per-server network
+//! groups to `/usr/bin/curl` and `/usr/local/bin/claude`, and adds
+//! `/bin/bash` and `/usr/bin/jq` only under `$isAdmin`; OpenShell runs
+//! with `require_binary_identity: true`. That reads as "a curl under
+//! bash is attributed to bash and denied", and it is wrong. Measured in
+//! bruno's sandbox, which no other client was using: `bash -c 'curl
+//! ...'` reached the server three times out of three, and the
+//! supervisor logged all three as
+//!
+//! ```text
+//! NET:OPEN ALLOWED /usr/bin/curl(0) -> mcp-fusion...:8000 [policy:_provider_owl_bruno]
+//! ```
+//!
+//! The supervisor attributes a connection to the process that opens it,
+//! not to that process's parent. So bash was never what was being
+//! denied, and adding `/bin/bash` to the policy would have bought
+//! nothing except the loss of the surface `require_binary_identity`
+//! closes -- which is the argument this whole demo makes.
+//!
+//! WHAT IS ACTUALLY FAILING: THE DNS RACE, AND HOW THIS SHAPE AVOIDS IT
+//!
+//! Every name a sandbox resolves is intercepted and republished as a
+//! synthetic address -- `CONFIG:PUBLISHED Policy DNS mapped
+//! mcp-fusion... synthetic=198.18.0.3` -- and each republication bumps
+//! the sandbox's policy generation. Work that was admitted under the
+//! previous one is then dropped: `NET:OPEN DENIED ... L7 tunnel closed
+//! before inspection because policy changed: policy generation is
+//! stale`. The lookups that lose that race come back as "could not
+//! resolve host".
+//!
+//! So the failure rate is a function of HOW MANY LOOKUPS THE SANDBOX IS
+//! DOING AT ONCE, and it is invisible until something else is using the
+//! sandbox. Measured with one identical bare curl, repeated:
+//!
+//!   bruno, nobody else in the sandbox        8 of 8 reached the server
+//!   amaya, with the app's own timers polling 4 of 8
+//!
+//! Two things here follow from that, and both are the reason not to go
+//! back to a script:
+//!
+//! 1. ONE CURL PROCESS IS ONE LOOKUP. curl caches the resolution for
+//!    the life of the process and reuses the connection across
+//!    `--next`, so folding the notification, the tool and the close
+//!    into a single invocation takes a tool call from four lookups (the
+//!    old script ran four separate curls) to two. Only the session id
+//!    has to cross back into Rust, and only `initialize` can produce
+//!    it, so two is the floor.
+//!
+//! 2. ONLY THE FIRST TRANSFER OF EACH EXEC MAY BE RETRIED, and both of
+//!    them are idempotent by construction. `--retry-all-errors` is
+//!    what makes curl retry a resolution failure at all -- plain
+//!    `--retry` does not cover exit 6 -- and in amaya it took a bare
+//!    curl from 4 of 8 to 8 of 8. It is mitigation and not a cure: a
+//!    sandbox busy enough still loses. But a blind retry around
+//!    `tools/call` would re-submit `sign_order`, so the flags sit on
+//!    `notifications/initialized` and nowhere else (see [`call_exec`]);
+//!    by the time the tool goes out the name is resolved in curl's own
+//!    cache and the connection is already open.
+//!
+//! The cure is fewer policy republications, which is not this crate's
+//! to make: the supervisor also republishes on
+//! `provider_env_changed`, i.e. every time this persona's token
+//! rotates, and that drops every in-flight tunnel in the sandbox.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -133,47 +211,296 @@ pub async fn call(
     }
 }
 
-/// The handshake, run in the sandbox. Everything variable arrives as an
-/// environment variable so nothing is spliced into the script text.
-const TOOL_CALL_SH: &str = r#"
-set -u
-auth="Authorization: Bearer ${OWL_USER_TOKEN}"
-ct='Content-Type: application/json'
-ac='Accept: application/json, text/event-stream'
-# Bare mktemp, no flags: the pretty-name ones are GNU-only and silently
-# do something else elsewhere. See AGENTS.md and owl_tmpfile.
-hdr="$(mktemp)"
-trap 'rm -f "$hdr"' EXIT
+/// The one binary a staff sandbox's policy lets talk to an MCP server.
+///
+/// Absolute, not `curl`: the policy names `/usr/bin/curl` by path, and
+/// the supervisor matches the executable it actually ran. A `PATH`
+/// lookup that found a different curl would be denied, which -- see the
+/// module docs -- surfaces as a DNS failure and sends the reader after
+/// the wrong fault.
+const CURL: &str = "/usr/bin/curl";
 
-curl -sS --max-time 30 -D "$hdr" -o /dev/null -X POST "$OWL_MCP_URL" \
-  -H "$auth" -H "$ct" -H "$ac" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"owl-app","version":"0.1.0"}}}' \
-  || { echo "cannot reach ${OWL_MCP_URL}" >&2; exit 20; }
+/// Headers, as curl spells them.
+///
+/// The two `{{...}}` are curl's own variable expansion, not something
+/// this code substitutes: `--variable %NAME` imports an environment
+/// variable and `--expand-header` fills it in *inside curl*, after
+/// `execve`. So the token never appears in `argv`, where `ps` in the
+/// same sandbox -- or the gateway's command log -- would see it.
+///
+/// Expansion is single pass (checked against the curl 8.22 in the
+/// sandbox image), so a tool argument that itself contains the literal
+/// `{{OWL_USER_TOKEN}}` stays literal and cannot pull the token into a
+/// request body.
+const AUTH_HEADER: &str = "Authorization: Bearer {{OWL_USER_TOKEN}}";
+const SESSION_HEADER: &str = "Mcp-Session-Id: {{OWL_MCP_SESSION}}";
+const JSON_HEADER: &str = "Content-Type: application/json";
+const SSE_HEADER: &str = "Accept: application/json, text/event-stream";
 
-status="$(awk 'NR==1 {print $2}' "$hdr" | tr -d '\r')"
-sid="$(sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d:[[:space:]]*//p' "$hdr" | tr -d '\r' | head -1)"
-if [ -z "$sid" ]; then
-  echo "${OWL_MCP_SERVER} refused the handshake with HTTP ${status:-?}" >&2
-  exit 21
-fi
+/// Per-request budgets, as `curl --max-time` wants them. The tool
+/// itself gets the long one: `evaluate_coa` against a cold database has
+/// been seen to take ten seconds.
+const HANDSHAKE_MAX_S: &str = "30";
+const TOOL_MAX_S: &str = "90";
+const CLOSE_MAX_S: &str = "5";
 
-curl -sS --max-time 30 -o /dev/null -X POST "$OWL_MCP_URL" \
-  -H "$auth" -H "$ct" -H "$ac" -H "Mcp-Session-Id: $sid" \
-  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+/// What makes a lookup that lost the policy-generation race survivable.
+///
+/// `--retry` on its own does not cover curl's exit 6; `--retry-all-
+/// errors` is the flag that does, and it is the whole point here.
+/// `--retry-max-time` is measured from the start of the first attempt,
+/// so this is a bounded window at the front of a transfer and not a
+/// licence to keep hammering.
+///
+/// ONLY EVER ON AN IDEMPOTENT FIRST TRANSFER. See the module docs.
+const RETRY: [&str; 7] = [
+    "--retry",
+    "3",
+    "--retry-all-errors",
+    "--retry-delay",
+    "1",
+    "--retry-max-time",
+    "20",
+];
 
-body="$(jq -nc --arg t "$OWL_MCP_TOOL" --argjson a "$OWL_MCP_ARGS" \
-  '{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:$t,arguments:$a}}')"
+/// `--retry 0`, spelled out on every transfer that must NOT be
+/// retried, rather than relying on `--next` to reset it. Whether curl
+/// treats a given option as per-transfer is a detail of curl's, and
+/// `tools/call` inheriting a retry is a duplicate `sign_order`.
+const NO_RETRY: [&str; 2] = ["--retry", "0"];
 
-# The reply is an SSE frame, so the JSON-RPC object is on a `data:` line.
-curl -sS --max-time 90 -X POST "$OWL_MCP_URL" \
-  -H "$auth" -H "$ct" -H "$ac" -H "Mcp-Session-Id: $sid" -d "$body" \
-  | sed -n 's/^data: //p' | grep '^{' | tail -1
+/// One flat `argv` out of the groups a request is easier to read as.
+fn argv(groups: &[&[&str]]) -> Vec<String> {
+    groups
+        .iter()
+        .flat_map(|g| g.iter().map(|w| (*w).to_string()))
+        .collect()
+}
 
-# Best effort. A stateful server holds a session per call and nothing
-# else here will ever close them.
-curl -sS --max-time 5 -o /dev/null -X DELETE "$OWL_MCP_URL" \
-  -H "$auth" -H "Mcp-Session-Id: $sid" || true
-"#;
+/// Step one: `initialize`, with the response **headers** on stdout.
+///
+/// `-D -` is the whole reason this is its own exec. The session id
+/// comes back as a header and nothing else in the handshake can
+/// continue without it, so it has to cross back into Rust; `-o
+/// /dev/null` drops the body so stdout is headers and only headers.
+///
+/// Retried, because `initialize` is idempotent -- a lost handshake
+/// costs the server a session it was going to drop anyway.
+fn initialize_exec(url: &str, token: &str) -> (Vec<String>, HashMap<String, String>) {
+    let argv = argv(&[
+        &[CURL, "-sS", "--max-time", HANDSHAKE_MAX_S],
+        &RETRY,
+        &[
+            "--variable",
+            "%OWL_USER_TOKEN",
+            "--variable",
+            "%OWL_MCP_BODY",
+            "-D",
+            "-",
+            "-o",
+            "/dev/null",
+            "-X",
+            "POST",
+            url,
+            "--expand-header",
+            AUTH_HEADER,
+            "-H",
+            JSON_HEADER,
+            "-H",
+            SSE_HEADER,
+            "--expand-data",
+            "{{OWL_MCP_BODY}}",
+        ],
+    ]);
+    let env = HashMap::from([
+        ("OWL_USER_TOKEN".to_string(), token.to_string()),
+        ("OWL_MCP_BODY".to_string(), initialize_body()),
+    ]);
+    (argv, env)
+}
+
+/// Steps two to four, in one curl: the notification, the tool, and the
+/// close.
+///
+/// `--next` starts a fresh transfer with fresh per-request options;
+/// curl runs them in the order given, on the connection it already has.
+/// `-o /dev/null` on the first and the last leaves the tool's own SSE
+/// reply alone on stdout.
+///
+/// The tool name and its arguments are inside `OWL_MCP_CALL`, not in
+/// `argv`, for the same reason the token is: `sign_order`'s arguments
+/// are the content of a military order and the command line is logged.
+fn call_exec(
+    url: &str,
+    token: &str,
+    session: &str,
+    tool: &str,
+    args: &Value,
+) -> (Vec<String>, HashMap<String, String>) {
+    let argv = argv(&[
+        &[
+            CURL,
+            // Variables are global to the invocation; the --next
+            // sections below all read these four.
+            "--variable",
+            "%OWL_USER_TOKEN",
+            "--variable",
+            "%OWL_MCP_SESSION",
+            "--variable",
+            "%OWL_MCP_NOTIFY",
+            "--variable",
+            "%OWL_MCP_CALL",
+            // notifications/initialized. THE ONLY RETRYABLE TRANSFER
+            // in this exec, and the reason it goes first: it is a
+            // notification, so re-sending it changes nothing, and
+            // whatever it costs to get the name resolved and the
+            // connection open is paid here rather than around the
+            // tool.
+            "-sS",
+            "--max-time",
+            HANDSHAKE_MAX_S,
+        ],
+        &RETRY,
+        &[
+            "-o",
+            "/dev/null",
+            "-X",
+            "POST",
+            url,
+            "--expand-header",
+            AUTH_HEADER,
+            "--expand-header",
+            SESSION_HEADER,
+            "-H",
+            JSON_HEADER,
+            "-H",
+            SSE_HEADER,
+            "--expand-data",
+            "{{OWL_MCP_NOTIFY}}",
+            // tools/call -- the only transfer whose body reaches
+            // stdout, and the one that must never be sent twice.
+            "--next",
+            "-sS",
+            "--max-time",
+            TOOL_MAX_S,
+        ],
+        &NO_RETRY,
+        &[
+            "-X",
+            "POST",
+            url,
+            "--expand-header",
+            AUTH_HEADER,
+            "--expand-header",
+            SESSION_HEADER,
+            "-H",
+            JSON_HEADER,
+            "-H",
+            SSE_HEADER,
+            "--expand-data",
+            "{{OWL_MCP_CALL}}",
+            // Best effort. A stateful server holds a session per call
+            // and nothing else here will ever close them. Note that
+            // the staff policy's L7 rules do not currently permit
+            // DELETE /mcp, so this is denied and logged; it is kept
+            // because the day the policy allows it the sessions should
+            // start being closed.
+            "--next",
+            "-sS",
+            "--max-time",
+            CLOSE_MAX_S,
+        ],
+        &NO_RETRY,
+        &[
+            "-o",
+            "/dev/null",
+            "-X",
+            "DELETE",
+            url,
+            "--expand-header",
+            AUTH_HEADER,
+            "--expand-header",
+            SESSION_HEADER,
+        ],
+    ]);
+    let env = HashMap::from([
+        ("OWL_USER_TOKEN".to_string(), token.to_string()),
+        ("OWL_MCP_SESSION".to_string(), session.to_string()),
+        ("OWL_MCP_NOTIFY".to_string(), notify_body()),
+        ("OWL_MCP_CALL".to_string(), call_body(tool, args)),
+    ]);
+    (argv, env)
+}
+
+fn initialize_body() -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "owl-app", "version": "0.1.0" },
+        },
+    })
+    .to_string()
+}
+
+fn notify_body() -> String {
+    json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()
+}
+
+fn call_body(tool: &str, args: &Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": args },
+    })
+    .to_string()
+}
+
+/// `mcp-session-id`, off a block of raw response header lines.
+///
+/// Case-insensitively, because the header's case is the server's
+/// choice and HTTP does not care; and tolerating the `\r` that `-D -`
+/// faithfully reproduces from the wire. This used to be a `sed` and a
+/// `tr -d '\r'`, and it is here rather than in a shell for the reason
+/// in the module docs.
+fn session_id(headers: &[String]) -> Option<String> {
+    headers.iter().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("mcp-session-id")
+            .then(|| value.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// The status code off the first status line, for an error message that
+/// says *why* the handshake was refused rather than only that it was.
+fn http_status(headers: &[String]) -> Option<String> {
+    let status = headers.first()?.trim();
+    status
+        .starts_with("HTTP/")
+        .then(|| status.split_whitespace().nth(1))
+        .flatten()
+        .map(str::to_string)
+}
+
+/// The JSON-RPC object out of the tool's reply.
+///
+/// The reply is an SSE stream, so the object is on a `data:` line among
+/// `id:` and `retry:` lines and blank ones -- the last such line, since
+/// a server may send progress frames first. A bare JSON body is
+/// accepted too, for a server that answered `application/json`.
+fn last_rpc_frame(stdout: &[String]) -> Option<&str> {
+    stdout.iter().rev().find_map(|line| {
+        let line = line.trim_end_matches('\r');
+        let payload = line.strip_prefix("data:").unwrap_or(line).trim_start();
+        payload.starts_with('{').then_some(payload)
+    })
+}
 
 async fn call_tool(
     app: &App,
@@ -181,33 +508,51 @@ async fn call_tool(
     tool: &str,
     args: Value,
 ) -> anyhow::Result<(Value, bool)> {
-    // An object or nothing: `--argjson a null` would make the server
-    // reject every call for a malformed `arguments`.
+    // An object or nothing: an `arguments` of `null` makes the server
+    // reject every call as malformed.
     let args = match args {
         Value::Object(_) => args,
         _ => json!({}),
     };
     let token = app.bearer().await?;
+    let url = format!("{}/mcp", base_url(app, server));
 
-    let env = HashMap::from([
-        ("OWL_USER_TOKEN".to_string(), token),
-        (
-            "OWL_MCP_URL".to_string(),
-            format!("{}/mcp", base_url(app, server)),
-        ),
-        ("OWL_MCP_SERVER".to_string(), server.to_string()),
-        ("OWL_MCP_TOOL".to_string(), tool.to_string()),
-        ("OWL_MCP_ARGS".to_string(), args.to_string()),
-    ]);
+    let (cmd, env) = initialize_exec(&url, &token);
+    // Per exec rather than for the pair. Each curl carries its own
+    // --max-time, so this is only the backstop for an exec that never
+    // starts, and halving it would make the long tool budget a lie.
+    let hello = sandbox::collect(app, cmd, env, Some(CALL_TIMEOUT)).await?;
+    alive(app, &hello)?;
 
-    let done = sandbox::collect(
-        app,
-        vec!["bash".into(), "-c".into(), TOOL_CALL_SH.into()],
-        env,
-        Some(CALL_TIMEOUT),
-    )
-    .await?;
+    let session = session_id(&hello.stdout).ok_or_else(|| match http_status(&hello.stdout) {
+        Some(status) => anyhow::anyhow!("{server} refused the handshake with HTTP {status}"),
+        // No status line at all means curl never got a reply -- the
+        // DDIL switch, a server that is not up, or the policy denial
+        // this module exists to avoid.
+        None => anyhow::anyhow!("cannot reach {url}: {}", hello.stderr_text()),
+    })?;
 
+    let (cmd, env) = call_exec(&url, &token, &session, tool, &args);
+    let done = sandbox::collect(app, cmd, env, Some(CALL_TIMEOUT)).await?;
+    alive(app, &done)?;
+
+    let rpc = last_rpc_frame(&done.stdout).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{server}.{tool} returned no JSON-RPC response ({}): {}",
+            match done.outcome.exit_code {
+                Some(c) => format!("exit {c}"),
+                None => "no exit code".to_string(),
+            },
+            done.stderr_text()
+        )
+    })?;
+
+    interpret(rpc, server, tool)
+}
+
+/// "The exec itself died" is a different fact from "the command failed",
+/// and only the first is worth naming the sandbox for.
+fn alive(app: &App, done: &sandbox::Collected) -> anyhow::Result<()> {
     if done.outcome.crashed {
         anyhow::bail!(
             "the exec into {}/{} died: {}",
@@ -219,23 +564,7 @@ async fn call_tool(
                 .unwrap_or_else(|| "no reason given".into())
         );
     }
-    let rpc = done
-        .stdout
-        .iter()
-        .rev()
-        .find(|l| l.starts_with('{'))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "{server}.{tool} returned no JSON-RPC response ({}): {}",
-                match done.outcome.exit_code {
-                    Some(c) => format!("exit {c}"),
-                    None => "no exit code".to_string(),
-                },
-                done.stderr_text()
-            )
-        })?;
-
-    interpret(rpc, server, tool)
+    Ok(())
 }
 
 /// Turn one JSON-RPC reply into what the page expects: the tool's own
@@ -275,12 +604,45 @@ fn interpret(line: &str, server: &str, tool: &str) -> anyhow::Result<(Value, boo
 /// `--fail` makes curl print nothing on a 4xx; `-w` still writes the
 /// code when it gives up, which is the only way to learn the status of
 /// a streaming response without parsing headers out of stderr.
-const FEED_SH: &str = r#"
-set -u
-curl -sS -N --fail --max-time "${OWL_FEED_MAX_S}" \
-  -w 'OWL-HTTP:%{http_code}\n' \
-  -H "Authorization: Bearer ${OWL_USER_TOKEN}" "${OWL_FEED_URL}"
-"#;
+///
+/// One curl, directly -- never under a shell. See the module docs: a
+/// staff sandbox's policy names `/usr/bin/curl`, and a wrapper is a
+/// DNS failure rather than an honest denial.
+///
+/// The URL and the budget are plain arguments because neither is a
+/// secret; only the token needs the `--variable` treatment.
+///
+/// No `--retry` here, unlike the handshake. A retry would have to be
+/// `--retry-all-errors` to cover a lost DNS lookup, and that also
+/// retries a stream that died mid-flight -- which is exactly what the
+/// DDIL switch does, and the map is supposed to say so rather than
+/// quietly reconnect. The loop in [`events`] already remakes this
+/// every second, which covers the same ground honestly.
+fn feed_exec(
+    url: &str,
+    token: &str,
+    generation: Duration,
+) -> (Vec<String>, HashMap<String, String>) {
+    let argv = argv(&[&[
+        CURL,
+        "-sS",
+        "-N",
+        "--fail",
+        "--max-time",
+        &generation.as_secs().to_string(),
+        "-w",
+        // curl's own escape, so the code lands on a line of its own
+        // and the relay below sees it as one.
+        r"OWL-HTTP:%{http_code}\n",
+        "--variable",
+        "%OWL_USER_TOKEN",
+        "--expand-header",
+        AUTH_HEADER,
+        url,
+    ]]);
+    let env = HashMap::from([("OWL_USER_TOKEN".to_string(), token.to_string())]);
+    (argv, env)
+}
 
 /// `GET /api/events`: fusion's SSE feed, relayed from the sandbox.
 ///
@@ -304,18 +666,14 @@ pub async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Eve
                     continue;
                 }
             };
-            let env = HashMap::from([
-                ("OWL_USER_TOKEN".to_string(), token),
-                ("OWL_FEED_URL".to_string(), url.clone()),
-                ("OWL_FEED_MAX_S".to_string(), FEED_GENERATION.as_secs().to_string()),
-            ]);
+            let (cmd, env) = feed_exec(&url, &token, FEED_GENERATION);
 
             // `running` is held across the whole read: dropping it
             // aborts the exec, which is what stops the curl when the
             // browser navigates away.
             match sandbox::start(
                 &app,
-                vec!["bash".into(), "-c".into(), FEED_SH.into()],
+                cmd,
                 env,
                 // No exec timeout. The curl has its own, and an exec
                 // timeout would be reported as a crash rather than as
@@ -389,20 +747,190 @@ mod tests {
         assert!(ENGINE.contains("pub const ALL: [Self; 6]"));
     }
 
-    /// The handshake is the part that is easy to get subtly wrong, and
-    /// it is a string, so nothing else would notice an edit to it.
+    const URL: &str = "http://mcp-fusion.owl.svc.cluster.local:8000/mcp";
+    const TOKEN: &str = "ey.a-token-that-must-never-be-seen";
+
+    /// THE regression test for this module.
+    ///
+    /// A shell here is how the lookup count goes back up -- a script
+    /// runs one curl per request, and every extra curl process is
+    /// another DNS resolution that can lose the sandbox's
+    /// policy-generation race. It is also how `/bin/bash`, which a
+    /// staff sandbox's policy does not name, ends up in the picture at
+    /// all. Every exec this module starts must BE curl, not something
+    /// that launches curl. See the module docs.
     #[test]
-    fn the_handshake_is_all_three_steps_and_leaks_no_token_into_argv() {
-        assert!(TOOL_CALL_SH.contains("\"method\":\"initialize\""));
-        assert!(TOOL_CALL_SH.contains("notifications/initialized"));
-        assert!(TOOL_CALL_SH.contains("tools/call"));
-        assert!(TOOL_CALL_SH.contains("Mcp-Session-Id"));
-        // Everything variable arrives through the environment.
-        for key in ["OWL_USER_TOKEN", "OWL_MCP_URL", "OWL_MCP_TOOL", "OWL_MCP_ARGS"] {
-            assert!(TOOL_CALL_SH.contains(key), "{key} is no longer read");
+    fn nothing_is_launched_through_a_shell() {
+        let (init, _) = initialize_exec(URL, TOKEN);
+        let (call, _) = call_exec(URL, TOKEN, "sid", "get_tracks", &json!({}));
+        let (feed, _) = feed_exec(URL, TOKEN, Duration::from_secs(300));
+        for cmd in [&init, &call, &feed] {
+            assert_eq!(cmd[0], "/usr/bin/curl", "the exec must be curl itself");
+            for word in cmd {
+                assert!(
+                    !matches!(word.as_str(), "bash" | "sh" | "/bin/bash" | "/bin/sh" | "-c"),
+                    "a shell crept back into {cmd:?}"
+                );
+            }
         }
-        // `mktemp --suffix` is GNU-only and silently falls back.
-        assert!(!TOOL_CALL_SH.contains("--suffix"));
+    }
+
+    /// `argv` is readable by anything else in the sandbox through `ps`,
+    /// and the gateway logs the command line. The token, the tool and
+    /// its arguments all travel in the environment instead -- curl
+    /// substitutes them itself, after `execve`.
+    #[test]
+    fn the_token_the_tool_and_its_arguments_stay_out_of_argv() {
+        let args = json!({ "target": "T-101", "rounds": 6 });
+        let (init, init_env) = initialize_exec(URL, TOKEN);
+        let (call, call_env) = call_exec(URL, TOKEN, "a-session", "sign_order", &args);
+
+        for cmd in [&init, &call] {
+            let line = cmd.join(" ");
+            assert!(!line.contains(TOKEN), "the token is in argv: {line}");
+            assert!(!line.contains("sign_order"), "the tool is in argv: {line}");
+            assert!(!line.contains("T-101"), "the arguments are in argv: {line}");
+        }
+        assert_eq!(init_env["OWL_USER_TOKEN"], TOKEN);
+        assert_eq!(call_env["OWL_USER_TOKEN"], TOKEN);
+        assert!(call_env["OWL_MCP_CALL"].contains("sign_order"));
+        assert!(call_env["OWL_MCP_CALL"].contains("T-101"));
+        // And the placeholder has to match the variable that is
+        // imported, or curl fails the request rather than the build.
+        assert!(call.iter().any(|w| w == "%OWL_MCP_CALL"));
+        assert!(call.iter().any(|w| w.contains("{{OWL_MCP_CALL}}")));
+    }
+
+    /// The servers are stateful: a bare `tools/call` is answered
+    /// "Unexpected message, expect initialize request".
+    #[test]
+    fn the_handshake_is_all_three_steps_in_order() {
+        let (_, init_env) = initialize_exec(URL, TOKEN);
+        assert!(init_env["OWL_MCP_BODY"].contains("\"initialize\""));
+
+        let (call, call_env) = call_exec(URL, TOKEN, "a-session", "get_tracks", &json!({}));
+        assert!(call_env["OWL_MCP_NOTIFY"].contains("notifications/initialized"));
+        assert!(call_env["OWL_MCP_CALL"].contains("tools/call"));
+        assert_eq!(call_env["OWL_MCP_SESSION"], "a-session");
+        // notification, then the tool, then the close -- `--next`
+        // between them, and curl runs them in the order given.
+        let methods: Vec<&String> = call
+            .iter()
+            .filter(|w| w.starts_with("{{OWL_MCP_") || *w == "DELETE")
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["{{OWL_MCP_NOTIFY}}", "{{OWL_MCP_CALL}}", "DELETE"]
+        );
+        // Only the tool's reply may reach stdout; the other two are
+        // discarded, or their bodies would be read as the answer.
+        assert_eq!(call.iter().filter(|w| *w == "/dev/null").count(), 2);
+    }
+
+    /// The retry exists because a lookup can lose the sandbox's
+    /// policy-generation race (module docs). It must never sit on
+    /// `tools/call`: `sign_order` sent twice is two signed orders.
+    #[test]
+    fn only_an_idempotent_request_is_ever_retried() {
+        let (init, _) = initialize_exec(URL, TOKEN);
+        assert!(init.iter().any(|w| w == "--retry-all-errors"));
+
+        let (call, _) = call_exec(URL, TOKEN, "sid", "sign_order", &json!({}));
+        let at = |needle: &str| call.iter().position(|w| w == needle).unwrap();
+        // Exactly one retryable transfer, and it is the notification.
+        assert_eq!(
+            call.iter().filter(|w| *w == "--retry-all-errors").count(),
+            1
+        );
+        assert!(at("--retry-all-errors") < at("{{OWL_MCP_NOTIFY}}"));
+        // Everything after it is pinned off, by value and not by
+        // trusting `--next` to reset the option.
+        let off: Vec<usize> = call
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| *w == "--retry" && call[i + 1] == "0")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(off.len(), 2, "both later transfers must say --retry 0");
+        assert!(off[0] < at("{{OWL_MCP_CALL}}"));
+        assert!(off[1] < at("DELETE"));
+
+        // And the feed is never retried at all: --retry-all-errors
+        // there would paper over the DDIL switch.
+        let (feed, _) = feed_exec(URL, TOKEN, FEED_GENERATION);
+        assert!(!feed.iter().any(|w| w.starts_with("--retry")));
+    }
+
+    /// The session id used to be `sed`'s job. It is a response header,
+    /// so its case is the server's choice and it arrives with the
+    /// wire's `\r` still attached.
+    #[test]
+    fn the_session_id_survives_any_casing_and_a_carriage_return() {
+        let headers = vec![
+            "HTTP/1.1 200 OK\r".to_string(),
+            "content-type: text/event-stream\r".to_string(),
+            "MCP-Session-Id:  7bf673d4-542e\r".to_string(),
+        ];
+        assert_eq!(session_id(&headers).unwrap(), "7bf673d4-542e");
+        assert_eq!(http_status(&headers).unwrap(), "200");
+    }
+
+    /// A refused handshake has a status line and no session: the
+    /// difference between "your login expired" and "the link is down",
+    /// which is the message the operator acts on.
+    #[test]
+    fn a_refusal_has_a_status_and_no_session() {
+        let headers = vec![
+            "HTTP/1.1 401 Unauthorized".to_string(),
+            "www-authenticate: Bearer".to_string(),
+        ];
+        assert_eq!(session_id(&headers), None);
+        assert_eq!(http_status(&headers).unwrap(), "401");
+        // Nothing at all: curl never reached the server.
+        assert_eq!(http_status(&[]), None);
+        assert_eq!(
+            http_status(&["curl: (6) Could not resolve host".to_string()]),
+            None
+        );
+    }
+
+    /// The reply is an SSE stream. `sed -n 's/^data: //p' | grep '^{'`
+    /// did this before; the frames around it are real -- fusion sends
+    /// `id:` and `retry:` and an empty `data:`.
+    #[test]
+    fn the_last_data_frame_is_the_answer() {
+        let out = [
+            "data: ",
+            "id: 0/0",
+            "retry: 3000",
+            "",
+            r#"data: {"jsonrpc":"2.0","id":2,"result":{}}"#,
+            "id: 1/0",
+        ]
+        .map(String::from);
+        assert_eq!(
+            last_rpc_frame(&out).unwrap(),
+            r#"{"jsonrpc":"2.0","id":2,"result":{}}"#
+        );
+        // Envoy's refusals are plain text, and must not be mistaken for
+        // an answer.
+        assert_eq!(last_rpc_frame(&["RBAC: access denied".to_string()]), None);
+    }
+
+    /// The feed is one long-lived curl, and the relay below reads the
+    /// status off a `-w` line because a streaming response gives it no
+    /// other way to tell 401 from a dead link.
+    #[test]
+    fn the_feed_reports_its_status_on_stdout_and_ends_itself() {
+        let (cmd, env) = feed_exec("http://mcp-fusion:8000/events", TOKEN, FEED_GENERATION);
+        assert!(cmd.iter().any(|w| w.starts_with("OWL-HTTP:")));
+        assert!(cmd.iter().any(|w| w == "--fail"));
+        assert!(cmd.iter().any(|w| w == "-N"));
+        // Bounded, so a relay nobody reads cannot outlive the page.
+        let max = cmd.iter().position(|w| w == "--max-time").unwrap();
+        assert_eq!(cmd[max + 1], FEED_GENERATION.as_secs().to_string());
+        assert_eq!(env["OWL_USER_TOKEN"], TOKEN);
+        assert!(!cmd.join(" ").contains(TOKEN));
     }
 
     #[test]
