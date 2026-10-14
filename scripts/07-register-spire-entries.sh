@@ -53,6 +53,22 @@ SPIFFE_ID="spiffe://${TRUST_DOMAIN}/ns/${OPENSHELL_NAMESPACE}/sandbox/sentinel-t
 SPIRE_CLASS="${SPIRE_CLASS_NAME:-${SPIRE_NAMESPACE}-spire}"
 AGENT_POD="${OWL_SENTINEL_AGENT_POD:-sentinel--sentinel-tf1}"
 
+# A ClusterSPIFFEID is CLUSTER-scoped, so its NAME must carry the namespace
+# the way every other cluster-scoped object here does -- the chart's own
+# `openshell-node-reader-<namespace>`, and audit-dashboard's
+# `owl-audit-dashboard-<namespace>-monitoring-view`.
+#
+# This was `owl-sentinel`, flat, and it is the one object in this repository
+# that would have made two OWL environments on one cluster destroy each
+# other. `oc apply` matches on name: running this script for a second
+# namespace did not create a second resource, it REWROTE the first one's
+# namespaceSelector and spiffeIDTemplate to point at the newcomer. The older
+# environment's SENTINEL then stops being issued an SVID, and because it
+# authenticates to Keycloak by attested SVID with no static secret
+# (docs/SPIFFE.md) there is nothing to fall back to -- it simply stops,
+# while every pod stays Running.
+CLUSTER_SPIFFEID_NAME="${OWL_CLUSTER_SPIFFEID_NAME:-owl-sentinel-${OPENSHELL_NAMESPACE}}"
+
 # Our own label. Nothing else sets it, so it means exactly what we say.
 OWL_LABEL_KEY="owl.esp/workload"
 OWL_LABEL_VALUE="sentinel"
@@ -97,7 +113,7 @@ oc apply -f - <<YAML
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
 metadata:
-  name: owl-sentinel
+  name: ${CLUSTER_SPIFFEID_NAME}
 spec:
   className: ${SPIRE_CLASS}
   spiffeIDTemplate: "${SPIFFE_ID}"
@@ -109,6 +125,27 @@ spec:
     matchLabels:
       kubernetes.io/metadata.name: ${OPENSHELL_NAMESPACE}
 YAML
+
+# Retire the pre-namespacing object, but ONLY if it is this namespace's.
+#
+# Before the rename every environment used the flat name `owl-sentinel`.
+# Leaving it behind would leave two ClusterSPIFFEIDs selecting the same pod
+# with the same class, which is the duplicate-entry case the label-clearing
+# above exists to avoid.
+#
+# The namespaceSelector test is what makes this safe to run beside another
+# environment: a legacy object belonging to a DIFFERENT namespace is that
+# environment's only registration, and deleting it would break its SENTINEL
+# exactly the way the flat name used to.
+LEGACY_NS="$(oc get clusterspiffeid owl-sentinel \
+  -o jsonpath='{.spec.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}' \
+  2>/dev/null || true)"
+if [[ "${CLUSTER_SPIFFEID_NAME}" != "owl-sentinel" && "${LEGACY_NS}" == "${OPENSHELL_NAMESPACE}" ]]; then
+  say "Removing the legacy flat-named owl-sentinel, now superseded by ${CLUSTER_SPIFFEID_NAME}"
+  oc delete clusterspiffeid owl-sentinel --ignore-not-found >/dev/null
+elif [[ -n "${LEGACY_NS}" && "${LEGACY_NS}" != "${OPENSHELL_NAMESPACE}" ]]; then
+  say "Leaving the legacy owl-sentinel alone: it belongs to namespace ${LEGACY_NS}"
+fi
 
 say "Waiting for the controller manager to write the entry"
 for _ in $(seq 1 30); do
