@@ -18,9 +18,26 @@ export OWL_ROOT
 
 # .env is gitignored and holds cluster-specific values. .env.example lists
 # every key with a comment.
-if [[ -f "${OWL_ROOT}/.env" ]]; then
+#
+# OWL_ENV_FILE picks a different one, which is what makes two environments
+# usable side by side -- a 0.1.2 `owl` and a 0.1.4 `owl-v4` on one cluster,
+# during an upgrade. Note that this is NOT the same as exporting the keys
+# yourself: `source` overwrites, so `OPENSHELL_NAMESPACE=owl-v4 scripts/...`
+# is silently put back to whatever .env says. The file is the override, not
+# the environment.
+#
+#   OWL_ENV_FILE=.env.owl-v4 PATH=~/.local/openshell/0.1.4/bin:$PATH \
+#     scripts/persona.sh admin whoami
+#
+# Relative paths resolve against the repository, so the example above works
+# from anywhere. See docs/UPGRADE-0.1.4.md.
+OWL_ENV_FILE="${OWL_ENV_FILE:-${OWL_ROOT}/.env}"
+[[ "${OWL_ENV_FILE}" == /* ]] || OWL_ENV_FILE="${OWL_ROOT}/${OWL_ENV_FILE}"
+if [[ -f "${OWL_ENV_FILE}" ]]; then
   # shellcheck disable=SC1091
-  set -a; source "${OWL_ROOT}/.env"; set +a
+  set -a; source "${OWL_ENV_FILE}"; set +a
+elif [[ -n "${OWL_ENV_FILE_STRICT:-}" ]]; then
+  printf '\033[1;31mxx\033[0m no env file at %s\n' "${OWL_ENV_FILE}" >&2; exit 1
 fi
 
 # Variable names follow upstream's keycloak-oidc demo, so an operator who
