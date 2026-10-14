@@ -41,7 +41,8 @@ need `run`. See
 ## Before you commit
 
 ```bash
-cargo test --workspace                       # 242, all green
+cargo test --workspace                       # 263, all green
+cd apps && cargo test                         # 82 -- the desktop app is its own workspace
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
 for c in helm/audit-collector helm/audit-dashboard helm/owl policies; do helm lint "$c"; done
@@ -77,81 +78,29 @@ here is the index:
 | `openshell` has no Intel-macOS build | build from source; [RUN-THE-DEMO](docs/RUN-THE-DEMO.md#getting-the-openshell-cli) |
 | A new crate needs a line in `Containerfile` *and* `build-images.sh`, or it fails only in the image | `crates/owl-core/tests/packaging.rs` guards both |
 | Two MQTT clients sharing a client id evict each other, silently | `feed.rs`, and `Recreate` on the generator |
-| A sandbox stops working after a few thousand execs, and the symptom looks exactly like the `ddil` switch | below |
+| A sandbox stops working after 4,096 execs, and the symptom looks exactly like the `ddil` switch | [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) |
 
-### Execs are a consumable, and a spent sandbox looks like DDIL
+### Execs are a consumable
 
-Symptom: every call out of one sandbox fails with
+On v0.1.2 a sandbox boundary admits **4,096 execs in its lifetime** and
+then refuses more; completed processes do not free a slot. Everything
+here is paid for in execs — an agent turn is 1, an app tool call is 2,
+an idle app window about 0.7 a minute — and when the budget is gone the
+sandbox still reports `Ready` while nothing resolves, which is
+indistinguishable from `switch-ddil.sh` being on for all six servers.
 
-```text
-curl: (6) Could not resolve host: mcp-fusion.owl.svc.cluster.local
-```
-
-100% of the time, while another sandbox is fine and the pod still
-reports `Ready`. It reads as cluster DNS. It is not — and it reads
-even more like `switch-ddil.sh`, because **degradation in this demo
-is implemented as DNS removal**: take a host out of the sandbox
-policy and the name stops resolving. A spent sandbox is
-indistinguishable from the ddil switch being on for all six servers
-at once, which is how this was misdiagnosed twice.
-
-**The cap is on execs, not on names.** OpenShell v0.1.0 through
-**v0.1.2 — which is what this cluster runs** — retains every admitted
-exec request id for the life of the sandbox boundary and rejects new
-work after 4,096. Completed processes do not free a slot. Upstream
-[NVIDIA/OpenShell#4103](https://github.com/NVIDIA/OpenShell/issues/4103),
-fixed by
-[#4105](https://github.com/NVIDIA/OpenShell/pull/4105) ("replace
-lifetime exec cap with retry deadlines"), which shipped in **v0.1.3**
-on 2026-10-09. There is no knob: the fix is the upgrade.
-
-So count execs, because everything here is paid for in them:
-
-| | execs |
-|---|---|
-| one agent turn (`claude -p …`) | **1** |
-| one MCP tool call from the app | **2** — initialize, then the call |
-| the SSE feed | 1 per 300s generation |
-| a visible app window, idle | ~0.7 a minute, since `pollInterval` |
-
-A window polling at the old 15s/30s was 6 execs a minute, or 4,096 in
-about eleven hours. The feed's old flat one-second reconnect was one a
-second — the whole budget in **68 minutes**, which is what happened on
-2026-10-13.
-
-**What is NOT the problem,** having cost an hour to get wrong: the
-supervisor republishing a DNS mapping it already has. Each publication
-carries a new `mapping_id` for an unchanged name and synthetic
-address, which looks like a leak and is specified behaviour — policy
-DNS mappings expire (30s) and a re-resolution publishes a replacement,
-with "an opaque mapping ID and generation distinct from policy
-generation"
-([#2712](https://github.com/NVIDIA/OpenShell/issues/2712)). Counting
-`CONFIG:PUBLISHED` tells you how busy a sandbox has been, not how much
-life it has left.
-
-**Recovery, about two minutes, keeping `/sandbox`, the uploads and the
-OpenShell registration:**
+Recovery is two minutes and keeps `/sandbox`:
 
 ```bash
 oc -n owl delete pod os-supervisor-<uuid>            # suspends the sandbox
 scripts/persona.sh amaya -- openshell sandbox start amaya-tf1 --workspace amaya
 ```
 
-The name is positional; `-n` is not accepted by `start`. Deleting only
-the supervisor takes the sandbox pod with it and leaves the `Sandbox`
-CR in `SandboxSuspended` — expected, and `start` brings both back with
-the same UUIDs.
-
-Related upstream faults in the same subsystem, all worth recognising
-because they present as "sandbox is Ready and nothing works":
-[#3642](https://github.com/NVIDIA/OpenShell/pull/3642) (stalled relays
-exhaust the shared HTTP/2 connection window and DNS answers stop —
-merged before v0.1.2, so we have it),
-[#4319](https://github.com/NVIDIA/OpenShell/issues/4319) (FD
-exhaustion preparing the Landlock baseline, fixed 2026-10-09),
-[#3577](https://github.com/NVIDIA/OpenShell/issues/3577) (an unlisted
-hostname kills the policy boundary; still open).
+The measurements, the mechanism (why a sandbox resolves names through
+a synthetic `198.18.0.0/15` address at all), the two explanations that
+were wrong, and the upstream issues:
+[`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md). It is fixed in
+v0.1.3; see [`docs/UPGRADE-0.1.4.md`](docs/UPGRADE-0.1.4.md).
 
 ## Do not break these
 
@@ -173,6 +122,8 @@ hostname kills the policy boundary; still open).
 | | |
 |---|---|
 | [`docs/RUN-THE-DEMO.md`](docs/RUN-THE-DEMO.md) | the guide: inventory, deploy, the scene, the switches |
+| [`docs/DEMO-RUNBOOK.md`](docs/DEMO-RUNBOOK.md) | the day of: preflight, the four windows, the commands in order |
+| [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) | what a sandbox costs, what runs out, and how to get one back |
 | [`docs/HEADLESS.md`](docs/HEADLESS.md) | running it unattended |
 | [`UNVERIFIED.md`](UNVERIFIED.md) | what has never been run, and in what order to attack it |
 | [`DECISIONS.md`](DECISIONS.md) | choices made, and why |
