@@ -87,6 +87,19 @@
     great to generate alerts? -- mcp-maneuver has threat_envelope, so the rings
     can be drawn from a tool. Turning them into ALERTS is a CCIR in the
     engine, not a console change.
+ - [] **Strip `apps/target` from git history.** 1320 MB across 4493 blobs,
+  against 6.8 MB of actual repository -- 99% of the history is a
+  `git add -A apps` I ran by accident on 2026-10-12. `f6eac71`
+  untracked them, which stops them being checked out but leaves every
+  blob in the pack for ever, so a clone is 509 MB.
+  Until it is done, clone with `--filter=blob:none`: full history,
+  blobs fetched on demand, and the old artefacts are never touched.
+  The fix is `git filter-repo --path apps/target --invert-paths`,
+  rewriting 20 commits from `722ba5a` and force-pushing `main`,
+  `0.1.4-upgrade` and `wip/gpui-app`. Every clone then needs
+  re-cloning -- which is cheap while it is only two machines, and is
+  the reason to do it sooner rather than later.
+
  # Questions
 
 - How is the identity or Sentinel composed in the SPIRE URI? Does it survive a sandbox deletion? Is it based on the sandbox name?
