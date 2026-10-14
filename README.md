@@ -135,7 +135,7 @@ crates/
   owl-sentinel-runner/   the CCIR pre-filter that wakes the model
   owl-session-auditor/   the tamper-resistant hook that scores a session
   owl-console/           the commander's map and decision buttons
-  owl-env/               stash and switch which cluster everything points at
+  owl-env/               check, stash and switch which cluster everything points at
 migrations/              one schema per server, cross-reads through views
 seed/scene1-seed.json    the single source of truth for every value
 ```
@@ -269,11 +269,31 @@ cluster that no longer exists.
 ```bash
 cargo build --release -p owl-env
 
+owl-env status              # is this setup in order, and what to run if not
 owl-env save sandbox341     # capture what is in use now
 owl-env list                # what is stashed, and which is active
+owl-env diff sandbox341     # what `use` would change, before it changes it
 owl-env use other-cluster   # put a different one back in place
 owl-env where               # the paths it would capture
 ```
+
+`status` is the one to run first. It reads `.env`, every persona's gateway
+registration and OIDC token, the mTLS material and the slot store, and
+reports each as `✓ ok`, `! worth a look` or `✗ this will not work` with the
+command that fixes it. It catches the things that otherwise fail a long way
+from their cause: a registration left over from last week's cluster, a
+token belonging to the wrong persona, an expired login with no refresh
+token, `KEYCLOAK_REALM=openshell` about to overwrite the banking demo's
+realm, a `.env` at mode 0644 with model keys in it. It exits non-zero on a
+failure, or on any warning with `--strict`.
+
+Every path is also a flag with an `OWL_ENV_*` variable behind it —
+`--store`/`OWL_ENV_STORE`, `--persona-root`/`OWL_ENV_PERSONA_ROOT`,
+`--openshell-config`, `--kubeconfig`, `--extra`. The names the demo scripts
+already export (`OWL_ROOT`, `OPENSHELL_CONFIG_DIR`, `KUBECONFIG`, the XDG
+pair) still work underneath, so a terminal set up for the guide needs no
+changes. `owl-env where` prints which one won. Every command takes
+`--json`.
 
 A slot captures everything that has to move together:
 
@@ -300,15 +320,18 @@ live one sat in a differently named file. `owl-env` searches for the
 kubeconfig whose `server` belongs to the cluster in `.env`, and says so
 when it finds none.
 
-`owl-env where` prints everything it resolves to, and `OWL_ENV_EXTRA` takes
-anything it does not know about.
-
 Slots hold **live credentials** — model API keys, a Keycloak admin password,
 OIDC tokens, kubeconfig tokens, mTLS private keys. They live under
 `$XDG_CONFIG_HOME/abds-owl/envs`, owner-only, and the tool refuses a store
 path inside any git work tree. Its manifest records only non-secret
 identifying facts from an allow-list, and a test asserts no key or password
 can reach it.
+
+That constraint shapes the two reporting commands. `status` says whether a
+credential is **set**, never what it is, reading names rather than values.
+`diff` compares bytes and prints only paths and a verdict per file — a diff
+that showed lines would be a diff that printed API keys into a scrollback
+buffer.
 
 It also warns when the kubeconfig and `.env` disagree about which cluster
 this is, which is the state that otherwise fails three scripts later.
@@ -322,7 +345,7 @@ so it follows `.env` and the OpenShell config already captured.
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 195 tests, including every value in section 11
+cargo test --workspace     # 219 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset

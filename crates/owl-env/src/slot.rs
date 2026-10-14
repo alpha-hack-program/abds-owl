@@ -24,126 +24,275 @@ pub struct Target {
     pub required: bool,
 }
 
-/// Everything that together points OWL at one cluster, as one identity.
+/// Paths the command line, or an `OWL_ENV_*` variable, has pinned.
 ///
-/// The OpenShell CLI follows the XDG base directory spec, and upstream
-/// uses that as its whole identity-switching mechanism: one terminal per
-/// persona, each with its own `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. So
-/// the defaults below are only defaults -- resolving them from XDG is the
-/// point, not a nicety.
-///
-/// `parrot` is deliberately absent: it keeps no state of its own, reading
-/// `OPENSHELL_GATEWAY` and `OPENSHELL_GATEWAY_ENDPOINT` from the
-/// environment, so it follows whatever is captured here.
-///
-/// The cache (`$XDG_CACHE_HOME/openshell`) is deliberately absent too: it
-/// is re-derivable by definition, and stashing it would bloat every slot
-/// for nothing.
-pub fn targets(repo_root: &Path) -> Vec<Target> {
-    let home = home_dir();
-    let env_path = repo_root.join(".env");
-    let apps_domain = std::fs::read_to_string(&env_path)
-        .map(|c| crate::facts::from_env_file(&c))
-        .ok()
-        .and_then(|f| {
-            f.into_iter()
-                .find(|(k, _)| k == "apps_domain")
-                .map(|(_, v)| v)
-        });
-
-    let mut targets = vec![
-        Target {
-            name: "env".into(),
-            path: env_path,
-            kind: ItemKind::File,
-            what: "the repository's .env: cluster domain, Keycloak, realm, namespace, model keys"
-                .into(),
-            required: true,
-        },
-        Target {
-            name: "personas".into(),
-            path: persona_root(&home),
-            kind: ItemKind::Dir,
-            what: "per-persona XDG trees (oc-<persona>/{config,state}): each terminal's \
-                   gateway registration and OIDC tokens"
-                .into(),
-            required: false,
-        },
-        Target {
-            name: "openshell-config".into(),
-            path: env_path_var("OPENSHELL_CONFIG_DIR").unwrap_or_else(|| {
-                xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("openshell")
-            }),
-            kind: ItemKind::Dir,
-            what: "openshell config for a shell with no persona XDG set: gateway, \
-                   active_gateway, mTLS certificates"
-                .into(),
-            required: false,
-        },
-        Target {
-            name: "openshell-state".into(),
-            path: env_path_var("OPENSHELL_STATE_DIR").unwrap_or_else(|| {
-                xdg_dir("XDG_STATE_HOME", &home, ".local/state").join("openshell")
-            }),
-            kind: ItemKind::Dir,
-            what: "openshell state for that same shell: its OIDC tokens".into(),
-            required: false,
-        },
-    ];
-
-    for path in select_kubeconfigs(&home, apps_domain.as_deref()).paths {
-        let basename = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "config".to_string());
-        targets.push(Target {
-            name: format!("kube/{basename}"),
-            path,
-            kind: ItemKind::File,
-            what: "kubeconfig for the cluster named in .env".into(),
-            required: false,
-        });
-    }
-
-    // An escape hatch for anything this does not know about.
-    // Colon-separated, like PATH.
-    for raw in std::env::var("OWL_ENV_EXTRA").unwrap_or_default().split(':') {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(raw);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "extra".to_string());
-        let kind = if path.is_dir() { ItemKind::Dir } else { ItemKind::File };
-        targets.push(Target {
-            name: format!("extra/{name}"),
-            path,
-            kind,
-            what: "from OWL_ENV_EXTRA".into(),
-            required: false,
-        });
-    }
-
-    targets
+/// Empty by default: every field falls through to the variable the
+/// openshell tooling already understands, and then to the XDG-derived
+/// default. See [`Layout::resolve`].
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub owl_root: Option<PathBuf>,
+    pub store: Option<PathBuf>,
+    pub persona_root: Option<PathBuf>,
+    pub openshell_config: Option<PathBuf>,
+    pub openshell_state: Option<PathBuf>,
+    /// Colon-separated, like `KUBECONFIG` itself.
+    pub kubeconfig: Option<String>,
+    /// Colon-separated extra paths to capture.
+    pub extra: Option<String>,
 }
 
-/// Where the per-persona XDG trees live.
+/// Everything resolved: the repository, the store, and where each
+/// capturable thing lives for *this* shell.
 ///
-/// Upstream's guide runs each identity in its own terminal, scoped with
-/// `XDG_CONFIG_HOME`/`XDG_STATE_HOME` under one parent directory, so that
-/// each persona keeps its own gateway registration and OIDC tokens. OWL
-/// follows the same pattern under its own root -- see the per-persona
-/// terminals section of docs/RUN-THE-DEMO.md.
-///
-/// Capturing the whole root, rather than only the scope the invoking
-/// shell happens to have, is the point: changing cluster invalidates
-/// *every* persona's login at once, so they belong in one slot.
-pub fn persona_root(home: &Path) -> PathBuf {
-    env_path_var("OWL_PERSONA_ROOT")
-        .unwrap_or_else(|| xdg_dir("XDG_STATE_HOME", home, ".local/state").join("abds-owl"))
+/// Resolved once at startup and passed around, rather than each command
+/// re-reading the environment. That is what lets a flag, an `OWL_ENV_*`
+/// variable and an XDG default all be considered in one place with a
+/// stated precedence, instead of scattered `var_os` calls that disagree.
+pub struct Layout {
+    pub repo: PathBuf,
+    pub store: PathBuf,
+    pub persona_root: PathBuf,
+    pub openshell_config: PathBuf,
+    pub openshell_state: PathBuf,
+    pub kube: KubeSelection,
+    pub extra: Vec<PathBuf>,
+    /// `CLUSTER_APPS_DOMAIN` from `.env`. The kubeconfig search and most
+    /// of `status` hang off it, so it is resolved once here.
+    pub apps_domain: Option<String>,
+}
+
+impl Layout {
+    /// Resolve every path. Precedence, highest first:
+    ///
+    /// 1. the command-line flag, or its `OWL_ENV_*` variable;
+    /// 2. the older variable the openshell tooling already reads
+    ///    (`OWL_ROOT`, `OPENSHELL_CONFIG_DIR`, `KUBECONFIG`, ...), kept so
+    ///    a shell already set up for the demo keeps working unchanged;
+    /// 3. the XDG-derived default.
+    pub fn resolve(overrides: &Overrides) -> Result<Layout> {
+        let home = home_dir();
+        let repo = match overrides.owl_root.clone().or_else(|| env_path_var("OWL_ROOT")) {
+            Some(root) => root,
+            None => find_repo_root()?,
+        };
+
+        let env_path = repo.join(".env");
+        let apps_domain = std::fs::read_to_string(&env_path)
+            .map(|c| crate::facts::from_env_file(&c))
+            .ok()
+            .and_then(|f| {
+                f.into_iter()
+                    .find(|(k, _)| k == "apps_domain")
+                    .map(|(_, v)| v)
+            });
+
+        let kube_list = overrides
+            .kubeconfig
+            .clone()
+            .or_else(|| std::env::var("KUBECONFIG").ok())
+            .filter(|v| !v.trim().is_empty());
+
+        Ok(Layout {
+            store: resolve_store(overrides.store.clone(), &home)?,
+            persona_root: overrides
+                .persona_root
+                .clone()
+                .or_else(|| env_path_var("OWL_PERSONA_ROOT"))
+                .unwrap_or_else(|| {
+                    xdg_dir("XDG_STATE_HOME", &home, ".local/state").join("abds-owl")
+                }),
+            openshell_config: overrides
+                .openshell_config
+                .clone()
+                .or_else(|| env_path_var("OPENSHELL_CONFIG_DIR"))
+                .unwrap_or_else(|| xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("openshell")),
+            openshell_state: overrides
+                .openshell_state
+                .clone()
+                .or_else(|| env_path_var("OPENSHELL_STATE_DIR"))
+                .unwrap_or_else(|| {
+                    xdg_dir("XDG_STATE_HOME", &home, ".local/state").join("openshell")
+                }),
+            kube: select_kubeconfigs(&home, apps_domain.as_deref(), kube_list.as_deref()),
+            extra: split_paths(
+                overrides
+                    .extra
+                    .clone()
+                    .or_else(|| std::env::var("OWL_ENV_EXTRA").ok())
+                    .unwrap_or_default()
+                    .as_str(),
+            ),
+            repo,
+            apps_domain,
+        })
+    }
+
+    /// Everything that together points OWL at one cluster, as one identity.
+    ///
+    /// The OpenShell CLI follows the XDG base directory spec, and upstream
+    /// uses that as its whole identity-switching mechanism: one terminal
+    /// per persona, each with its own `XDG_CONFIG_HOME` and
+    /// `XDG_STATE_HOME`. So the paths below are resolved, never assumed.
+    ///
+    /// `parrot` is deliberately absent: it keeps no state of its own,
+    /// reading `OPENSHELL_GATEWAY` and `OPENSHELL_GATEWAY_ENDPOINT` from
+    /// the environment, so it follows whatever is captured here.
+    ///
+    /// The cache (`$XDG_CACHE_HOME/openshell`) is deliberately absent too:
+    /// it is re-derivable by definition, and stashing it would bloat every
+    /// slot for nothing.
+    pub fn targets(&self) -> Vec<Target> {
+        let mut targets = vec![
+            Target {
+                name: "env".into(),
+                path: self.repo.join(".env"),
+                kind: ItemKind::File,
+                what:
+                    "the repository's .env: cluster domain, Keycloak, realm, namespace, model keys"
+                        .into(),
+                required: true,
+            },
+            Target {
+                name: "personas".into(),
+                path: self.persona_root.clone(),
+                kind: ItemKind::Dir,
+                what: "per-persona XDG trees (oc-<persona>/{config,state}): each terminal's \
+                       gateway registration and OIDC tokens"
+                    .into(),
+                required: false,
+            },
+            Target {
+                name: "openshell-config".into(),
+                path: self.openshell_config.clone(),
+                kind: ItemKind::Dir,
+                what: "openshell config for a shell with no persona XDG set: gateway, \
+                       active_gateway, mTLS certificates"
+                    .into(),
+                required: false,
+            },
+            Target {
+                name: "openshell-state".into(),
+                path: self.openshell_state.clone(),
+                kind: ItemKind::Dir,
+                what: "openshell state for that same shell: its OIDC tokens".into(),
+                required: false,
+            },
+        ];
+
+        for path in &self.kube.paths {
+            let basename = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "config".to_string());
+            targets.push(Target {
+                name: format!("kube/{basename}"),
+                path: path.clone(),
+                kind: ItemKind::File,
+                what: "kubeconfig for the cluster named in .env".into(),
+                required: false,
+            });
+        }
+
+        // An escape hatch for anything this does not know about.
+        for path in &self.extra {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "extra".to_string());
+            targets.push(Target {
+                name: format!("extra/{name}"),
+                path: path.clone(),
+                kind: if path.is_dir() { ItemKind::Dir } else { ItemKind::File },
+                what: "from --extra / OWL_ENV_EXTRA".into(),
+                required: false,
+            });
+        }
+
+        targets
+    }
+
+    /// The persona directories that exist under the persona root.
+    ///
+    /// Discovered rather than listed: the cast is amaya/bruno/celia/diego
+    /// plus admin, but a run with a sixth identity must not be silently
+    /// left out of a snapshot.
+    pub fn personas(&self) -> Vec<Persona> {
+        let Ok(entries) = std::fs::read_dir(&self.persona_root) else {
+            return Vec::new();
+        };
+        let mut found: Vec<Persona> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let id = name.strip_prefix("oc-")?.to_string();
+                (!id.is_empty()).then(|| Persona {
+                    config_home: e.path().join("config"),
+                    state_home: e.path().join("state"),
+                    root: e.path(),
+                    id,
+                })
+            })
+            .collect();
+        // admin first — it is the terminal that deploys — then the rest
+        // alphabetical, so the report reads the same way twice running.
+        found.sort_by(|a, b| {
+            (a.id != "admin", &a.id).cmp(&(b.id != "admin", &b.id))
+        });
+        found
+    }
+
+    /// The gateway registration name from `.env`, else the chart default.
+    pub fn gateway(&self) -> String {
+        std::fs::read_to_string(self.repo.join(".env"))
+            .map(|c| crate::facts::from_env_file(&c))
+            .ok()
+            .and_then(|f| f.into_iter().find(|(k, _)| k == "gateway").map(|(_, v)| v))
+            .unwrap_or_else(|| "owl".to_string())
+    }
+}
+
+/// One persona's XDG tree, as `docs/RUN-THE-DEMO.md` sets it up.
+pub struct Persona {
+    pub id: String,
+    pub root: PathBuf,
+    /// What that terminal exports as `XDG_CONFIG_HOME`.
+    pub config_home: PathBuf,
+    /// What that terminal exports as `XDG_STATE_HOME`.
+    pub state_home: PathBuf,
+}
+
+impl Persona {
+    /// Where the CLI keeps a gateway's files.
+    ///
+    /// Both the config and the state tree are searched: which of the two
+    /// holds `oidc_token.json` has moved between openshell versions, and
+    /// a status report that looks in only one of them reports a perfectly
+    /// good login as missing.
+    pub fn gateway_dirs(&self, gateway: &str) -> Vec<PathBuf> {
+        [&self.config_home, &self.state_home]
+            .iter()
+            .map(|base| base.join("openshell/gateways").join(gateway))
+            .collect()
+    }
+
+    /// First existing match for a file under any of the gateway dirs.
+    pub fn gateway_file(&self, gateway: &str, name: &str) -> Option<PathBuf> {
+        self.gateway_dirs(gateway)
+            .into_iter()
+            .map(|dir| dir.join(name))
+            .find(|p| p.exists())
+    }
+}
+
+/// Split a colon-separated path list, like `PATH`.
+fn split_paths(raw: &str) -> Vec<PathBuf> {
+    raw.split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Which kubeconfigs were chosen, and whether they actually match.
@@ -164,8 +313,18 @@ pub struct KubeSelection {
 /// So search instead: every candidate whose `server:` belongs to the same
 /// cluster as `.env`'s apps domain. Several matches are kept, because
 /// per-user kubeconfigs for one cluster are all part of the setup.
-pub fn select_kubeconfigs(home: &Path, apps_domain: Option<&str>) -> KubeSelection {
-    let explicit = kubeconfig_env(home);
+///
+/// `kubeconfig_list` is the colon-separated value of `--kubeconfig` or
+/// `KUBECONFIG`; `None` means neither was set.
+pub fn select_kubeconfigs(
+    home: &Path,
+    apps_domain: Option<&str>,
+    kubeconfig_list: Option<&str>,
+) -> KubeSelection {
+    let explicit = match kubeconfig_list {
+        Some(raw) => split_paths(raw),
+        None => vec![home.join(".kube/config")],
+    };
     let Some(wanted) = apps_domain.and_then(crate::facts::cluster_suffix) else {
         // Nothing to match against; keep what the environment says.
         return KubeSelection { paths: explicit, matched_cluster: false };
@@ -213,19 +372,6 @@ pub fn select_kubeconfigs(home: &Path, apps_domain: Option<&str>) -> KubeSelecti
     }
 }
 
-/// Every file named by `KUBECONFIG`, or the default when it is unset.
-fn kubeconfig_env(home: &Path) -> Vec<PathBuf> {
-    match std::env::var("KUBECONFIG") {
-        Ok(raw) if !raw.trim().is_empty() => raw
-            .split(':')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        _ => vec![home.join(".kube/config")],
-    }
-}
-
 /// An XDG directory: the variable when set and absolute, else the default
 /// relative to `$HOME`. The spec says a relative value must be ignored.
 fn xdg_dir(var: &str, home: &Path, default: &str) -> PathBuf {
@@ -266,14 +412,14 @@ pub fn xdg_scope() -> Vec<(String, String)> {
 /// slot holds live credentials -- API keys, OIDC tokens, kubeconfig
 /// tokens, mTLS private keys -- and a directory inside a git work tree is
 /// one `git add -A` away from being published. This refuses such a path.
-pub fn store_root() -> Result<PathBuf> {
-    let home = home_dir();
-    let root = env_path_var("OWL_ENV_STORE")
-        .unwrap_or_else(|| xdg_dir("XDG_CONFIG_HOME", &home, ".config").join("abds-owl/envs"));
+pub fn resolve_store(override_: Option<PathBuf>, home: &Path) -> Result<PathBuf> {
+    let root = override_
+        .or_else(|| env_path_var("OWL_ENV_STORE"))
+        .unwrap_or_else(|| xdg_dir("XDG_CONFIG_HOME", home, ".config").join("abds-owl/envs"));
     if let Some(repo) = find_git_root(&root) {
         bail!(
             "refusing to keep credentials at {} -- it is inside the git work tree at {}.\n  \
-             Set OWL_ENV_STORE to a path outside any repository.",
+             Set --store, or OWL_ENV_STORE, to a path outside any repository.",
             root.display(),
             repo.display()
         );
@@ -294,11 +440,8 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Find the OWL repository from the current directory, or `OWL_ROOT`.
-pub fn repo_root() -> Result<PathBuf> {
-    if let Some(root) = env_path_var("OWL_ROOT") {
-        return Ok(root);
-    }
+/// Find the OWL repository by walking up from the current directory.
+fn find_repo_root() -> Result<PathBuf> {
     let mut cursor = std::env::current_dir().context("cannot read the current directory")?;
     loop {
         // Two markers, so a sibling checkout cannot match by accident.
@@ -308,7 +451,7 @@ pub fn repo_root() -> Result<PathBuf> {
         if !cursor.pop() {
             bail!(
                 "not inside the abds-owl repository (looked for seed/scene1-seed.json \
-                 and .env.example). Run from the repo, or set OWL_ROOT."
+                 and .env.example). Run from the repo, or pass --owl-root."
             );
         }
     }
@@ -379,10 +522,19 @@ impl Manifest {
     }
 
     /// Does this slot carry a login, or only configuration?
+    ///
+    /// Either the CLI's own state directory, or any persona terminal's
+    /// tree: a slot saved from a persona shell has its tokens under
+    /// `personas` and is just as much a login as one saved from a bare
+    /// shell.
     pub fn has_tokens(&self) -> bool {
         self.items
             .iter()
-            .any(|i| i.name == "openshell-state" && i.files > 0)
+            .any(|i| matches!(i.name.as_str(), "openshell-state" | "personas") && i.files > 0)
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.items.iter().map(|i| i.files).sum()
     }
 }
 
@@ -406,19 +558,70 @@ mod tests {
         assert!(validate_name(&"a".repeat(65)).is_err());
     }
 
+    /// A layout with every path pinned, so no test reads the ambient
+    /// environment. Process-wide `set_var` is unsound across the threads
+    /// `cargo test` uses, and a test that depended on the developer's own
+    /// `KUBECONFIG` would pass here and fail in CI.
+    fn fixed_layout(repo: &Path) -> Layout {
+        let home = PathBuf::from("/home/x");
+        Layout {
+            repo: repo.to_path_buf(),
+            store: home.join(".config/abds-owl/envs"),
+            persona_root: home.join(".local/state/abds-owl"),
+            openshell_config: home.join(".config/openshell"),
+            openshell_state: home.join(".local/state/openshell"),
+            kube: KubeSelection {
+                paths: vec![home.join(".kube/config")],
+                matched_cluster: false,
+            },
+            extra: Vec::new(),
+            apps_domain: None,
+        }
+    }
+
     #[test]
     fn the_openshell_state_directory_is_captured() {
         // The CLI keeps its OIDC tokens there. A slot without it restores
         // to a setup that silently demands a fresh browser login -- the
         // omission that prompted this whole function.
-        let names: Vec<String> = targets(Path::new("/tmp/repo"))
+        let names: Vec<String> = fixed_layout(Path::new("/tmp/repo"))
+            .targets()
             .into_iter()
             .map(|t| t.name)
             .collect();
         assert!(names.contains(&"openshell-state".to_string()));
         assert!(names.contains(&"openshell-config".to_string()));
+        assert!(names.contains(&"personas".to_string()));
         assert!(names.contains(&"env".to_string()));
         assert!(names.iter().any(|n| n.starts_with("kube/")));
+    }
+
+    #[test]
+    fn extra_paths_are_captured_under_their_own_prefix() {
+        let mut layout = fixed_layout(Path::new("/tmp/repo"));
+        layout.extra = split_paths("/tmp/one.conf: :/tmp/two.conf");
+        let names: Vec<String> = layout.targets().into_iter().map(|t| t.name).collect();
+        assert!(names.contains(&"extra/one.conf".to_string()));
+        assert!(names.contains(&"extra/two.conf".to_string()));
+        // The empty segment between the colons is not a path.
+        assert_eq!(names.iter().filter(|n| n.starts_with("extra/")).count(), 2);
+    }
+
+    #[test]
+    fn personas_are_discovered_with_admin_first() {
+        // The order is not cosmetic: admin is the terminal that deploys,
+        // and a report whose rows move between runs is hard to diff by eye.
+        let home = std::env::temp_dir().join(format!("owl-personas-{}", std::process::id()));
+        let root = home.join(".local/state/abds-owl");
+        for id in ["oc-bruno", "oc-amaya", "oc-admin", "not-a-persona"] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+        }
+        let mut layout = fixed_layout(Path::new("/tmp/repo"));
+        layout.persona_root = root;
+
+        let ids: Vec<String> = layout.personas().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["admin", "amaya", "bruno"], "admin first, then sorted");
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]
@@ -455,15 +658,25 @@ mod tests {
         )
         .unwrap();
 
-        let chosen = select_kubeconfigs(&home, Some("apps.ocp.live.example.com"));
+        let chosen = select_kubeconfigs(&home, Some("apps.ocp.live.example.com"), None);
         assert!(chosen.matched_cluster);
         assert_eq!(chosen.paths, [kube.join("config-the-live-one")]);
 
         // Nothing matching falls back, and says it did not match, so the
         // caller can warn rather than pretend.
-        let none = select_kubeconfigs(&home, Some("apps.ocp.absent.example.com"));
+        let none = select_kubeconfigs(&home, Some("apps.ocp.absent.example.com"), None);
         assert!(!none.matched_cluster);
         assert!(!none.paths.is_empty());
+
+        // An explicit list is still searched, not taken on trust: naming
+        // the dead one and asking for the live cluster finds neither, and
+        // says so rather than capturing the wrong credentials.
+        let explicit = select_kubeconfigs(
+            &home,
+            Some("apps.ocp.live.example.com"),
+            Some(kube.join("config").to_str().unwrap()),
+        );
+        assert!(!explicit.matched_cluster || explicit.paths == [kube.join("config-the-live-one")]);
 
         std::fs::remove_dir_all(&home).ok();
     }
@@ -473,11 +686,17 @@ mod tests {
         // Changing cluster invalidates every persona's login at once, so
         // the whole root belongs in one slot rather than just whichever
         // scope the invoking shell has.
-        let home = Path::new("/home/x");
+        let layout = fixed_layout(Path::new("/tmp/repo"));
         assert_eq!(
-            persona_root(home),
-            home.join(".local/state/abds-owl"),
+            layout.persona_root,
+            Path::new("/home/x/.local/state/abds-owl"),
             "default persona root"
+        );
+        assert!(
+            layout.targets().iter().any(|t| t.name == "personas"
+                && t.path == layout.persona_root
+                && t.kind == ItemKind::Dir),
+            "the whole root is one captured item"
         );
     }
 
@@ -485,7 +704,8 @@ mod tests {
     fn exactly_one_target_is_required() {
         // .env is the only thing a slot is useless without: a cluster you
         // have not logged into yet still has a valid .env.
-        let required: Vec<String> = targets(Path::new("/tmp/repo"))
+        let required: Vec<String> = fixed_layout(Path::new("/tmp/repo"))
+            .targets()
             .into_iter()
             .filter(|t| t.required)
             .map(|t| t.name)
@@ -501,10 +721,10 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let inside = repo.join("envs");
 
-        // SAFETY: single-threaded test.
-        unsafe { std::env::set_var("OWL_ENV_STORE", &inside) };
-        let result = store_root();
-        unsafe { std::env::remove_var("OWL_ENV_STORE") };
+        // Passed in rather than set in the environment: `set_var` is
+        // unsound across the threads `cargo test` runs, and taking the
+        // override as an argument is what makes this testable at all.
+        let result = resolve_store(Some(inside), Path::new("/home/x"));
         std::fs::remove_dir_all(&repo).ok();
 
         let err = result.expect_err("a store inside a work tree must be refused");

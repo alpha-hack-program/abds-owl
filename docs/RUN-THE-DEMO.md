@@ -72,20 +72,29 @@ cp .env.example .env && $EDITOR .env
 scripts/00-prereqs-check.sh
 ```
 
-Working against more than one cluster? Build `owl-env` and stash the set
-before you start, so switching back is one command rather than three edits:
+Build `owl-env` too. Its `status` answers "is this laptop set up correctly"
+in one screen, which is worth having before `00` as well as after:
 
 ```bash
 cargo build --release -p owl-env
-./target/release/owl-env save <cluster-name>
+./target/release/owl-env status
 ```
 
-It captures `.env`, the OpenShell config and **state** directories (the
-latter holds the CLI's OIDC tokens) and every file named by `KUBECONFIG`,
-all resolved through XDG — see the README's "Switching between clusters".
-It warns when the kubeconfig and `.env` disagree about which cluster this
-is, and when you restore a slot under a different XDG scope than it was
-saved under.
+Working against more than one cluster? Stash the set before you start, so
+switching back is one command rather than three edits:
+
+```bash
+./target/release/owl-env save <cluster-name>
+./target/release/owl-env diff <cluster-name>   # what `use` would change
+./target/release/owl-env use  <cluster-name>
+```
+
+It captures `.env`, every persona terminal's XDG tree, the OpenShell config
+and **state** directories (the latter holds the CLI's OIDC tokens) and the
+kubeconfig **for the cluster `.env` names**, all resolved through XDG — see
+the README's "Switching between clusters". It warns when the kubeconfig and
+`.env` disagree about which cluster this is, and when you restore a slot
+under a different XDG scope than it was saved under.
 
 `00` checks the tools, the cluster, the Agent Sandbox CRD, your `.env`, that
 the seed and realm parse, and runs the Rust test suite if `cargo` is around.
@@ -322,7 +331,10 @@ openshell whoami    # must be the persona you think it is, not a stale one
 ```
 
 `owl-env` captures this whole tree as one item, because changing cluster
-invalidates every persona's login at once.
+invalidates every persona's login at once. `owl-env status` checks each
+terminal separately, and will tell you when one of them holds a login that
+belongs to a different persona — which passes `openshell whoami` only if
+you read it carefully, and otherwise fails much later.
 
 ### Does the demo need `oc`?
 
@@ -464,5 +476,5 @@ oc delete keycloak keycloak -n keycloak         # and Keycloak
 | `openshell` commands affect the wrong thing | A missing `--workspace`. Every call in `scripts/` carries one. |
 | MCP calls return 401 | The `__OWL_ACCESS_TOKEN__` placeholder was not substituted. `scripts/lib-owl.sh`'s `substitute_token` retries three times and fails loudly; re-run the onboarding script. |
 | Everything worked, then stopped after a Keycloak restart | H2 storage. The realm is gone — re-import and re-onboard. |
-| Scripts act on the wrong cluster | `.env` and the kubeconfig disagree. `owl-env save <name>` warns about exactly this; `oc login` again. |
+| Scripts act on the wrong cluster | `.env` and the kubeconfig disagree. `owl-env status` names it under `kubeconfig`; `oc login` again. |
 | `openshell provider profile import` fails on the SPIFFE profile | Expected first failure of the preview path. Check the `token_grant` field names and record what you find in `UNVERIFIED.md`. |
