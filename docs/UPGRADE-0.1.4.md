@@ -14,6 +14,14 @@ slot, and there is no configuration knob. Fixed by
 lifetime exec cap with retry deadlines"* — which shipped in **v0.1.3**
 (2026-10-09). **v0.1.4** is current (2026-10-13) and is the target.
 
+Both charts exist and are pullable — checked 2026-10-14, so this is
+not blocked on a release:
+
+```console
+$ helm show chart oci://ghcr.io/nvidia/openshell/helm-chart --version 0.1.4
+version: 0.1.4   appVersion: 0.1.4
+```
+
 Everything in this demo is paid for in execs: an agent turn is 1, an
 app tool call is 2, an idle desktop window about 0.7 a minute. Two
 sandboxes were spent on 2026-10-13 and the symptom — sandbox `Ready`,
