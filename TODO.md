@@ -87,18 +87,20 @@
     great to generate alerts? -- mcp-maneuver has threat_envelope, so the rings
     can be drawn from a tool. Turning them into ALERTS is a CCIR in the
     engine, not a console change.
- - [] **Strip `apps/target` from git history.** 1320 MB across 4493 blobs,
-  against 6.8 MB of actual repository -- 99% of the history is a
-  `git add -A apps` I ran by accident on 2026-10-12. `f6eac71`
-  untracked them, which stops them being checked out but leaves every
-  blob in the pack for ever, so a clone is 509 MB.
-  Until it is done, clone with `--filter=blob:none`: full history,
-  blobs fetched on demand, and the old artefacts are never touched.
-  The fix is `git filter-repo --path apps/target --invert-paths`,
-  rewriting 20 commits from `722ba5a` and force-pushing `main`,
-  `0.1.4-upgrade` and `wip/gpui-app`. Every clone then needs
-  re-cloning -- which is cheap while it is only two machines, and is
-  the reason to do it sooner rather than later.
+ - [x] **Strip `apps/target` from git history.** Done 2026-10-14.
+  1320 MB across 4493 blobs of build artefacts against 6.8 MB of
+  actual repository -- 99% of the history was a `git add -A apps`.
+  `f6eac71` untracked them, which stopped them being checked out and
+  left every blob in the pack, so a clone was 509 MB.
+  `git filter-repo --path apps/target --invert-paths` rewrote 20
+  commits from `722ba5a`; `wip/gpui-app` branches at `d0dbf75`, before
+  the artefacts landed, so it was correctly left alone. Verified
+  before pushing by comparing tree hashes: all three branch tips
+  byte-identical, so only history changed and never content. A fresh
+  clone is now **1.2 MB**, 96 commits, 198 files.
+  Backup of the pre-rewrite `.git` kept at
+  `~/abds-owl-git-backup-20261014-094052.tar` (509 MB) -- delete it
+  once everyone has re-cloned.
 
  # Questions
 
