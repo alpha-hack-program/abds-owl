@@ -60,7 +60,27 @@ which was left running and untouched throughout.
    only SENTINEL, covers *intermittent* and *degraded* rather than only
    *denied*, and leaves real denied requests in the audit trail instead of
    an absence of alerts.
-2. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
+2. **The MCP gateway has never been switched on, on any version.**
+   `MCP_GATEWAY_ENABLED=false` in every committed `.env.example`; no OWL
+   `MCPServerRegistration` or `HTTPRoute` has ever existed on the cluster
+   (the four in `mcp-gateway-system` are the banking demo's). So
+   `helm/owl/templates/mcpserverregistration.yaml` is unexercised, and
+   `helm lint` cannot tell you otherwise -- the YAML is valid either way.
+   Reading it found two faults that flipping the flag would hit:
+   - it points `parentRefs` at `gatewayNamespace: mcp-gateway-system`,
+     but the Gateway actually lives in **`openshift-ingress`** (the
+     banking demo's routes all name that). The routes would be created
+     and silently never attach.
+   - nothing passes `mcpGatewayHost` to the `policies` chart, so every
+     persona's policy keeps allowing the six Services directly. The
+     policy template treats `mcpServers` and `mcpGatewayHost` as mutually
+     exclusive, so this is a real switch-over: `05`, `08`, `09`, `10` and
+     `switch-ddil.sh` all generate policy and all would need it.
+   Worth doing for the authorization story -- one chokepoint with
+   per-tool rules instead of six Envoy sidecars -- and not for exec cost,
+   which it does not change (docs/OPENSHELL-LIMITS.md).
+
+3. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
    `scripts/audit.sh denied` — the command DEMO-RUNBOOK closes the leak
    beat on — does not show it, and the runbook's claim that the direct
    call leaves "a `DENIED` audit row" is false for the leak case.
@@ -68,11 +88,11 @@ which was left running and untouched throughout.
    `ForbiddenRole | ForbiddenScope`. Whether `LeakRisk` and
    `RoeViolation` belong there is a decision about audit semantics, not a
    typo, so it is left open.
-3. **The desktop window.** It builds (Tauri needs `dbus-devel`,
+4. **The desktop window.** It builds (Tauri needs `dbus-devel`,
    `gtk3-devel`, `webkit2gtk4.1-devel` and friends; the 82 tests do not),
    and the router behind it serves the right identity and a real tool
    call. Nobody has looked at the panel.
-4. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
+5. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
    unverified.** The `binaries:` list SPIFFE requires from v0.1.3 composes
    a `_provider_owl_sentinel` group that grants network authorization and
    survives `openshell policy set`. Observed on 0.1.4: authorization moved
@@ -81,14 +101,14 @@ which was left running and untouched throughout.
    whatever actually grants authority — the profile's `endpoints:` list is
    the obvious candidate. This is the first thing to fix after the
    switches.
-5. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
+6. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
    SPIFFE path started working; `scripts/08`'s `client-secret` branch has
    not been run against a 0.1.4 gateway.
-6. **The console UI** on `owl-v4`. The realm carries the right redirect
+7. **The console UI** on `owl-v4`. The realm carries the right redirect
    URI; nobody has signed in.
-7. **The audit path**: collector, dashboard and session auditor are
+8. **The audit path**: collector, dashboard and session auditor are
    deployed there and have scored nothing.
-8. **Rollback.** Still untested — but blue/green means rollback is "keep
+9. **Rollback.** Still untested — but blue/green means rollback is "keep
    using `owl`", which is why it was chosen.
 
 ## Verified against a real cluster (sandbox341, 2026-10-07)

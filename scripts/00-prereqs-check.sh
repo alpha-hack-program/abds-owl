@@ -73,7 +73,14 @@ fi
 SPIRE_NS="$(oc get daemonset -A -o jsonpath='{range .items[?(@.metadata.name=="spire-agent")]}{.metadata.namespace}{"\n"}{end}' 2>/dev/null | tr '\n' ' ')"
 if [[ -n "${SPIRE_NS// /}" ]]; then
   printf '    SPIRE agent already in: %s\n' "${SPIRE_NS}"
-  warn "SENTINEL_AUTH=client-secret skips SPIRE entirely and is the recommended first run."
+  # Report what IS set before offering advice about it. The old line said
+  # only "SENTINEL_AUTH=client-secret ... is the recommended first run",
+  # which reads as a statement of the current value rather than a
+  # suggestion -- and was printed even when spiffe was configured.
+  printf '    SENTINEL_AUTH=%s\n' "${SENTINEL_AUTH:-spiffe (default)}"
+  if [[ "${SENTINEL_AUTH:-spiffe}" == "spiffe" ]]; then
+    warn "spiffe needs SPIRE and Keycloak client assertions; consider SENTINEL_AUTH=client-secret for a first run, which uses only GA features."
+  fi
 fi
 
 # The OWL namespace existing is fine on a re-run; another OpenShell in it is not.

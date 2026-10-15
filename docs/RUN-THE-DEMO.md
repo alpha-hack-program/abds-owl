@@ -274,7 +274,9 @@ environment was driven by its own. See
 > ```
 >
 > It needs `protoc`, `cmake` and `rustup` (the repo pins toolchain 1.95.0
-> and fetches it itself). Verified on `x86_64-apple-darwin`, 2026-10-08.
+> and fetches it itself). Verified on `x86_64-apple-darwin` at **v0.1.2**
+> on 2026-10-08 and again at **v0.1.4** on 2026-10-15 — same recipe, same
+> toolchain pin, only the tag changes.
 
 ### Switching between clusters
 
