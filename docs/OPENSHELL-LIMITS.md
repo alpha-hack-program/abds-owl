@@ -1,13 +1,48 @@
 # What a sandbox costs, and what runs out
 
-Measured on 2026-10-13 against OpenShell **v0.1.2**, the version this
-guide is written for. Two sandboxes died mid-session and the symptom
-sent three people — well, one agent, three times — after the wrong
-fault. This is what is actually going on, what was wrong about the
-first two explanations, and what to do.
+Measured on 2026-10-13 against OpenShell **v0.1.2**. Two sandboxes died
+mid-session and the symptom sent three people — well, one agent, three
+times — after the wrong fault. This is what was actually going on, what
+was wrong about the first two explanations, and what to do.
 
-Short version: **execs are a consumable, 4,096 per sandbox, and
-v0.1.3 removes the limit.**
+Short version: **on v0.1.0–v0.1.2 execs were a consumable, 4,096 per
+sandbox. v0.1.4 removes the limit, and that has been verified here
+rather than taken from the release notes.**
+
+> **Which versions this applies to.** Everything below describes
+> **v0.1.0 through v0.1.2** and is written in the past tense where it no
+> longer holds. On **v0.1.4** there is no lifetime exec cap. If you are
+> on 0.1.4 and a sandbox has stopped resolving names, this page is the
+> wrong page — but [the symptom section](#the-symptom-and-why-it-misleads)
+> is still worth reading, because ruling out `switch-ddil.sh` first
+> remains the right move.
+
+## Verified on v0.1.4, 2026-10-14
+
+Both runs on one cluster, the same day, with the same probe
+(`scripts/exec-cap-probe.sh`) against a throwaway sandbox:
+
+| version | result |
+|---|---|
+| **0.1.2** | **stopped at exec 4,096** — 4,080 in the run plus 16 spent provisioning and smoke-testing |
+| **0.1.4** | **completed 4,100** with no refusal, and the sandbox still execs afterwards |
+
+Exactly the documented number, and then gone. The 0.1.2 sandbox stayed
+`READY=True` throughout, kept refusing every subsequent exec, and
+`clock.sh state` showed `"switches":[]`, ruling out the `ddil` switch.
+
+**The error text is not what you would grep for.** The upgrade brief
+predicted `boundary generation exec request limit reached`. What a
+spent 0.1.2 sandbox actually says is:
+
+```text
+code: 'The service is currently unavailable'
+message: "exec relay closed before the command reported an exit status"
+```
+
+That names neither execs nor a limit, and reads like a transient network
+fault — an invitation to retry rather than to count. It is a fair part
+of why this was misdiagnosed twice.
 
 ## The symptom, and why it misleads
 
@@ -75,7 +110,7 @@ than two numbers.
 
 Design: [NVIDIA/OpenShell#2712](https://github.com/NVIDIA/OpenShell/issues/2712).
 
-## The limit: 4,096 execs per sandbox, for ever
+## The limit: 4,096 execs per sandbox, for ever (v0.1.0–v0.1.2)
 
 [NVIDIA/OpenShell#4103](https://github.com/NVIDIA/OpenShell/issues/4103):
 
@@ -87,16 +122,18 @@ implemented as permanently retained request-ID evidence, so, in a
 commenter's words, "retaining every request ID forever makes replay
 protection become a lifetime admission quota."
 
-- Affects **v0.1.0 through v0.1.2**. This cluster runs
-  `ghcr.io/nvidia/openshell/supervisor:0.1.2`.
+- Affected **v0.1.0 through v0.1.2**. Fixed in v0.1.3; confirmed on
+  `ghcr.io/nvidia/openshell/supervisor:0.1.4` above.
 - **No configuration knob.** No flag, no environment variable. The
   acceptance criterion was to remove the limit, not to raise it.
 - Fixed by [#4105](https://github.com/NVIDIA/OpenShell/pull/4105),
   *"replace lifetime exec cap with retry deadlines"*, shipped in
   **v0.1.3** (2026-10-09). **v0.1.4** is current (2026-10-13).
 
-So until the upgrade, count execs. Everything here is paid for in
-them:
+On 0.1.2 that meant counting execs. The costs below were measured then
+and are still accurate as *costs* — they are simply no longer a budget
+to husband. They remain worth knowing: an idle window is still work
+somebody's sandbox is doing for nothing.
 
 | | execs | notes |
 |---|---|---|
@@ -159,6 +196,8 @@ Keeps `/sandbox`, the uploaded files and the OpenShell registration.
 
 ```bash
 oc -n owl delete pod os-supervisor-<uuid>
+# WAIT for Stopped before starting -- see below
+scripts/persona.sh amaya -- openshell sandbox list --workspace amaya
 scripts/persona.sh amaya -- openshell sandbox start amaya-tf1 --workspace amaya
 ```
 
@@ -166,6 +205,17 @@ Two things that look wrong and are not: deleting only the supervisor
 takes the sandbox pod with it, and the `Sandbox` CR goes to
 `SandboxSuspended`. `start` brings both back with the same UUIDs. The
 name is **positional** — `start` does not accept `-n`.
+
+**Wait for `Stopped`.** Run straight after the delete, `start` fails
+with *"sandbox must be Stopped, Completed, or a failed main-process
+Error to start (current phase: Provisioning)"*. It takes a minute or so
+to settle. The phase to watch is the **gateway's**, from `sandbox list`
+— not the CR, whose `.status.phase` is empty; the CR only shows
+`SandboxSuspended` as a Ready-condition reason throughout.
+
+**It does reset the budget**, confirmed 2026-10-14 on a deliberately
+spent 0.1.2 sandbox: after suspend and start it accepted execs again.
+So on 0.1.2 this really was a two-minute recovery rather than a rebuild.
 
 Recreating the sandbox also works and is what was done on 2026-10-11,
 but it costs a re-provision and a re-upload.
@@ -206,5 +256,9 @@ does:
   roles — but egress control is a second layer and you would be
   removing it for the app path.
 
-And the honest ordering: **upgrade first**, and the constraint goes
-away without any of it.
+And the honest ordering was: **upgrade first**, and the constraint goes
+away without any of it. That is what happened — the upgrade landed on
+2026-10-14 and none of the three was needed. The section is kept
+because the reasoning still applies to any future per-sandbox budget,
+and because "an MCP gateway would fix this" is a conclusion people
+reach on their own.

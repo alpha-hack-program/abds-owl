@@ -473,3 +473,68 @@ allowed to do -- which is the question an audience actually has.
 person, and `evaluate_target_area` derives the approver role from the
 CDE tier, so authority is modelled positionally already. Delegation is a
 move between echelons, not a special case bolted on.
+
+---
+
+## 7. The 0.1.2 → 0.1.4 upgrade
+
+### Blue/green, not in place
+
+The brief's plan was `helm upgrade` on the `owl` release and recreate
+the four Sandbox CRs. We stood up a second namespace instead — `owl-v4`,
+its own Keycloak realm, its own chart version — and left `owl` running
+0.1.2 untouched.
+
+The deciding argument was rollback. The brief's own rollback (`.env`
+back to `0.1.2`, re-run `scripts/02`, re-provision) was **never
+tested**, and the brief says so. With blue/green, rollback is "keep
+using `owl`", which needs no testing at all. It also makes the
+comparison that proves the upgrade possible: both versions answering on
+one cluster at the same time.
+
+What it cost: a second postgres, mosquitto, six MCP servers with their
+Envoy sidecars, console, scenario player and audit stack. On a lab
+cluster that is cheap; on a constrained one it would not be.
+
+What it required, and neither was obvious:
+
+- **`OWL_ENV_FILE`.** `lib-owl.sh` sourced `.env` over the environment,
+  so `OPENSHELL_NAMESPACE=owl-v4 scripts/...` silently installed into
+  `owl`. The override had to be a file.
+- **A namespaced `ClusterSPIFFEID`.** It was called `owl-sentinel`, flat.
+  `oc apply` matches on name, so provisioning the second environment
+  would have rewritten the first one's selector and killed its SENTINEL
+  silently. It was the only hardcoded cluster-scoped name in the repo;
+  the chart's RBAC and audit-dashboard's binding were already namespaced.
+
+Both CLIs are kept side by side — 0.1.2 on `PATH`, 0.1.4 under
+`~/.local/openshell/0.1.4/bin` — because a CLI a minor version from its
+gateway is untested here. There is a prebuilt
+`openshell-x86_64-unknown-linux-musl` for 0.1.4; the "build from source"
+note in RUN-THE-DEMO is a **macOS** constraint, not a Linux one.
+
+### The two workarounds stay, with different reasons
+
+`FEED_RETRY_MIN`/`next_retry` in `apps/owl-app-router/src/mcp.rs` and
+the adaptive `pollInterval` in `crates/owl-console/static/index.html`
+both landed to stop an exec budget being drained. That budget no longer
+exists — measured, not assumed: 4,100 execs in one 0.1.4 sandbox with
+no refusal, where 0.1.2 stopped at exactly 4,096.
+
+They stay anyway, because neither was only about the cap:
+
+- A one-second reconnect loop is a **retry storm** on any version. The
+  measured harm was contention, not exhaustion — the operator's clicks
+  lost the race to the feed and returned `Could not resolve host` four
+  times and then a 502.
+- A twelve-execs-a-minute idle window is still twelve execs a minute of
+  a sandbox doing nothing useful.
+
+What changed is the comments. The console's comment justified itself
+with the **DNS-mapping theory that OPENSHELL-LIMITS.md explicitly
+refutes** — "the supervisor stops publishing at about five hundred and
+the sandbox is then dead". That was wrong when written and wrong twice
+over now. It is rewritten to name itself as the wrong answer rather than
+deleted, because it is the obvious thing to think and the next reader
+will think it too.
+

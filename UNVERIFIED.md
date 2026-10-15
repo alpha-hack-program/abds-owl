@@ -3,6 +3,53 @@
 What was built but never run, and why. Read this before trusting anything in
 `helm/`, `scripts/`, `spire/`, `providers/` or `policies/`.
 
+## Verified on 0.1.4, blue/green (sandbox341, 2026-10-14)
+
+The upgrade branch. A second environment, namespace `owl-v4`, realm
+`owl-v4`, OpenShell **0.1.4**, standing beside the 0.1.2 `owl` one,
+which was left running and untouched throughout.
+
+**Verified, on 0.1.4:**
+
+- **The exec cap is gone.** 4,100 execs in a throwaway sandbox with no
+  refusal, against 0.1.2 stopping at exactly 4,096 on the same cluster
+  the same day. `scripts/exec-cap-probe.sh`, both directions. This is
+  the one thing the branch existed to establish.
+- **Coexistence.** Three OpenShell installs on one cluster
+  (`keycloak-oidc-demo`, `owl`, `owl-v4`) with no collision: the chart's
+  only cluster-scoped objects are a ClusterRole/Binding whose names
+  embed the namespace, and it ships no CRDs, so the shared Agent Sandbox
+  CRD is untouched. Confirmed by rendering both chart versions offline
+  and by reading the live objects.
+- The six MCP servers: all 2/2, all reachable through the sandbox
+  policy, all returning 401 unauthenticated.
+- A real MCP tool call end to end — router, sandbox exec, Envoy JWT and
+  realm-role RBAC, `mcp-fusion/get_tracks`.
+- An agent turn (`claude -p`), and headless logins for three personas.
+- The 0.1.2-pinned `openshell-sdk` in `apps/` talks to a 0.1.4 gateway
+  without complaint.
+- The suspend/start recovery resets a spent 0.1.2 sandbox's budget.
+
+**NOT verified on 0.1.4, in the order worth attacking:**
+
+1. **The six switches.** Item 5 of the upgrade brief and the only thing
+   that exercises authority end to end. `owl-v4` has never had the
+   scenario clock started, so no switch has been thrown there.
+2. **The desktop window.** It builds (Tauri needs `dbus-devel`,
+   `gtk3-devel`, `webkit2gtk4.1-devel` and friends; the 82 tests do not),
+   and the router behind it serves the right identity and a real tool
+   call. Nobody has looked at the panel.
+3. **SENTINEL.** `SENTINEL_AUTH=client-secret` on both environments, so
+   steps 06-08 and the SPIFFE path are untouched on 0.1.4. The
+   `ClusterSPIFFEID` namespacing fix is therefore **unexercised** — it is
+   reasoned and unit-checked, not run.
+4. **The console UI** on `owl-v4`. The realm carries the right redirect
+   URI; nobody has signed in.
+5. **The audit path**: collector, dashboard and session auditor are
+   deployed there and have scored nothing.
+6. **Rollback.** Still untested — but blue/green means rollback is "keep
+   using `owl`", which is why it was chosen.
+
 ## Verified against a real cluster (sandbox341, 2026-10-07)
 
 First contact with an actual OpenShift. `scripts/00-prereqs-check.sh` runs

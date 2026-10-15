@@ -230,11 +230,16 @@ On Fedora/RHEL x86_64, or macOS on **Apple Silicon**, take the published
 build:
 
 ```bash
-OPENSHELL_VERSION=0.1.2        # matches OPENSHELL_CHART_VERSION in .env
+OPENSHELL_VERSION=0.1.4        # matches OPENSHELL_CHART_VERSION in .env
 
 # Fedora / RHEL
 sudo dnf install -y \
   "https://github.com/NVIDIA/OpenShell/releases/download/v${OPENSHELL_VERSION}/openshell-${OPENSHELL_VERSION}-1.fc44.x86_64.rpm"
+
+# Linux x86_64, no root and no package manager -- a tarball, which is
+# also how you keep two versions side by side during an upgrade
+curl -sL "https://github.com/NVIDIA/OpenShell/releases/download/v${OPENSHELL_VERSION}/openshell-x86_64-unknown-linux-musl.tar.gz" \
+  | tar xzf - -C ~/.local/openshell/${OPENSHELL_VERSION}/bin
 
 # macOS, Apple Silicon only
 curl -sL "https://github.com/NVIDIA/OpenShell/releases/download/v${OPENSHELL_VERSION}/openshell-aarch64-apple-darwin.tar.gz" \
@@ -243,7 +248,17 @@ curl -sL "https://github.com/NVIDIA/OpenShell/releases/download/v${OPENSHELL_VER
 
 The release tag carries a `v`; `OPENSHELL_CHART_VERSION` must not.
 
-> **On an Intel Mac there is no published build.** v0.1.2 ships
+**Keep the CLI and the gateway on the same version.** A CLI a minor
+version from its gateway is untested here. During the 0.1.2 → 0.1.4
+upgrade both were kept installed at once — 0.1.2 on `PATH`, 0.1.4 under
+`~/.local/openshell/0.1.4/bin` and selected per command — so each
+environment was driven by its own. See
+[`docs/UPGRADE-0.1.4.md`](UPGRADE-0.1.4.md).
+
+> **On an Intel Mac there is no published build.** This is a **macOS**
+> constraint only — Linux x86_64 has had a published build throughout,
+> including 0.1.4, so nobody on Linux needs to compile anything.
+> v0.1.2 ships
 > `aarch64-apple-darwin` only; upstream's `install.sh` fails with *"Intel
 > macOS is not supported because no x86_64-apple-darwin release assets are
 > published"*, the Homebrew formula is `depends_on arch: :arm64`, and the
@@ -599,13 +614,30 @@ scripts/persona.sh admin run scripts/clock.sh state   # 05:12Z, paused
 ### 6. Onboard the humans
 
 ```bash
-scripts/05-onboard-human.sh amaya
-scripts/05-onboard-human.sh bruno
-scripts/10-provision-admin-sandbox.sh   # the operator's terminal
+scripts/persona.sh admin -- scripts/05-onboard-human.sh amaya
+scripts/persona.sh admin -- scripts/05-onboard-human.sh bruno
+scripts/persona.sh admin -- scripts/10-provision-admin-sandbox.sh
 
 # or, for the Codex harness:
-OWL_AGENT=codex scripts/05-onboard-human.sh amaya
+OWL_AGENT=codex scripts/persona.sh admin -- scripts/05-onboard-human.sh amaya
 ```
+
+**Why `persona.sh admin --` and not the bare script.** These create
+workspaces and add members, so they need a scope holding an active
+gateway *and* the `openshell-admin` role. A bare invocation uses
+`~/.config/openshell`, the no-persona scope — and nothing registers a
+gateway there. `headless-login.sh` registers one per persona, under
+`~/.local/state/abds-owl/oc-<persona>/`, which is the whole point of
+[per-persona terminals](#per-persona-terminals).
+
+Bare, the failure is nasty rather than obvious: `workspace create` and
+`workspace member add` are both `2>/dev/null || true`, so they fail
+silently, and the script dies at the next step. The error now names the
+real cause (`No active gateway`) rather than exiting with no output at
+all, which is what it did before the `profile_apply` fix.
+
+The same applies to `08-provision-sentinel.sh` and
+`09-provision-audited-staff.sh` below.
 
 Each gets **their own OpenShell workspace**. This is not tidiness:
 
