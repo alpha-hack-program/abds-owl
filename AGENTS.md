@@ -63,7 +63,7 @@ first's logins, and back the working one up first with `owl-env save`.
 ## Before you commit
 
 ```bash
-cargo test --workspace                       # 263, all green
+cargo test --workspace                       # 290, all green
 cd apps && cargo test                         # 82 -- the desktop app is its own workspace
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
@@ -72,6 +72,22 @@ for c in helm/audit-collector helm/audit-dashboard helm/owl policies; do helm li
 
 `helm/openshell` is a values overlay, not a chart — `helm lint` on it
 fails correctly.
+
+**`cd apps && cargo test` needs the Tauri system libraries**, because the
+workspace build includes `owl-app-shell` even though every one of the 82
+tests lives in `owl-app-core`, `-router` and `-probe`. On a fresh Fedora
+the first failure is `libdbus-sys`, and installing only `dbus-devel`
+moves it one crate along:
+
+```bash
+sudo dnf install -y dbus-devel gtk3-devel webkit2gtk4.1-devel \
+  javascriptcoregtk4.1-devel libsoup3-devel atk-devel pango-devel \
+  gdk-pixbuf2-devel glib2-devel libappindicator-gtk3-devel \
+  librsvg2-devel openssl-devel
+```
+
+Without them, `cargo test -p owl-app-core -p owl-app-router -p
+owl-app-probe` still runs all 82. Only the window needs the libraries.
 
 **No test may read or write process environment.** That was a real bug,
 fixed by injecting a lookup (`Config::resolve`, `TokenSource::resolve`,
