@@ -229,7 +229,15 @@ profile_apply() {
   local id
   id="$(sed -n 's/^id:[[:space:]]*//p' "${file}" | head -1)"
   [[ -n "${id}" ]] || die "no 'id:' in ${file}"
-  if openshell provider profile import -f "${file}" --workspace "${workspace}" 2>/dev/null; then
+  # The import's own error is kept rather than discarded. It used to go to
+  # /dev/null on the assumption that a failure here means "already exists",
+  # and every other cause then surfaced as the WRONG error several lines
+  # below -- or, until the fix under `rv`, as no error whatsoever. The one
+  # that actually happened: "not a member of workspace 'amaya'", reported
+  # as a resource_version problem.
+  local import_err
+  import_err="$(owl_tmpfile log "profile-import-${id}")"
+  if openshell provider profile import -f "${file}" --workspace "${workspace}" 2>"${import_err}"; then
     return 0
   fi
 
@@ -239,10 +247,23 @@ profile_apply() {
   # you edited the version that is actually registered. The files in
   # providers/ carry no resource_version, so read the live one and splice
   # it in.
+  #
+  # The `|| true` is load-bearing, not defensive. This file runs under
+  # `set -euo pipefail`: without it a failing export makes the assignment
+  # itself non-zero, `set -e` exits on the spot, and the `die` below -- the
+  # line whose whole purpose is to say what went wrong -- is unreachable.
+  # The symptom is a script that stops dead with status 1 and prints
+  # nothing at all, which is how a plain "not a member of workspace" took
+  # a bash -x to find.
   local rv updated
   rv="$(openshell provider profile export "${id}" --workspace "${workspace}" 2>/dev/null \
-        | sed -n 's/^resource_version:[[:space:]]*//p' | head -1)"
-  [[ -n "${rv}" ]] || die "profile ${id} exists but could not be exported to read its resource_version"
+        | sed -n 's/^resource_version:[[:space:]]*//p' | head -1 || true)"
+  if [[ -z "${rv}" ]]; then
+    warn "could not import provider profile ${id}, and could not export it either."
+    warn "The import said:"
+    sed 's/^/    /' "${import_err}" >&2
+    die "profile ${id}: neither import nor export worked -- see the import error above"
+  fi
   say "Profile ${id} exists at version ${rv}; updating it"
   updated="$(owl_tmpfile yaml "${id}-v${rv}")"
   { printf 'resource_version: %s\n' "${rv}"; cat "${file}"; } > "${updated}"
