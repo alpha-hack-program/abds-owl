@@ -3,18 +3,19 @@
 //! Moving between clusters means changing several things at once: the
 //! repository's `.env`, the OpenShell CLI's config (registered gateway,
 //! `active_gateway`, mTLS certificates), the CLI's *state* (its OIDC
-//! tokens), and the kubeconfig. Change some but not all and you get a
-//! setup that looks fine and fails somewhere unhelpful — a token minted
-//! against the wrong realm, or a gateway whose certificate was issued by a
-//! cluster that no longer exists.
+//! tokens), every persona terminal's XDG tree, and the kubeconfig. Change
+//! some but not all and you get a setup that looks fine and fails
+//! somewhere unhelpful — a token minted against the wrong realm, or a
+//! gateway whose certificate was issued by a cluster that no longer
+//! exists.
 //!
 //! ```text
+//! owl-env status               are the files in order, and what to run if not
+//! owl-env where                what it would capture, and the XDG scope
 //! owl-env save sandbox341      capture what is in use now
 //! owl-env list                 what is stashed, and what is active
+//! owl-env diff sandbox341      what `use` would change
 //! owl-env use sandbox341       put a slot back into place
-//! owl-env show sandbox341      what a slot holds
-//! owl-env rm sandbox341
-//! owl-env where                what it would capture, and the XDG scope
 //! ```
 //!
 //! # XDG, and why it matters here
@@ -24,7 +25,14 @@
 //! persona, each with its own `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. So
 //! every path is resolved through XDG rather than assumed, the scope in
 //! force is recorded in the slot, and `use` warns when restoring under a
-//! different one. `OWL_ENV_EXTRA` takes anything this does not know about.
+//! different one.
+//!
+//! Each resolved path can also be pinned with a flag or its `OWL_ENV_*`
+//! variable — `--store`/`OWL_ENV_STORE`, `--persona-root`/
+//! `OWL_ENV_PERSONA_ROOT`, and so on. The older names the demo scripts
+//! already export (`OWL_ROOT`, `OPENSHELL_CONFIG_DIR`, `KUBECONFIG`) are
+//! still honoured underneath, so a shell set up for the guide keeps
+//! working unchanged. `owl-env where` prints what won.
 //!
 //! # These are credentials
 //!
@@ -38,147 +46,394 @@
 //!   rather than inherited, because a kubeconfig is often world-readable;
 //! - the manifest records only non-secret identifying facts, from an
 //!   allow-list, and a test asserts no key or password can reach it;
-//! - nothing is ever printed except those same facts.
+//! - `status` reports a credential as set or not set, never by value, and
+//!   `diff` compares bytes without ever printing them.
 //!
 //! `parrot` needs no slot: it keeps no state, reading `OPENSHELL_GATEWAY`
 //! and `OPENSHELL_GATEWAY_ENDPOINT` from the environment, so it follows
 //! whatever is captured here.
 
+mod diff;
 mod facts;
+mod fmt;
 mod fsutil;
+mod probe;
 mod slot;
+mod status;
 
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
 
-use slot::{CapturedItem, ItemKind, Manifest, Target};
+use diff::{Change, Diff};
+use slot::{CapturedItem, ItemKind, Layout, Manifest, Overrides, Target};
+use status::Level;
 
-const USAGE: &str = "\
-owl-env — stash and switch the config and credentials that point OWL at one cluster
+#[derive(Parser)]
+#[command(
+    name = "owl-env",
+    version,
+    about = "Stash and switch the config and credentials that point OWL at one cluster",
+    long_about = "Stash and switch the config and credentials that point OWL at one cluster.\n\n\
+                  A \"slot\" is one complete setup: the repository's .env, every persona\n\
+                  terminal's XDG tree, the OpenShell CLI's config and OIDC tokens, and the\n\
+                  kubeconfig for the cluster .env names. Save one per cluster and switch\n\
+                  between them instead of editing three things and forgetting the fourth.\n\n\
+                  Slots hold live credentials. They are kept outside the repository,\n\
+                  owner-only, and the tool refuses a store path inside a git work tree.",
+    after_help = "Paths resolve through XDG, because the openshell CLI does. \
+                  Run `owl-env where` to see what won."
+)]
+struct Cli {
+    /// The abds-owl repository (default: found by walking up from the current directory)
+    #[arg(long, global = true, env = "OWL_ENV_ROOT", value_name = "PATH")]
+    owl_root: Option<PathBuf>,
 
-USAGE:
-    owl-env save <slot> [--force]   capture what is in use now
-    owl-env use <slot> [--force]    put a slot back into place
-    owl-env list                    slots, newest first, with the active one marked
-    owl-env show <slot>             what a slot holds
-    owl-env rm <slot>               delete a slot
-    owl-env where                   what it would capture, and the XDG scope in force
+    /// Where slots are stored (default: $XDG_CONFIG_HOME/abds-owl/envs)
+    #[arg(long, global = true, env = "OWL_ENV_STORE", value_name = "PATH")]
+    store: Option<PathBuf>,
 
-OPTIONS:
-    --force     save: overwrite an existing slot
-                use:  restore even when the current .env is not stashed
+    /// Parent of the oc-<persona> terminal trees (default: $XDG_STATE_HOME/abds-owl)
+    #[arg(long, global = true, env = "OWL_ENV_PERSONA_ROOT", value_name = "PATH")]
+    persona_root: Option<PathBuf>,
 
-CAPTURES:
-    .env, the openshell config dir, the openshell state dir (its OIDC
-    tokens), and every file named by KUBECONFIG. All resolved through XDG,
-    because the openshell CLI follows it and upstream switches identity
-    with it. `owl-env where` prints the resolved paths.
+    /// The openshell config dir (default: $XDG_CONFIG_HOME/openshell)
+    #[arg(long, global = true, env = "OWL_ENV_OPENSHELL_CONFIG", value_name = "PATH")]
+    openshell_config: Option<PathBuf>,
 
-ENVIRONMENT:
-    OWL_ROOT              the repository; otherwise found from the working directory
-    OWL_ENV_STORE         where slots live; default $XDG_CONFIG_HOME/abds-owl/envs
-    OWL_ENV_EXTRA         colon-separated extra paths to capture
-    XDG_CONFIG_HOME       openshell config;    default ~/.config
-    XDG_STATE_HOME        openshell tokens;    default ~/.local/state
-    KUBECONFIG            may list several files; all are captured
-    OPENSHELL_CONFIG_DIR  overrides the XDG-derived config path
-    OPENSHELL_STATE_DIR   overrides the XDG-derived state path
+    /// The openshell state dir, its OIDC tokens (default: $XDG_STATE_HOME/openshell)
+    #[arg(long, global = true, env = "OWL_ENV_OPENSHELL_STATE", value_name = "PATH")]
+    openshell_state: Option<PathBuf>,
 
-Slots hold live credentials. They are kept outside the repository, owner-only,
-and the tool refuses a store path inside a git work tree.";
+    /// Kubeconfig(s), colon-separated (default: KUBECONFIG, else the one matching .env)
+    #[arg(long, global = true, env = "OWL_ENV_KUBECONFIG", value_name = "PATHS")]
+    kubeconfig: Option<String>,
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("owl-env: {e:#}");
-        std::process::exit(1);
+    /// Extra paths to capture, colon-separated
+    #[arg(long, global = true, env = "OWL_ENV_EXTRA", value_name = "PATHS")]
+    extra: Option<String>,
+
+    /// Machine-readable output
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Never emit ANSI colour (also honours NO_COLOR)
+    #[arg(long, global = true)]
+    no_color: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check that .env, the logins and the slot store are in order
+    Status {
+        /// Treat warnings as failures (exit non-zero on either)
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Show every path a slot would capture, and the XDG scope in force
+    Where,
+    /// Capture the current setup into a named slot
+    Save {
+        /// Slot name, e.g. sandbox341
+        name: String,
+        /// Free-text reminder of what this slot is
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+        /// Overwrite an existing slot of the same name
+        #[arg(long)]
+        force: bool,
+    },
+    /// List saved slots, newest first, with the active one marked
+    List,
+    /// Show one slot in detail
+    Show {
+        /// Slot name
+        name: String,
+    },
+    /// Compare a slot against the files on disk right now
+    Diff {
+        /// Slot name
+        name: String,
+        /// Include unchanged files
+        #[arg(long)]
+        all: bool,
+    },
+    /// Put a slot back into place
+    ///
+    /// Aliased to `restore`, which is what the sibling tool
+    /// openshell-demos/util/demo-env calls it. The two are routinely used
+    /// on the same machine and guessing wrong should not be an error.
+    #[command(alias = "restore")]
+    Use {
+        /// Slot name
+        name: String,
+        /// Restore even when the current .env is not stashed
+        #[arg(long)]
+        force: bool,
+        /// Print what would change and stop
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete a slot
+    Rm {
+        /// Slot name
+        name: String,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // JSON output is never painted: an escape sequence in a field is a
+    // parsing problem for whatever is reading it.
+    fmt::init_color(cli.no_color || cli.json);
+
+    let overrides = Overrides {
+        owl_root: cli.owl_root.clone(),
+        store: cli.store.clone(),
+        persona_root: cli.persona_root.clone(),
+        openshell_config: cli.openshell_config.clone(),
+        openshell_state: cli.openshell_state.clone(),
+        kubeconfig: cli.kubeconfig.clone(),
+        extra: cli.extra.clone(),
+    };
+
+    let layout = match Layout::resolve(&overrides) {
+        Ok(layout) => layout,
+        Err(e) => return fail(&e),
+    };
+
+    let result = match &cli.command {
+        Command::Status { strict } => cmd_status(&layout, *strict, cli.json),
+        Command::Where => cmd_where(&layout, cli.json),
+        Command::Save { name, note, force } => {
+            cmd_save(&layout, name, note.as_deref(), *force, cli.json)
+        }
+        Command::List => cmd_list(&layout, cli.json),
+        Command::Show { name } => cmd_show(&layout, name, cli.json),
+        Command::Diff { name, all } => cmd_diff(&layout, name, *all, cli.json),
+        Command::Use { name, force, dry_run } => {
+            cmd_use(&layout, name, *force, *dry_run, cli.json)
+        }
+        Command::Rm { name } => cmd_rm(&layout, name),
+    };
+
+    match result {
+        Ok(code) => code,
+        Err(e) => fail(&e),
     }
 }
 
-fn run() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let flags: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| a.starts_with("--"))
-        .collect();
-    let positional: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with("--"))
-        .collect();
-    let force = flags.contains(&"--force");
-
-    for flag in &flags {
-        if !matches!(*flag, "--force" | "--help") {
-            bail!("unknown option {flag}\n\n{USAGE}");
-        }
-    }
-
-    match positional.first().copied() {
-        Some("save") => cmd_save(need_slot(&positional)?, force),
-        Some("use") => cmd_use(need_slot(&positional)?, force),
-        Some("show") => cmd_show(need_slot(&positional)?),
-        Some("rm") => cmd_rm(need_slot(&positional)?),
-        Some("list") => cmd_list(),
-        Some("where") => cmd_where(),
-        Some("--help") | Some("help") | None => {
-            println!("{USAGE}");
-            Ok(())
-        }
-        Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
-    }
+fn fail(e: &impl std::fmt::Display) -> ExitCode {
+    eprintln!("{} {e:#}", fmt::red("error:"));
+    ExitCode::FAILURE
 }
 
-fn need_slot<'a>(positional: &[&'a str]) -> Result<&'a str> {
-    let name = positional
-        .get(1)
-        .copied()
-        .ok_or_else(|| anyhow::anyhow!("that command needs a slot name\n\n{USAGE}"))?;
+// ---------------------------------------------------------------- the store
+
+fn slot_dir(layout: &Layout, name: &str) -> Result<PathBuf> {
     slot::validate_name(name)?;
-    Ok(name)
+    Ok(layout.store.join(name))
 }
 
-fn slot_dir(name: &str) -> Result<PathBuf> {
-    Ok(slot::store_root()?.join(name))
+fn active_marker(layout: &Layout) -> PathBuf {
+    layout.store.join(".active")
 }
 
-fn active_marker() -> Result<PathBuf> {
-    Ok(slot::store_root()?.join(".active"))
-}
-
-fn active_slot() -> Option<String> {
-    let name = std::fs::read_to_string(active_marker().ok()?)
+fn active_slot(layout: &Layout) -> Option<String> {
+    let name = std::fs::read_to_string(active_marker(layout))
         .ok()?
         .trim()
         .to_string();
     (!name.is_empty()).then_some(name)
 }
 
-fn set_active(name: &str) -> Result<()> {
-    let marker = active_marker()?;
+fn set_active(layout: &Layout, name: &str) -> Result<()> {
+    let marker = active_marker(layout);
     fsutil::write_file_private(&marker, &format!("{name}\n"))
         .with_context(|| format!("cannot record the active slot in {}", marker.display()))
 }
 
-// ------------------------------------------------------------------ save
+// -------------------------------------------------------------------- status
 
-fn cmd_save(name: &str, force: bool) -> Result<()> {
-    let repo = slot::repo_root()?;
-    let targets = slot::targets(&repo);
-    let destination = slot_dir(name)?;
+fn cmd_status(layout: &Layout, strict: bool, json: bool) -> Result<ExitCode> {
+    let report = status::run(layout, active_slot(layout).as_deref());
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        render_report(&report);
+    }
+
+    let worst = report.worst();
+    Ok(
+        if worst == Level::Fail || (strict && worst == Level::Warn) {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        },
+    )
+}
+
+fn render_report(report: &status::Report) {
+    for scope in report.scopes() {
+        println!("{}", fmt::bold(&scope));
+        // Width is per-section, not global: one section's item names are
+        // whole filenames, and letting those set the column for every
+        // other section leaves the short rows swimming.
+        let width = report
+            .checks
+            .iter()
+            .filter(|c| c.scope == scope)
+            .map(|c| c.item.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(8, 36);
+        for check in report.checks.iter().filter(|c| c.scope == scope) {
+            println!(
+                "  {} {:<width$}  {}",
+                check.level.paint(check.level.marker()),
+                check.item,
+                check.detail,
+            );
+            if let Some(fix) = &check.fix {
+                println!("  {:>width$}    {}", "", fmt::cyan(&format!("→ {fix}")));
+            }
+        }
+        println!();
+    }
+
+    let fails = report.count(Level::Fail);
+    let warns = report.count(Level::Warn);
+    println!(
+        "{}",
+        if fails > 0 {
+            fmt::red(&format!(
+                "{fails} problem{} to fix before the scripts will run, {warns} warning{}",
+                fmt::plural(fails),
+                fmt::plural(warns)
+            ))
+        } else if warns > 0 {
+            fmt::yellow(&format!(
+                "ready, with {warns} warning{}",
+                fmt::plural(warns)
+            ))
+        } else {
+            fmt::green("everything is in order")
+        }
+    );
+}
+
+// --------------------------------------------------------------------- where
+
+fn cmd_where(layout: &Layout, json: bool) -> Result<ExitCode> {
+    let targets = layout.targets();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "repository": layout.repo.display().to_string(),
+                "store": layout.store.display().to_string(),
+                "active": active_slot(layout),
+                "persona_root": layout.persona_root.display().to_string(),
+                "openshell_config": layout.openshell_config.display().to_string(),
+                "openshell_state": layout.openshell_state.display().to_string(),
+                "apps_domain": layout.apps_domain,
+                "xdg_scope": slot::xdg_scope(),
+                "targets": targets.iter().map(|t| serde_json::json!({
+                    "name": t.name,
+                    "path": t.path.display().to_string(),
+                    "exists": t.path.exists(),
+                    "required": t.required,
+                })).collect::<Vec<_>>(),
+            }))?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    heading("repository", &fmt::tilde(&layout.repo));
+    heading("slot store", &fmt::tilde(&layout.store));
+    heading(
+        "active slot",
+        &active_slot(layout).unwrap_or_else(|| "(none recorded)".into()),
+    );
+
+    println!("\n{}", fmt::bold("XDG scope in force"));
+    let scope = slot::xdg_scope();
+    if scope.is_empty() {
+        println!(
+            "  {}",
+            fmt::dim("(defaults — no XDG_CONFIG_HOME, XDG_STATE_HOME or KUBECONFIG set)")
+        );
+    } else {
+        for (key, value) in &scope {
+            println!("  {} {value}", fmt::cyan(&format!("{key:<18}")));
+        }
+    }
+
+    println!("\n{}", fmt::bold("captured"));
+    let width = targets
+        .iter()
+        .map(|t| t.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 40);
+    for target in &targets {
+        let present = target.path.exists();
+        let mark = if present {
+            fmt::green("✓")
+        } else if target.required {
+            fmt::red("✗")
+        } else {
+            fmt::dim("·")
+        };
+        let path = fmt::tilde(&target.path);
+        println!(
+            "  {mark} {:<width$}  {}",
+            target.name,
+            if present { path } else { fmt::dim(&path) },
+        );
+        println!("  {:>width$}    {}", "", fmt::dim(&target.what));
+    }
+    println!(
+        "\n{}",
+        fmt::dim("Anything missing from that list can be added with --extra / OWL_ENV_EXTRA.")
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn heading(title: &str, detail: &str) {
+    println!("{} {detail}", fmt::bold(&format!("{title:<12}")));
+}
+
+// ---------------------------------------------------------------------- save
+
+fn cmd_save(
+    layout: &Layout,
+    name: &str,
+    note: Option<&str>,
+    force: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let targets = layout.targets();
+    let destination = slot_dir(layout, name)?;
 
     if destination.exists() && !force {
         bail!(
             "slot {name} already exists at {}. Pass --force to overwrite it.",
-            destination.display()
+            fmt::tilde(&destination)
         );
     }
     // Check the required items before touching the store, so a failure
     // leaves no half-written slot behind.
     for target in targets.iter().filter(|t| t.required) {
         if !target.path.exists() {
-            bail!("{} is missing ({})", target.name, target.path.display());
+            bail!("{} is missing ({})", target.name, fmt::tilde(&target.path));
         }
     }
 
@@ -189,9 +444,10 @@ fn cmd_save(name: &str, force: bool) -> Result<()> {
     fsutil::create_dir_private(&staging)?;
 
     let mut captured = Vec::new();
+    let mut skipped = Vec::new();
     for target in &targets {
         if !target.path.exists() {
-            println!("  - {:<18} not present", target.name);
+            skipped.push(target.name.clone());
             continue;
         }
         let stored = staging.join(&target.name);
@@ -202,13 +458,6 @@ fn cmd_save(name: &str, force: bool) -> Result<()> {
             }
             ItemKind::Dir => fsutil::copy_dir_private(&target.path, &stored)?,
         };
-        println!(
-            "  + {:<18} {:>3} file{}  {}",
-            target.name,
-            files,
-            if files == 1 { " " } else { "s" },
-            display_home(&target.path)
-        );
         captured.push(CapturedItem {
             name: target.name.clone(),
             source: target.path.display().to_string(),
@@ -219,8 +468,9 @@ fn cmd_save(name: &str, force: bool) -> Result<()> {
 
     let manifest = Manifest {
         slot: name.to_string(),
-        saved_at: chrono::Utc::now().to_rfc3339(),
-        saved_from: repo.display().to_string(),
+        saved_at: fmt::now_rfc3339(),
+        saved_from: layout.repo.display().to_string(),
+        note: note.map(str::to_string),
         facts: collect_facts(&targets),
         items: captured,
         xdg_scope: slot::xdg_scope(),
@@ -235,19 +485,65 @@ fn cmd_save(name: &str, force: bool) -> Result<()> {
             destination.display()
         )
     })?;
+    set_active(layout, name)?;
 
-    set_active(name)?;
-    println!("\nsaved slot {name}  [{}]", manifest.summary());
-    println!("  {}", display_home(&destination));
-    warn_on_unmatched_kubeconfig(&manifest);
-    if !manifest.has_tokens() {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!(
+        "saved slot {}  {}",
+        fmt::bold(name),
+        fmt::dim(&manifest.summary())
+    );
+    let width = manifest
+        .items
+        .iter()
+        .map(|i| i.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 40);
+    for item in &manifest.items {
         println!(
-            "  note: no openshell OIDC tokens captured, so restoring this slot still\n        \
-             needs `scripts/03-connect-gateway.sh` and a browser login."
+            "  {} {:<width$}  {:>3} file{:<1}  {}",
+            fmt::green("+"),
+            item.name,
+            item.files,
+            fmt::plural(item.files),
+            fmt::dim(&fmt::tilde(Path::new(&item.source))),
         );
     }
+    for name in &skipped {
+        println!(
+            "  {} {:<width$}  {}",
+            fmt::dim("·"),
+            name,
+            fmt::dim("not present")
+        );
+    }
+
+    println!("\n  stored at  {}", fmt::tilde(&destination));
+    // A slot holds model API keys, a Keycloak admin password, OIDC and
+    // kubeconfig tokens and an mTLS private key. Saying so once, at save
+    // time, is the honest thing to do: the mode is already 0700, but the
+    // user should know what they now have a second copy of.
+    println!(
+        "  {}",
+        fmt::dim("mode 0700, outside any git work tree — it holds API keys, cluster")
+    );
+    println!("  {}", fmt::dim("and OIDC tokens, and a private key"));
+
+    if !manifest.has_tokens() {
+        println!("\n  {} no openshell OIDC tokens captured", fmt::yellow("!"));
+        println!(
+            "    {}",
+            fmt::cyan("→ restoring this slot still needs scripts/03-connect-gateway.sh")
+        );
+    }
+    warn_on_unmatched_kubeconfig(layout, &manifest);
     warn_on_cluster_mismatch(&manifest, &targets);
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Non-secret identifying facts, for `list` and `show`.
@@ -259,7 +555,9 @@ fn collect_facts(targets: &[Target]) -> Vec<(String, String)> {
             .and_then(|t| std::fs::read_to_string(&t.path).ok())
     };
 
-    let mut collected = read("env").map(|c| facts::from_env_file(&c)).unwrap_or_default();
+    let mut collected = read("env")
+        .map(|c| facts::from_env_file(&c))
+        .unwrap_or_default();
     if let Some(cluster) = facts::cluster_label(&collected) {
         collected.insert(0, ("cluster".to_string(), cluster));
     }
@@ -272,14 +570,31 @@ fn collect_facts(targets: &[Target]) -> Vec<(String, String)> {
     collected
 }
 
-// ------------------------------------------------------------------- use
+// ----------------------------------------------------------------------- use
 
-fn cmd_use(name: &str, force: bool) -> Result<()> {
-    let repo = slot::repo_root()?;
-    let targets = slot::targets(&repo);
-    let source_dir = slot_dir(name)?;
+fn cmd_use(
+    layout: &Layout,
+    name: &str,
+    force: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let targets = layout.targets();
+    let source_dir = slot_dir(layout, name)?;
     let manifest = read_manifest(&source_dir)
         .with_context(|| format!("slot {name} is not readable; `owl-env list` shows what is"))?;
+
+    if dry_run {
+        let diff = diff_slot(&source_dir, &manifest);
+        println!(
+            "{} {}  {}",
+            fmt::dim("would restore"),
+            fmt::bold(name),
+            fmt::dim(&manifest.summary())
+        );
+        render_diff(&diff, false);
+        return Ok(ExitCode::SUCCESS);
+    }
 
     // Refuse to discard an unstashed .env: it is the one item that exists
     // nowhere else, and losing a set of model keys to a slot switch would
@@ -288,25 +603,45 @@ fn cmd_use(name: &str, force: bool) -> Result<()> {
         && let Some(env_target) = targets.iter().find(|t| t.name == "env")
         && env_target.path.exists()
     {
-        let already_saved = active_slot()
-            .and_then(|active| slot_dir(&active).ok())
+        let already_saved = active_slot(layout)
+            .map(|active| layout.store.join(active))
             .is_some_and(|dir| slot_file_matches(&dir, &env_target.path));
         if !already_saved {
             bail!(
                 "the .env in use does not match any saved slot, and `use` would overwrite it.\n  \
-                 Save it first:  owl-env save <name>\n  \
-                 Or discard it:  owl-env use {name} --force"
+                 See what would change:  owl-env use {name} --dry-run\n  \
+                 Save it first:          owl-env save <name>\n  \
+                 Or discard it:          owl-env use {name} --force"
             );
         }
     }
 
     warn_on_scope_change(&manifest);
-    println!("restoring slot {name}  [{}]", manifest.summary());
+    if !json {
+        println!(
+            "restoring slot {}  {}",
+            fmt::bold(name),
+            fmt::dim(&manifest.summary())
+        );
+    }
 
+    let width = manifest
+        .items
+        .iter()
+        .map(|i| i.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 40);
     for item in &manifest.items {
         let stored = source_dir.join(&item.name);
         if !stored.exists() {
-            println!("  - {:<18} missing from the slot, skipped", item.name);
+            if !json {
+                println!(
+                    "  {} {:<width$}  missing from the slot, skipped",
+                    fmt::yellow("!"),
+                    item.name,
+                );
+            }
             continue;
         }
         // Restore to where it was captured from. A slot is a snapshot of a
@@ -320,32 +655,44 @@ fn cmd_use(name: &str, force: bool) -> Result<()> {
                 fsutil::copy_dir_private(&stored, &destination)?;
             }
         }
+        if json {
+            continue;
+        }
         let resolves_here = targets
             .iter()
             .any(|t| t.name == item.name && t.path == destination);
         println!(
-            "  -> {:<17} {}{}",
+            "  {} {:<width$}  {}{}",
+            if resolves_here { fmt::green("→") } else { fmt::yellow("→") },
             item.name,
-            display_home(&destination),
+            fmt::tilde(&destination),
             if resolves_here {
-                ""
+                String::new()
             } else {
-                "   !! not where this shell resolves it"
+                fmt::yellow("   !! not where this shell resolves it")
             }
         );
     }
 
-    set_active(name)?;
-    println!("\nactive slot is now {name}");
+    set_active(layout, name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!("\nactive slot is now {}", fmt::bold(name));
     if let Some(context) = manifest.fact("kube_context") {
-        println!("  kube context: {context}");
+        println!("  kube context  {context}");
     }
     if !manifest.has_tokens() {
-        println!("  no openshell tokens in this slot: run scripts/03-connect-gateway.sh");
+        println!(
+            "  {}",
+            fmt::yellow("no openshell tokens in this slot: run scripts/03-connect-gateway.sh")
+        );
     }
     warn_on_cluster_mismatch(&manifest, &targets);
-    println!("  verify with:  scripts/00-prereqs-check.sh");
-    Ok(())
+    println!("  {}", fmt::cyan("→ verify with: owl-env status"));
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Does the stored `env` match what is in place? Used to tell whether the
@@ -357,86 +704,114 @@ fn slot_file_matches(slot_dir: &Path, live: &Path) -> bool {
     a == b
 }
 
-// --------------------------------------------------------------- warnings
+// ---------------------------------------------------------------------- diff
 
-/// Say so when the slot was saved under a different XDG scope than the one
-/// in force now: the CLI would look for its config and tokens somewhere
-/// other than where they have just been written.
-fn warn_on_scope_change(manifest: &Manifest) {
-    let now = slot::xdg_scope();
-    if manifest.xdg_scope == now {
-        return;
+fn cmd_diff(layout: &Layout, name: &str, all: bool, json: bool) -> Result<ExitCode> {
+    let dir = slot_dir(layout, name)?;
+    let manifest = read_manifest(&dir)?;
+    let diff = diff_slot(&dir, &manifest);
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&diff)?);
+    } else {
+        println!(
+            "{}  {}",
+            fmt::bold(name),
+            fmt::dim(&format!("saved {}", fmt::local_time(&manifest.saved_at)))
+        );
+        render_diff(&diff, all);
     }
-    eprintln!("\n  !! this slot was saved under a different XDG scope.");
-    for (label, scope) in [("saved", &manifest.xdg_scope), ("now  ", &now)] {
-        if scope.is_empty() {
-            eprintln!("     {label}: (defaults)");
-        } else {
-            for (key, value) in scope {
-                eprintln!("     {label}: {key}={value}");
-            }
+    // Exit 1 when the slot and the disk disagree, so this is usable in a
+    // script that wants to stop before overwriting something.
+    Ok(if diff.is_clean() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn diff_slot(dir: &Path, manifest: &Manifest) -> Diff {
+    let mut diff = Diff::default();
+    for item in &manifest.items {
+        diff::compare_item(
+            &item.name,
+            &dir.join(&item.name),
+            Path::new(&item.source),
+            &mut diff,
+        );
+    }
+    diff
+}
+
+fn render_diff(diff: &Diff, all: bool) {
+    for item in diff.items() {
+        let rows: Vec<_> = diff
+            .files
+            .iter()
+            .filter(|f| f.item == item)
+            .filter(|f| all || f.change != Change::Same)
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        println!("{}", fmt::bold(&item));
+        for row in rows {
+            let (mark, paint) = row.change.marker();
+            let path = if row.change == Change::Same {
+                fmt::dim(&row.path)
+            } else {
+                row.path.clone()
+            };
+            println!("  {} {path}", paint(mark));
         }
     }
-    eprintln!(
-        "     Files go back where they were captured from. If this shell resolves\n     \
-         them elsewhere, openshell will not see them."
+
+    let (differs, only_slot, only_disk) = (
+        diff.count(Change::Differs),
+        diff.count(Change::OnlyInSlot),
+        diff.count(Change::OnlyOnDisk),
     );
-}
-
-/// Say so when no kubeconfig on this machine belongs to the cluster in
-/// `.env`.
-///
-/// Distinct from the mismatch warning below: that one fires when a
-/// kubeconfig exists but points elsewhere. This one fires when the search
-/// found nothing at all for this cluster, which usually means you have
-/// not logged in yet.
-fn warn_on_unmatched_kubeconfig(manifest: &Manifest) {
-    let home = slot::home_dir();
-    let selection = slot::select_kubeconfigs(&home, manifest.fact("apps_domain"));
-    if !selection.matched_cluster && manifest.fact("apps_domain").is_some() {
-        eprintln!(
-            "\n  !! no kubeconfig on this machine is for {}.\n     \
-             Captured whichever KUBECONFIG names instead. Log in to that cluster\n     \
-             and re-save, or this slot carries the wrong credentials.",
-            manifest.fact("apps_domain").unwrap_or("that cluster")
+    if diff.is_clean() {
+        println!(
+            "\n{}",
+            fmt::green("the slot and the files on disk are identical")
+        );
+    } else {
+        println!(
+            "\n{}",
+            fmt::yellow(&format!(
+                "{differs} differ, {only_slot} only in the slot, {only_disk} only on disk"
+            ))
+        );
+        println!(
+            "{}",
+            fmt::dim("+ restored by `use`   - deleted by `use`   ~ overwritten by `use`")
+        );
+        println!(
+            "{}",
+            fmt::dim("Contents are never shown: every file here is a credential.")
         );
     }
 }
 
-/// Say so when the kubeconfig and `.env` disagree about the cluster.
-///
-/// Worth checking on both save and use: a slot whose `.env` points at one
-/// cluster and whose kubeconfig points at another is exactly the state
-/// that produces a confusing failure three scripts later.
-fn warn_on_cluster_mismatch(manifest: &Manifest, targets: &[Target]) {
-    let servers: Vec<String> = targets
-        .iter()
-        .filter(|t| t.name.starts_with("kube/"))
-        .filter_map(|t| std::fs::read_to_string(&t.path).ok())
-        .flat_map(|c| facts::kube_servers(&c))
-        .collect();
-    if facts::kubeconfig_matches_env(manifest.fact("apps_domain"), &servers) == Some(false) {
-        eprintln!(
-            "\n  !! no kubeconfig points at {}, which is the cluster .env expects.\n     \
-             the current context is {}.\n     \
-             Log in again before running the scripts.",
-            manifest.fact("apps_domain").unwrap_or("the cluster in .env"),
-            manifest.fact("kube_context").unwrap_or("(none)")
+// ------------------------------------------------------------ list and show
+
+fn cmd_list(layout: &Layout, json: bool) -> Result<ExitCode> {
+    if !layout.store.exists() {
+        if json {
+            println!("[]");
+            return Ok(ExitCode::SUCCESS);
+        }
+        println!(
+            "no slots yet in {} — capture the current setup with `owl-env save <name>`",
+            fmt::tilde(&layout.store)
         );
+        return Ok(ExitCode::SUCCESS);
     }
-}
 
-// --------------------------------------------------------- list and show
-
-fn cmd_list() -> Result<()> {
-    let root = slot::store_root()?;
-    if !root.exists() {
-        println!("no slots yet. Capture the current setup with:  owl-env save <name>");
-        return Ok(());
-    }
-    let active = active_slot();
-    let directories: Vec<PathBuf> = std::fs::read_dir(&root)
-        .with_context(|| format!("cannot read {}", root.display()))?
+    let active = active_slot(layout);
+    let directories: Vec<PathBuf> = std::fs::read_dir(&layout.store)
+        .with_context(|| format!("cannot read {}", layout.store.display()))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir())
@@ -460,140 +835,258 @@ fn cmd_list() -> Result<()> {
     }
     slots.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
 
-    if slots.is_empty() && unreadable.is_empty() {
-        println!("no slots yet. Capture the current setup with:  owl-env save <name>");
-        return Ok(());
+    if json {
+        println!("{}", serde_json::to_string_pretty(&slots)?);
+        return Ok(ExitCode::SUCCESS);
     }
-    for manifest in &slots {
+
+    if slots.is_empty() && unreadable.is_empty() {
         println!(
-            "{} {:<20} {:<50} {:<7} {}",
-            if active.as_deref() == Some(manifest.slot.as_str()) { "*" } else { " " },
-            manifest.slot,
-            manifest.summary(),
-            if manifest.has_tokens() { "login" } else { "-" },
-            &manifest.saved_at[..manifest.saved_at.len().min(19)]
+            "no slots yet in {} — capture the current setup with `owl-env save <name>`",
+            fmt::tilde(&layout.store)
         );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let width = slots
+        .iter()
+        .map(|m| m.slot.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 24);
+    for manifest in &slots {
+        let is_active = active.as_deref() == Some(manifest.slot.as_str());
+        println!(
+            "{} {}  {}  {}",
+            if is_active { fmt::green("*") } else { " ".into() },
+            fmt::bold(&format!("{:<width$}", manifest.slot)),
+            fmt::local_time(&manifest.saved_at),
+            fmt::dim(&manifest.summary()),
+        );
+        println!(
+            "  {:<width$}  {}",
+            "",
+            fmt::dim(&format!(
+                "{} · {} file{}{}",
+                if manifest.has_tokens() {
+                    "carries a login"
+                } else {
+                    "config only, needs a browser login"
+                },
+                manifest.file_count(),
+                fmt::plural(manifest.file_count()),
+                manifest
+                    .fact("kube_context")
+                    .map(|c| format!(" · {c}"))
+                    .unwrap_or_default(),
+            )),
+        );
+        // The note gets its own line rather than being appended to the
+        // one above: it is free text of unknown length, and the point of
+        // the columns is that `list` stays scannable.
+        if let Some(note) = manifest.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            println!("  {:<width$}  {}", "", fmt::dim(&format!("“{note}”")));
+        }
     }
     if !slots.is_empty() {
-        println!("\n* = active.  login = carries openshell OIDC tokens.");
-        println!("Switch with:  owl-env use <name>");
+        println!(
+            "\n{}",
+            fmt::dim("* = active.  Switch with `owl-env use <name>`, preview with `owl-env diff <name>`.")
+        );
     }
     if !unreadable.is_empty() {
-        eprintln!("\n  !! {} slot(s) could not be read:", unreadable.len());
+        eprintln!(
+            "\n{} {} slot(s) could not be read:",
+            fmt::red("!!"),
+            unreadable.len()
+        );
         for (dir, e) in &unreadable {
             eprintln!(
-                "     {}  ({})",
-                dir.file_name().unwrap_or_default().to_string_lossy(),
-                e
+                "   {}  ({e})",
+                dir.file_name().unwrap_or_default().to_string_lossy()
             );
         }
         eprintln!(
-            "     Their files are still there. Re-save over them once the\n     \
+            "   Their files are still there. Re-save over them once the\n   \
              environment they describe is in place."
         );
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_show(name: &str) -> Result<()> {
-    let dir = slot_dir(name)?;
+fn cmd_show(layout: &Layout, name: &str, json: bool) -> Result<ExitCode> {
+    let dir = slot_dir(layout, name)?;
     let manifest = read_manifest(&dir)?;
-    println!("slot      {}", manifest.slot);
-    println!("saved     {}", manifest.saved_at);
-    println!("from      {}", manifest.saved_from);
-    println!("stored    {}", display_home(&dir));
 
-    println!("\nfacts (no secret is recorded):");
-    for (key, value) in &manifest.facts {
-        println!("  {key:<14} {value}");
+    if json {
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(ExitCode::SUCCESS);
     }
+
+    println!("{}  {}", fmt::bold(&manifest.slot), fmt::dim(&fmt::tilde(&dir)));
+    println!("  saved      {}", fmt::local_time(&manifest.saved_at));
+    println!("  from       {}", fmt::tilde(Path::new(&manifest.saved_from)));
+    if let Some(note) = manifest.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        println!("  note       {note}");
+    }
+    println!(
+        "  contents   {} file{}, {}",
+        manifest.file_count(),
+        fmt::plural(manifest.file_count()),
+        fmt::human_bytes(dir_bytes(&dir))
+    );
+
+    println!("\n{}", fmt::bold("facts"));
+    println!(
+        "  {}",
+        fmt::dim("(an allow-list; no secret is ever recorded)")
+    );
+    // Painting the key makes `{:<n}` count escape bytes rather than
+    // characters, so the column is measured before the colour is added.
+    let keys = manifest
+        .facts
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(8);
+    for (key, value) in &manifest.facts {
+        println!("  {}{}  {value}", fmt::cyan(key), " ".repeat(keys - key.chars().count()));
+    }
+
     if !manifest.xdg_scope.is_empty() {
-        println!("\nsaved under:");
+        println!("\n{}", fmt::bold("saved under"));
         for (key, value) in &manifest.xdg_scope {
-            println!("  {key:<18} {value}");
+            println!("  {} {value}", fmt::cyan(&format!("{key:<18}")));
         }
     }
 
-    println!("\ncontents:");
+    println!("\n{}", fmt::bold("contents"));
+    let width = manifest
+        .items
+        .iter()
+        .map(|i| i.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 40);
     let mut damaged = false;
     for item in &manifest.items {
         // Compare the manifest against the disk, so a slot that was
         // half-deleted says so here rather than at `use` time.
         let on_disk = fsutil::count_files(&dir.join(&item.name));
-        let note = if on_disk == item.files {
-            String::new()
-        } else {
-            damaged = true;
-            format!("   !! {on_disk} on disk")
-        };
+        let intact = on_disk == item.files;
+        damaged |= !intact;
         println!(
-            "  {:<18} {:>3} file{}  <- {}{}",
+            "  {} {:<width$}  {:>3} file{:<1}  {}",
+            if intact { fmt::green("✓") } else { fmt::red("✗") },
             item.name,
             item.files,
-            if item.files == 1 { " " } else { "s" },
-            display_home(Path::new(&item.source)),
-            note
+            fmt::plural(item.files),
+            if intact {
+                fmt::dim(&fmt::tilde(Path::new(&item.source)))
+            } else {
+                fmt::red(&format!("{on_disk} on disk"))
+            },
         );
     }
+
     if !manifest.has_tokens() {
-        println!("\nNo openshell OIDC tokens: using this slot needs a browser login again.");
+        println!(
+            "\n{}",
+            fmt::yellow("No openshell OIDC tokens: using this slot needs a browser login again.")
+        );
     }
     if damaged {
-        println!("\nThis slot no longer matches its manifest. Re-save it before relying on it.");
+        println!(
+            "\n{}",
+            fmt::red("This slot no longer matches its manifest. Re-save it before relying on it.")
+        );
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_rm(name: &str) -> Result<()> {
-    let dir = slot_dir(name)?;
+fn cmd_rm(layout: &Layout, name: &str) -> Result<ExitCode> {
+    let dir = slot_dir(layout, name)?;
     if !dir.exists() {
         bail!("no slot called {name}");
     }
     fsutil::remove(&dir)?;
-    if active_slot().as_deref() == Some(name) {
-        fsutil::remove(&active_marker()?)?;
+    if active_slot(layout).as_deref() == Some(name) {
+        fsutil::remove(&active_marker(layout))?;
     }
-    println!("removed slot {name}");
-    Ok(())
+    println!("removed slot {}", fmt::bold(name));
+    Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_where() -> Result<()> {
-    let repo = slot::repo_root()?;
-    println!("repository   {}", display_home(&repo));
-    println!("slot store   {}", display_home(&slot::store_root()?));
-    match active_slot() {
-        Some(name) => println!("active slot  {name}"),
-        None => println!("active slot  (none recorded)"),
-    }
+// ----------------------------------------------------------------- warnings
 
-    let scope = slot::xdg_scope();
-    println!("\nXDG scope in force:");
-    if scope.is_empty() {
-        println!("  (defaults — no XDG_CONFIG_HOME, XDG_STATE_HOME or KUBECONFIG set)");
-    } else {
-        for (key, value) in &scope {
-            println!("  {key:<18} {value}");
+/// Say so when the slot was saved under a different XDG scope than the one
+/// in force now: the CLI would look for its config and tokens somewhere
+/// other than where they have just been written.
+fn warn_on_scope_change(manifest: &Manifest) {
+    let now = slot::xdg_scope();
+    if manifest.xdg_scope == now {
+        return;
+    }
+    eprintln!("\n{} this slot was saved under a different XDG scope.", fmt::yellow("!!"));
+    for (label, scope) in [("saved", &manifest.xdg_scope), ("now  ", &now)] {
+        if scope.is_empty() {
+            eprintln!("   {label}: (defaults)");
+        } else {
+            for (key, value) in scope {
+                eprintln!("   {label}: {key}={value}");
+            }
         }
     }
-
-    println!("\ncaptured:");
-    for target in slot::targets(&repo) {
-        println!(
-            "  {:<18} {:<9} {}",
-            target.name,
-            if target.path.exists() { "present" } else { "missing" },
-            display_home(&target.path)
-        );
-        println!("  {:<18} {}", "", target.what);
-    }
-    println!(
-        "\nAnything missing from that list can be added with OWL_ENV_EXTRA,\n\
-         a colon-separated list of extra paths."
+    eprintln!(
+        "   Files go back where they were captured from. If this shell resolves\n   \
+         them elsewhere, openshell will not see them."
     );
-    Ok(())
 }
 
-// ----------------------------------------------------------------- utils
+/// Say so when no kubeconfig on this machine belongs to the cluster in
+/// `.env`.
+///
+/// Distinct from the mismatch warning below: that one fires when a
+/// kubeconfig exists but points elsewhere. This one fires when the search
+/// found nothing at all for this cluster, which usually means you have not
+/// logged in yet.
+fn warn_on_unmatched_kubeconfig(layout: &Layout, manifest: &Manifest) {
+    if !layout.kube.matched_cluster && manifest.fact("apps_domain").is_some() {
+        eprintln!(
+            "\n{} no kubeconfig on this machine is for {}.\n   \
+             Captured whichever KUBECONFIG names instead. Log in to that cluster\n   \
+             and re-save, or this slot carries the wrong credentials.",
+            fmt::yellow("!!"),
+            manifest.fact("apps_domain").unwrap_or("that cluster")
+        );
+    }
+}
+
+/// Say so when the kubeconfig and `.env` disagree about the cluster.
+///
+/// Worth checking on both save and use: a slot whose `.env` points at one
+/// cluster and whose kubeconfig points at another is exactly the state
+/// that produces a confusing failure three scripts later.
+fn warn_on_cluster_mismatch(manifest: &Manifest, targets: &[Target]) {
+    let servers: Vec<String> = targets
+        .iter()
+        .filter(|t| t.name.starts_with("kube/"))
+        .filter_map(|t| std::fs::read_to_string(&t.path).ok())
+        .flat_map(|c| facts::kube_servers(&c))
+        .collect();
+    if facts::kubeconfig_matches_env(manifest.fact("apps_domain"), &servers) == Some(false) {
+        eprintln!(
+            "\n{} no kubeconfig points at {}, which is the cluster .env expects.\n   \
+             the current context is {}.\n   \
+             Log in again before running the scripts.",
+            fmt::yellow("!!"),
+            manifest.fact("apps_domain").unwrap_or("the cluster in .env"),
+            manifest.fact("kube_context").unwrap_or("(none)")
+        );
+    }
+}
+
+// -------------------------------------------------------------------- utils
 
 fn manifest_path(dir: &Path) -> PathBuf {
     dir.join("manifest.json")
@@ -606,49 +1099,122 @@ fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
 
 fn read_manifest(dir: &Path) -> Result<Manifest> {
     let path = manifest_path(dir);
-    let raw =
-        std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    serde_json::from_str(&raw)
-        .with_context(|| format!("{} is not a valid manifest", path.display()))
+    let raw = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("{} is not a valid manifest", path.display()))
 }
 
-/// Shorten `$HOME` to `~` so output stays readable.
-fn display_home(path: &Path) -> String {
-    let home = slot::home_dir();
-    match path.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
+/// Total bytes under a path, for `show`.
+fn dir_bytes(path: &Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
+            .map(|entries| entries.flatten().map(|e| dir_bytes(&e.path())).sum())
+            .unwrap_or(0),
+        _ => 0,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
-    fn home_is_shortened_in_output() {
-        let home = slot::home_dir();
-        assert_eq!(display_home(&home.join(".kube/config")), "~/.kube/config");
-        assert_eq!(display_home(Path::new("/etc/hosts")), "/etc/hosts");
+    fn the_cli_definition_is_valid() {
+        // clap's own consistency check: duplicate flags, bad defaults and
+        // conflicting short options are compile-time-looking mistakes that
+        // only surface at runtime without this.
+        Cli::command().debug_assert();
     }
 
     #[test]
-    fn a_slot_name_is_required_and_validated() {
-        assert!(need_slot(&["save"]).is_err(), "no name given");
-        assert!(need_slot(&["save", "../escape"]).is_err());
-        assert_eq!(need_slot(&["save", "ok"]).unwrap(), "ok");
+    fn every_command_is_reachable_and_documented() {
+        let command = Cli::command();
+        let names: Vec<&str> = command.get_subcommands().map(|s| s.get_name()).collect();
+        for expected in ["status", "where", "save", "list", "show", "diff", "use", "rm"] {
+            assert!(names.contains(&expected), "{expected} is not a subcommand");
+        }
+        for sub in command.get_subcommands() {
+            assert!(
+                sub.get_about().is_some(),
+                "{} has no help text",
+                sub.get_name()
+            );
+        }
+    }
+
+    /// `demo-env` calls this `restore`, and both tools live on the same
+    /// machine. Guessing the other one's verb should not be an error.
+    #[test]
+    fn use_is_also_spelled_restore() {
+        let cli = Cli::try_parse_from(["owl-env", "restore", "sandbox341"])
+            .expect("restore should parse as an alias of use");
+        assert!(
+            matches!(cli.command, Command::Use { ref name, .. } if name == "sandbox341"),
+            "restore did not resolve to Use"
+        );
+    }
+
+    /// A note is only worth taking if it comes back out, and `save --note`
+    /// writing to a field that nothing reads is the easy mistake here.
+    #[test]
+    fn a_note_survives_the_manifest_round_trip() {
+        let json = r#"{"slot":"s","saved_at":"now","saved_from":"/repo",
+                       "note":"before the 0.1.4 upgrade","items":[]}"#;
+        let m: slot::Manifest = serde_json::from_str(json).expect("manifest should parse");
+        assert_eq!(m.note.as_deref(), Some("before the 0.1.4 upgrade"));
+
+        // And a slot written before the field existed still loads.
+        let old = r#"{"slot":"s","saved_at":"now","saved_from":"/repo","items":[]}"#;
+        let m: slot::Manifest = serde_json::from_str(old).expect("old manifest should still parse");
+        assert_eq!(m.note, None);
     }
 
     #[test]
-    fn the_usage_text_documents_every_command_and_the_xdg_paths() {
-        for command in ["save", "use", "list", "show", "rm", "where"] {
-            assert!(USAGE.contains(command), "{command} is undocumented");
+    fn every_global_path_option_has_an_owl_env_variable() {
+        // The point of the OWL_ENV_* names: each tunable is reachable
+        // without a flag, the way DEMO_ENV_* is for the sibling tool.
+        let command = Cli::command();
+        for name in [
+            "owl_root",
+            "store",
+            "persona_root",
+            "openshell_config",
+            "openshell_state",
+            "kubeconfig",
+            "extra",
+        ] {
+            let arg = command
+                .get_arguments()
+                .find(|a| a.get_id() == name)
+                .unwrap_or_else(|| panic!("{name} is not an option"));
+            let env = arg
+                .get_env()
+                .unwrap_or_else(|| panic!("{name} has no environment variable"));
+            assert!(
+                env.to_string_lossy().starts_with("OWL_ENV_"),
+                "{name} uses {env:?}, which is not an OWL_ENV_ name"
+            );
         }
-        // The XDG resolution is the subtle part; it must be stated.
-        for key in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "KUBECONFIG", "OWL_ENV_EXTRA"] {
-            assert!(USAGE.contains(key), "{key} is undocumented");
-        }
-        assert!(USAGE.contains("credentials"));
+    }
+
+    #[test]
+    fn the_help_warns_that_slots_hold_credentials() {
+        let long = Cli::command().render_long_help().to_string();
+        assert!(long.contains("credentials"));
+        assert!(long.contains("git work tree"));
+    }
+
+    #[test]
+    fn a_slot_name_that_could_escape_the_store_is_refused() {
+        let layout = test_layout();
+        assert!(slot_dir(&layout, "../escape").is_err());
+        assert!(slot_dir(&layout, ".hidden").is_err());
+        assert_eq!(
+            slot_dir(&layout, "ok").unwrap(),
+            layout.store.join("ok")
+        );
     }
 
     #[test]
@@ -665,5 +1231,20 @@ mod tests {
         std::fs::remove_file(dir.join("env")).unwrap();
         assert!(!slot_file_matches(&dir, &live));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn test_layout() -> Layout {
+        let home = PathBuf::from("/home/x");
+        Layout {
+            repo: PathBuf::from("/tmp/repo"),
+            env_file: PathBuf::from("/tmp/repo/.env"),
+            store: home.join(".config/abds-owl/envs"),
+            persona_root: home.join(".local/state/abds-owl"),
+            openshell_config: home.join(".config/openshell"),
+            openshell_state: home.join(".local/state/openshell"),
+            kube: slot::KubeSelection { paths: vec![], matched_cluster: false },
+            extra: vec![],
+            apps_domain: None,
+        }
     }
 }

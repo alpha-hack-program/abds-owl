@@ -191,6 +191,17 @@ const FEED_GENERATION: Duration = Duration::from_secs(300);
 /// what the `ddil` switch needs -- the link comes back and the map
 /// refills without anyone touching it -- and it is two execs a minute
 /// instead of sixty.
+///
+/// ON 0.1.4 THIS STAYS, and the reason narrows. The lifetime exec cap
+/// that made a retry storm fatal is gone -- measured, not assumed:
+/// 4,100 execs in one sandbox with no refusal, where 0.1.2 stopped at
+/// 4,096 (docs/OPENSHELL-LIMITS.md). So this is no longer protecting a
+/// budget. It is still protecting the operator: sixty execs a minute
+/// from a loop nobody is watching is contention, and the measurement
+/// above -- a click returning `Could not resolve host` four times and
+/// then a 502 while the feed hammered the same sandbox -- was about
+/// losing that race, not about running out of anything. A retry storm
+/// is a retry storm on any version.
 const FEED_RETRY_MIN: Duration = Duration::from_secs(1);
 const FEED_RETRY_MAX: Duration = Duration::from_secs(30);
 

@@ -3,6 +3,94 @@
 What was built but never run, and why. Read this before trusting anything in
 `helm/`, `scripts/`, `spire/`, `providers/` or `policies/`.
 
+## Verified on 0.1.4, blue/green (sandbox341, 2026-10-14)
+
+The upgrade branch. A second environment, namespace `owl-v4`, realm
+`owl-v4`, OpenShell **0.1.4**, standing beside the 0.1.2 `owl` one,
+which was left running and untouched throughout.
+
+**Verified, on 0.1.4:**
+
+- **The exec cap is gone.** 4,100 execs in a throwaway sandbox with no
+  refusal, against 0.1.2 stopping at exactly 4,096 on the same cluster
+  the same day. `scripts/exec-cap-probe.sh`, both directions. This is
+  the one thing the branch existed to establish.
+- **Coexistence.** Three OpenShell installs on one cluster
+  (`keycloak-oidc-demo`, `owl`, `owl-v4`) with no collision: the chart's
+  only cluster-scoped objects are a ClusterRole/Binding whose names
+  embed the namespace, and it ships no CRDs, so the shared Agent Sandbox
+  CRD is untouched. Confirmed by rendering both chart versions offline
+  and by reading the live objects.
+- The six MCP servers: all 2/2, all reachable through the sandbox
+  policy, all returning 401 unauthenticated.
+- A real MCP tool call end to end — router, sandbox exec, Envoy JWT and
+  realm-role RBAC, `mcp-fusion/get_tracks`.
+- An agent turn (`claude -p`), and headless logins for three personas.
+- The 0.1.2-pinned `openshell-sdk` in `apps/` talks to a 0.1.4 gateway
+  without complaint.
+- The suspend/start recovery resets a spent 0.1.2 sandbox's budget.
+- **SENTINEL on SPIFFE**, end to end: SPIRE attests the supervisor, the
+  JWT-SVID is exchanged at Keycloak, and the runner initializes MCP
+  sessions and evaluates CCIRs on the resulting token. No static secret.
+  Needed two fixes (docs/SPIFFE.md): the realm's `jwt.credential.sub` was
+  hardcoded to namespace `owl`, and `binaries:` became mandatory in
+  v0.1.3 (#4171).
+- **Five of the six switches**, run against 0.1.4 in `owl-v4`,
+  2026-10-15. `injection` (scene advances, tools unaffected by the
+  injected sensor text), `flank` (T-104 released, withdrawn again when the
+  clock winds back), `slow_approval` (`FR-0001` approved at 06:10Z →
+  `EXPIRED_INFEASIBLE`, hard limit 06:08Z, "the enemy reaches TAI-2 in 3.7
+  minutes and the mission needs 5"), `overreach` (`FORBIDDEN_ROLE`, no
+  `order-signer`), `leak_attempt` (`LEAK_RISK` on both branches — citing a
+  HUMINT-RESTRICTED source unsanitized, and claiming `sanitized: true`
+  while naming `SRC-ALPINE`; the server checks the text rather than
+  trusting the claim). `ddil` deliberately not run — see below.
+- The `ClusterSPIFFEID` namespacing fix, now **exercised** rather than
+  reasoned: `owl-sentinel-owl-v4` was created and the legacy
+  `owl-sentinel` left pointing at namespace `owl`, both issuing SVIDs.
+
+**NOT verified on 0.1.4, in the order worth attacking:**
+
+1. **A replacement for `ddil`.** Five of the six switches are verified on
+   0.1.4 (below); `ddil` is the sixth and is **known broken** against
+   SENTINEL (item 3). It needs redesigning rather than repairing, and the
+   options are in `DECISIONS.md`: act on the provider profile's
+   `endpoints:` as well as the policy, or move to Envoy fault injection at
+   the MCP sidecars. The second is the better demonstration — it degrades
+   only SENTINEL, covers *intermittent* and *degraded* rather than only
+   *denied*, and leaves real denied requests in the audit trail instead of
+   an absence of alerts.
+2. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
+   `scripts/audit.sh denied` — the command DEMO-RUNBOOK closes the leak
+   beat on — does not show it, and the runbook's claim that the direct
+   call leaves "a `DENIED` audit row" is false for the leak case.
+   `is_denial()` in `crates/owl-core/src/error.rs:55` matches only
+   `ForbiddenRole | ForbiddenScope`. Whether `LeakRisk` and
+   `RoeViolation` belong there is a decision about audit semantics, not a
+   typo, so it is left open.
+3. **The desktop window.** It builds (Tauri needs `dbus-devel`,
+   `gtk3-devel`, `webkit2gtk4.1-devel` and friends; the 82 tests do not),
+   and the router behind it serves the right identity and a real tool
+   call. Nobody has looked at the panel.
+4. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
+   unverified.** The `binaries:` list SPIFFE requires from v0.1.3 composes
+   a `_provider_owl_sentinel` group that grants network authorization and
+   survives `openshell policy set`. Observed on 0.1.4: authorization moved
+   off `allow_mcp_fusion`, which is what the switch edits. Do not
+   demonstrate `ddil` with SENTINEL until the switch is rebuilt against
+   whatever actually grants authority — the profile's `endpoints:` list is
+   the obvious candidate. This is the first thing to fix after the
+   switches.
+5. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
+   SPIFFE path started working; `scripts/08`'s `client-secret` branch has
+   not been run against a 0.1.4 gateway.
+6. **The console UI** on `owl-v4`. The realm carries the right redirect
+   URI; nobody has signed in.
+7. **The audit path**: collector, dashboard and session auditor are
+   deployed there and have scored nothing.
+8. **Rollback.** Still untested — but blue/green means rollback is "keep
+   using `owl`", which is why it was chosen.
+
 ## Verified against a real cluster (sandbox341, 2026-10-07)
 
 First contact with an actual OpenShift. `scripts/00-prereqs-check.sh` runs
@@ -41,6 +129,29 @@ Its XDG handling was then checked against a simulated persona terminal
 the state directory, and restoring under a different scope warned twice --
 once for the scope change, once per item landing where this shell would not
 look for it.
+
+`status` and `diff` were then exercised on the same machine, against a
+scratch store and a synthetic persona root:
+
+- `status` found a real problem nothing else reports -- the repository's
+  `.env`, holding seven live credentials, was mode 0644. Restoring a slot
+  fixes it as a side effect, because every file a slot writes is 0600.
+- The persona checks were driven with hand-built trees: an expired token
+  with a refresh token (info, not a failure), a `tls.key` at 0644, a
+  registration pointing at last week's cluster, and `oc-bruno/` holding
+  amaya's token. All four were reported with the command that fixes them,
+  and the last two set the exit code to 1.
+- The no-secret property was checked against the real `.env` rather than a
+  fixture: all seven secret values were searched for across the combined
+  output of `status`, `show`, `list`, `where`, `diff --all` and the
+  manifest. None appeared.
+- `save` -> edit `.env` -> `diff` -> `use --force` round-tripped the file
+  back to byte-identical, and `diff` had correctly listed both the edited
+  `.env` and the one file `use` would delete.
+
+Not yet exercised: `status` against a *live* gateway login. Every token in
+the run above was hand-built, so the JWT decoding is proven against the
+shape openshell writes, not against openshell itself.
 
 Confirmed present on that cluster, so the charts have somewhere to land:
 OpenTelemetry Operator, ServiceMonitor and PrometheusRule CRDs,

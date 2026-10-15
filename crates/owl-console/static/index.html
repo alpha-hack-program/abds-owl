@@ -267,13 +267,29 @@ const BLUE_REFRESH_MS = 30000, AGENTS_REFRESH_MS = 10000;
    fresh the panel should look.
 
    In the desktop app every one of those calls is an `exec` into the
-   operator's sandbox, and each exec resolves a name, and each resolution
-   makes the supervisor publish a DNS mapping it already has. Measured on
-   2026-10-13: two publications per tool call, and a visible idle window
-   -- nothing clicked, just these two timers -- cost twelve a minute. The
-   supervisor stops publishing at about five hundred and the sandbox is
-   then dead until it is restarted (AGENTS.md). Forty minutes of an open
-   window.
+   operator's sandbox. Measured on 2026-10-13: two execs per tool call,
+   and a visible idle window -- nothing clicked, just these two timers --
+   cost twelve a minute.
+
+   The first version of this comment went on to say that the supervisor
+   "stops publishing at about five hundred" DNS mappings and the sandbox
+   is then dead. THAT WAS WRONG, twice over, and it is left here named
+   rather than quietly deleted because it is the obvious thing to think
+   and the next reader will think it too. Republishing a mapping that
+   already exists is specified behaviour -- they expire at 30s and a
+   refresh carries a new mapping_id by design -- and ~500 was simply
+   where each spent sandbox happened to wedge, not a cap. The real limit
+   was execs: 4,096 per sandbox for its whole life, and completed
+   processes never freed a slot. See docs/OPENSHELL-LIMITS.md.
+
+   On 0.1.4 even that is gone, measured rather than taken from the
+   release notes: 4,100 execs in one sandbox with no refusal, against
+   0.1.2 stopping at exactly 4,096 on the same cluster the same day.
+
+   So nothing here is holding off a limit any more, and the adaptive
+   schedule stays anyway. Twelve execs a minute per idle window is still
+   twelve execs a minute of someone else's sandbox doing nothing useful,
+   and the responsiveness argument below never depended on the cap.
 
    So the app polls on a different schedule, and the schedule is adaptive
    rather than merely slower: nothing in this scene changes the blue

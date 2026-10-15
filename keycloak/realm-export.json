@@ -366,7 +366,7 @@
     },
     {
       "clientId": "owl-sentinel-tf1",
-      "description": "SENTINEL's workload identity. Authenticates with a JWT-SVID client assertion issued by SPIRE for spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1 -- no static secret. SPIFFE client authentication is a PREVIEW feature in the Red Hat build of Keycloak 26.6; see docs/SPIFFE.md and UNVERIFIED.md. The client-secret fallback is in keycloak/realm-sentinel-client-secret.json.",
+      "description": "SENTINEL's workload identity. Authenticates with a JWT-SVID client assertion issued by SPIRE for spiffe://esp.owl/ns/<namespace>/sandbox/sentinel-tf1 -- no static secret. SPIFFE client authentication is a PREVIEW feature in the Red Hat build of Keycloak 26.6; see docs/SPIFFE.md and UNVERIFIED.md. The client-secret fallback is in keycloak/realm-sentinel-client-secret.json.",
       "publicClient": false,
       "protocol": "openid-connect",
       "serviceAccountsEnabled": true,
@@ -375,7 +375,7 @@
       "clientAuthenticatorType": "federated-jwt",
       "attributes": {
         "jwt.credential.issuer": "spiffe",
-        "jwt.credential.sub": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
+        "jwt.credential.sub": "spiffe://esp.owl/ns/<namespace>/sandbox/sentinel-tf1"
       },
       "defaultClientScopes": [
         "openid",

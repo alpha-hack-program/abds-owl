@@ -1,8 +1,33 @@
 # Upgrading OpenShell 0.1.2 → 0.1.4
 
-The brief for this branch. Nothing here has been attempted yet — this
-page is written *before* the work, so that whoever does it knows what
-it is for and what "done" means.
+The brief for this branch, written *before* the work.
+
+> **Status, 2026-10-14.** Done as **blue/green** rather than in place:
+> namespace `owl-v4`, realm `owl-v4`, OpenShell 0.1.4, standing beside
+> the 0.1.2 `owl` environment, which is still running. Rollback is "keep
+> using `owl`" — which matters, because this page's own rollback plan
+> was never tested.
+>
+> **The central claim is proven:** 0.1.2 stopped at exactly 4,096 execs,
+> 0.1.4 completed 4,100. See [`OPENSHELL-LIMITS.md`](OPENSHELL-LIMITS.md).
+>
+> Three corrections to this page, each found by doing it:
+>
+> - **The proof loop below cannot work as written.** It says "a throwaway
+>   sandbox, not amaya's" but spells `scripts/owl-app.sh amaya --`, and
+>   that maps persona to sandbox through a compile-time table — `amaya`
+>   is always `amaya-tf1`. Use `scripts/exec-cap-probe.sh`.
+> - **The predicted error string is wrong.** Not "boundary generation
+>   exec request limit reached" but `exec relay closed before the command
+>   reported an exit status`, under `The service is currently
+>   unavailable` — which names neither execs nor a limit.
+> - **The chart upgrade is cluster-scoped but cannot collide.** Its only
+>   cluster-scoped objects are a ClusterRole/Binding named for the
+>   namespace, and it ships no CRDs. The real risk was ours: a flat
+>   `ClusterSPIFFEID` name, now fixed.
+>
+> What is still not done is in [`UNVERIFIED.md`](../UNVERIFIED.md) —
+> chiefly the six switches.
 
 ## Why
 

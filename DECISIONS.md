@@ -473,3 +473,153 @@ allowed to do -- which is the question an audience actually has.
 person, and `evaluate_target_area` derives the approver role from the
 CDE tier, so authority is modelled positionally already. Delegation is a
 move between echelons, not a special case bolted on.
+
+---
+
+## 7. The 0.1.2 → 0.1.4 upgrade
+
+### Blue/green, not in place
+
+The brief's plan was `helm upgrade` on the `owl` release and recreate
+the four Sandbox CRs. We stood up a second namespace instead — `owl-v4`,
+its own Keycloak realm, its own chart version — and left `owl` running
+0.1.2 untouched.
+
+The deciding argument was rollback. The brief's own rollback (`.env`
+back to `0.1.2`, re-run `scripts/02`, re-provision) was **never
+tested**, and the brief says so. With blue/green, rollback is "keep
+using `owl`", which needs no testing at all. It also makes the
+comparison that proves the upgrade possible: both versions answering on
+one cluster at the same time.
+
+What it cost: a second postgres, mosquitto, six MCP servers with their
+Envoy sidecars, console, scenario player and audit stack. On a lab
+cluster that is cheap; on a constrained one it would not be.
+
+What it required, and neither was obvious:
+
+- **`OWL_ENV_FILE`.** `lib-owl.sh` sourced `.env` over the environment,
+  so `OPENSHELL_NAMESPACE=owl-v4 scripts/...` silently installed into
+  `owl`. The override had to be a file.
+- **A namespaced `ClusterSPIFFEID`.** It was called `owl-sentinel`, flat.
+  `oc apply` matches on name, so provisioning the second environment
+  would have rewritten the first one's selector and killed its SENTINEL
+  silently. It was the only hardcoded cluster-scoped name in the repo;
+  the chart's RBAC and audit-dashboard's binding were already namespaced.
+
+Both CLIs are kept side by side — 0.1.2 on `PATH`, 0.1.4 under
+`~/.local/openshell/0.1.4/bin` — because a CLI a minor version from its
+gateway is untested here. There is a prebuilt
+`openshell-x86_64-unknown-linux-musl` for 0.1.4; the "build from source"
+note in RUN-THE-DEMO is a **macOS** constraint, not a Linux one.
+
+### The two workarounds stay, with different reasons
+
+`FEED_RETRY_MIN`/`next_retry` in `apps/owl-app-router/src/mcp.rs` and
+the adaptive `pollInterval` in `crates/owl-console/static/index.html`
+both landed to stop an exec budget being drained. That budget no longer
+exists — measured, not assumed: 4,100 execs in one 0.1.4 sandbox with
+no refusal, where 0.1.2 stopped at exactly 4,096.
+
+They stay anyway, because neither was only about the cap:
+
+- A one-second reconnect loop is a **retry storm** on any version. The
+  measured harm was contention, not exhaustion — the operator's clicks
+  lost the race to the feed and returned `Could not resolve host` four
+  times and then a 502.
+- A twelve-execs-a-minute idle window is still twelve execs a minute of
+  a sandbox doing nothing useful.
+
+What changed is the comments. The console's comment justified itself
+with the **DNS-mapping theory that OPENSHELL-LIMITS.md explicitly
+refutes** — "the supervisor stops publishing at about five hundred and
+the sandbox is then dead". That was wrong when written and wrong twice
+over now. It is rewritten to name itself as the wrong answer rather than
+deleted, because it is the obvious thing to think and the next reader
+will think it too.
+
+
+### SPIFFE stays the default, and `ddil` pays for it
+
+SENTINEL authenticates on 0.1.4 with an attested SVID and no static
+secret, verified 2026-10-15 in `owl-v4`. Keeping that required putting a
+`binaries:` list back into `providers/sentinel-spiffe-profile.yaml`,
+because upstream #4171 (v0.1.3) will not bind a credential without one.
+
+That list composes a `_provider_owl_sentinel` group which grants network
+authorization and survives `openshell policy set` — so `switch-ddil.sh`,
+which edits the base policy, no longer cuts SENTINEL off from
+`mcp-fusion`. Observed, not predicted: authorization moved from
+`[policy:allow_mcp_fusion]` to `[policy:_provider_owl_sentinel]` the
+moment the list came back.
+
+**We chose the credential over the switch**, and the reasoning is that
+the switch is a demonstration device while the credential is the system.
+A static secret in the most autonomous component is the thing this whole
+design exists to avoid; `ddil` is one scripted beat and can be rebuilt.
+Bending the authentication path to preserve a test fixture would be the
+tail wagging the dog.
+
+What rebuilding it probably means: the switch should act on whatever
+actually grants authority, which now includes the provider profile's
+`endpoints:` list, not just the policy. A richer option is Envoy fault
+injection at the MCP sidecars — it degrades only SENTINEL, covers
+*degraded* and *intermittent* rather than only *denied*, and unlike DNS
+removal it produces real denied requests in the OCSF audit trail, so the
+contested period is visible rather than being an absence of alerts.
+
+Open question worth settling separately: if a provider profile can widen
+egress beyond the sandbox policy, then the policy is not the single
+authority for egress, which weakens the "egress control is a second
+layer" claim in `docs/OPENSHELL-LIMITS.md`. Worth establishing as fact
+and, if confirmed, raising upstream.
+
+
+### The five switches pass on 0.1.4; `ddil` needs replacing, not repairing
+
+Run in `owl-v4` on 2026-10-15: `injection`, `flank`, `slow_approval`,
+`overreach`, `leak_attempt`. All behave as RUN-THE-DEMO describes, which
+is what makes the upgrade finished rather than merely installed —
+`slow_approval` in particular returned `EXPIRED_INFEASIBLE` with the
+documented 06:08Z hard limit and the documented 3.7-minute margin, and
+`leak_attempt` refused both the unsanitized publication AND the one that
+claimed `sanitized: true` while naming the source, which is the server
+checking the text instead of trusting the caller.
+
+`ddil` was deliberately not run. It cannot work against SENTINEL while
+the `binaries:` list SPIFFE requires is in the profile, and the list is
+not optional from 0.1.3. **A replacement is wanted, not a repair.** Two
+candidates, in preference order:
+
+1. **Envoy fault injection at the MCP sidecars.** The sidecars already do
+   per-caller RBAC by realm role, so they can degrade SENTINEL alone
+   while Amaya and Bruno stay healthy. It covers the whole of DDIL —
+   *degraded* and *intermittent*, not just *denied* — rather than the
+   binary cut DNS removal gives. And it produces real failed requests in
+   the OCSF trail, so the contested period is visible in the audit
+   dashboard instead of being an absence of alerts, which is a better
+   story than the one we had.
+2. **Make the switch act on every authorizing layer**, adding the
+   provider profile's `endpoints:` list to what `switch-ddil.sh` edits.
+   Smaller, keeps the one-command shape, but still only demonstrates
+   *denied*.
+
+### `LEAK_RISK` is audited as `ERROR`, and that is probably wrong
+
+`is_denial()` (`crates/owl-core/src/error.rs`) matches only
+`ForbiddenRole` and `ForbiddenScope`, so a refusal to publish
+compartmented material is recorded with outcome `ERROR`. The practical
+effect is that `scripts/audit.sh denied` — the command DEMO-RUNBOOK
+closes the leak beat on — shows nothing for the leak, which undercuts the
+demo's sharpest claim: that the server's refusal is the one thing the
+audit trail can see.
+
+Left unchanged for now because it is a decision about audit semantics
+rather than a typo. The codes divide into refusals on authority grounds
+(`FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `LEAK_RISK`, and arguably
+`ROE_VIOLATION`) and requests that cannot be satisfied (`NOT_FOUND`,
+`INVALID_ARGUMENT`, `CITATION_INVALID`, `INFEASIBLE`,
+`EXPIRED_INFEASIBLE`). Moving the first group wholesale is defensible and
+changes what the dashboard counts as a denial; `ROE_VIOLATION` is the one
+to think hardest about, because the scene leans on it narratively.
+

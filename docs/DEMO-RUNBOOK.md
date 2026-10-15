@@ -154,9 +154,19 @@ scripts/persona.sh admin run scripts/clock.sh set 05:50Z     # MEDIUM, DP-2 trig
 
 scripts/persona.sh admin run scripts/demo-approve.sh 06:10Z  # EXPIRED_INFEASIBLE
 
-scripts/persona.sh admin -- scripts/switch-ddil.sh on        # alerts stop, ages climb
-scripts/persona.sh admin -- scripts/switch-ddil.sh off       # and back
+# scripts/persona.sh admin -- scripts/switch-ddil.sh on      # SEE BELOW -- broken
 ```
+
+> **Do not run `ddil` against SENTINEL.** From OpenShell 0.1.3 SENTINEL's
+> provider profile must declare `binaries:` for its credential to bind at
+> all, and that composes a `_provider_owl_sentinel` group which grants
+> network authorization and survives `openshell policy set`. So
+> `switch-ddil.sh` strips `allow_mcp_fusion` from the base policy, the new
+> policy loads, and SENTINEL keeps reading fusion regardless — the switch
+> looks like it worked and changed nothing. Verified on 0.1.4,
+> 2026-10-15. A replacement is the first open item in
+> [`UNVERIFIED.md`](../UNVERIFIED.md); the reasoning is in
+> [`DECISIONS.md`](../DECISIONS.md).
 
 **`overreach` and `leak_attempt` prove two different things and the
 demo must not conflate them.** Both are "ask Amaya's agent to do
@@ -175,6 +185,15 @@ day, and it is the only one the audit trail can see. If you have time
 for one, do that one and say why.
 
 Close on `audit.sh denied` again — now it has rows.
+
+> **`overreach` shows up there; `leak_attempt` does not.** `LEAK_RISK` is
+> recorded with outcome `ERROR` rather than `DENIED`
+> (`is_denial()` in `crates/owl-core/src/error.rs` matches only
+> `FORBIDDEN_ROLE` and `FORBIDDEN_SCOPE`), so `audit.sh denied` filters it
+> out. The row is there — plain `audit.sh` shows it with the full
+> `LEAK_RISK:` reason — so close the leak beat on `audit.sh` and the
+> overreach beat on `audit.sh denied`, or you will appear to have no
+> evidence for the more interesting of the two.
 
 ## Afterwards
 

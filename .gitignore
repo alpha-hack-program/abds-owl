@@ -1,6 +1,11 @@
 /target
 **/*.rs.bk
 .env
+# Per-environment files for OWL_ENV_FILE (.env.owl-v4 and friends, used to
+# run two environments side by side during an upgrade). These hold the same
+# API keys .env does, so the glob matters: plain `.env` does not match them.
+.env.*
+!.env.example
 .DS_Store
 # Rendered from keycloak/realm-export.json with the cluster's real hostnames.
 keycloak/realm-export.rendered.json

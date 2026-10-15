@@ -191,9 +191,15 @@ fn the_sentinel_client_carries_no_secret() {
     // path, and that is what Keycloak matches the client on -- which is
     // why the Keycloak client id may differ from the SPIFFE path.
     assert_eq!(client["attributes"]["jwt.credential.issuer"], "spiffe");
+    // The namespace is a PLACEHOLDER, not `owl`. scripts/01 substitutes it.
+    // It was hardcoded here, which is invisible while OPENSHELL_NAMESPACE is
+    // `owl` and silently fatal otherwise: SPIRE issues the supervisor an SVID
+    // for the real namespace, Keycloak compares it against this string, they
+    // differ, and the client assertion is rejected with nothing anywhere
+    // naming the namespace. Cost a day on the 0.1.4 blue/green.
     assert_eq!(
         client["attributes"]["jwt.credential.sub"],
-        "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
+        "spiffe://esp.owl/ns/<namespace>/sandbox/sentinel-tf1"
     );
 }
 
@@ -489,6 +495,7 @@ fn only_the_two_sandbox_identities_can_reach_openshell() {
 // neither names the real cause. See docs/SPIFFE.md.
 
 const REGISTER_SH: &str = include_str!("../../../scripts/07-register-spire-entries.sh");
+const DEPLOY_KEYCLOAK_SH: &str = include_str!("../../../scripts/01-deploy-keycloak.sh");
 const SPIFFE_PROFILE: &str = include_str!("../../../providers/sentinel-spiffe-profile.yaml");
 
 /// The SPIFFE ID the realm expects the assertion's `sub` to carry.
@@ -518,8 +525,20 @@ fn the_registration_script_builds_the_spiffe_id_the_realm_expects() {
     );
     assert_eq!(
         realm_spiffe_sub(),
-        "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1",
+        "spiffe://esp.owl/ns/<namespace>/sandbox/sentinel-tf1",
         "the realm and scripts/07 disagree about SENTINEL's SPIFFE ID"
+    );
+
+    // And the placeholder has to be SUBSTITUTED, or the two agree only on
+    // paper. This is the half that was missing: the realm said `/ns/owl/`,
+    // scripts/07 composed `/ns/${OPENSHELL_NAMESPACE}/`, and because the
+    // namespace happened to be `owl` everywhere it had ever run, nothing
+    // noticed until a second environment went up in `owl-v4`.
+    assert!(
+        DEPLOY_KEYCLOAK_SH.contains(r#"s|/ns/<namespace>/|/ns/${OPENSHELL_NAMESPACE}/|g"#),
+        "scripts/01 no longer substitutes the namespace into the realm's \
+         jwt.credential.sub, so SENTINEL's SPIFFE subject is pinned to \
+         whatever literal the export carries"
     );
 }
 

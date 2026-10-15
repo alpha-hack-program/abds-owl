@@ -38,10 +38,32 @@ this machine** in their scope. The demo-time scripts need
 need `run`. See
 [Per-persona terminals](docs/RUN-THE-DEMO.md#per-persona-terminals).
 
+The **provisioning** scripts (`05`, `08`, `09`, `10`) also need a
+persona: they create workspaces and add members, so they want a scope
+with an active gateway and `openshell-admin`. Run them as
+`scripts/persona.sh admin -- scripts/05-onboard-human.sh amaya`. Bare,
+they use `~/.config/openshell`, where nothing registers a gateway.
+
+## Two environments at once
+
+`OWL_ENV_FILE` picks a different `.env`, which is how a 0.1.2 and a
+0.1.4 environment run side by side on one cluster during an upgrade:
+
+```bash
+OWL_ENV_FILE=.env.owl-v4 PATH=~/.local/openshell/0.1.4/bin:$PATH \
+  scripts/persona.sh admin whoami
+```
+
+Exporting the keys yourself does **not** work — `lib-owl.sh` does
+`set -a; source .env`, and `source` overwrites. The file is the
+override, not the environment. Give each one its own
+`OWL_PERSONA_ROOT` so registering the second gateway does not evict the
+first's logins, and back the working one up first with `owl-env save`.
+
 ## Before you commit
 
 ```bash
-cargo test --workspace                       # 263, all green
+cargo test --workspace                       # 290, all green
 cd apps && cargo test                         # 82 -- the desktop app is its own workspace
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
@@ -50,6 +72,22 @@ for c in helm/audit-collector helm/audit-dashboard helm/owl policies; do helm li
 
 `helm/openshell` is a values overlay, not a chart — `helm lint` on it
 fails correctly.
+
+**`cd apps && cargo test` needs the Tauri system libraries**, because the
+workspace build includes `owl-app-shell` even though every one of the 82
+tests lives in `owl-app-core`, `-router` and `-probe`. On a fresh Fedora
+the first failure is `libdbus-sys`, and installing only `dbus-devel`
+moves it one crate along:
+
+```bash
+sudo dnf install -y dbus-devel gtk3-devel webkit2gtk4.1-devel \
+  javascriptcoregtk4.1-devel libsoup3-devel atk-devel pango-devel \
+  gdk-pixbuf2-devel glib2-devel libappindicator-gtk3-devel \
+  librsvg2-devel openssl-devel
+```
+
+Without them, `cargo test -p owl-app-core -p owl-app-router -p
+owl-app-probe` still runs all 82. Only the window needs the libraries.
 
 **No test may read or write process environment.** That was a real bug,
 fixed by injecting a lookup (`Config::resolve`, `TokenSource::resolve`,
@@ -74,33 +112,47 @@ here is the index:
 | `mktemp --suffix` is GNU-only and silently falls back | use `owl_tmpfile` |
 | `--credential` is keyed by env var, not credential name | `create_agent_provider` |
 | The gateway needs its realm to exist *before* the chart | ordering in `scripts/02` |
-| `providers_v2_enabled` was removed in 0.1.2 | nothing to enable |
+| `providers_v2_enabled` was removed in 0.1.2 and stays removed | nothing to enable |
 | `openshell` has no Intel-macOS build | build from source; [RUN-THE-DEMO](docs/RUN-THE-DEMO.md#getting-the-openshell-cli) |
 | A new crate needs a line in `Containerfile` *and* `build-images.sh`, or it fails only in the image | `crates/owl-core/tests/packaging.rs` guards both |
 | Two MQTT clients sharing a client id evict each other, silently | `feed.rs`, and `Recreate` on the generator |
-| A sandbox stops working after 4,096 execs, and the symptom looks exactly like the `ddil` switch | [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) |
+| A sandbox stopped working after 4,096 execs on 0.1.2, and the symptom looked exactly like the `ddil` switch. **Fixed in 0.1.4** | [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) |
+| A cluster-scoped name without the namespace in it lets a second environment overwrite the first | `CLUSTER_SPIFFEID_NAME` in `scripts/07` |
+| `.env` is sourced over your environment, so `VAR=x scripts/...` is silently ignored | `OWL_ENV_FILE` in `scripts/lib-owl.sh` |
+| The provisioning scripts need `persona.sh admin --`; bare, they use a scope with no gateway | [step 6](docs/RUN-THE-DEMO.md#6-onboard-the-humans) |
+| A hostname or SPIFFE path in the realm export that is not templated works until the namespace changes, then fails with no mention of the namespace | the `/ns/<namespace>/` substitution in `scripts/01` |
+| SENTINEL's profile needs `binaries:` from 0.1.3, and that breaks `switch-ddil.sh` | [`docs/SPIFFE.md`](docs/SPIFFE.md#two-things-that-broke-it-on-014) |
 
-### Execs are a consumable
+### Execs were a consumable, until 0.1.4
 
-On v0.1.2 a sandbox boundary admits **4,096 execs in its lifetime** and
-then refuses more; completed processes do not free a slot. Everything
-here is paid for in execs — an agent turn is 1, an app tool call is 2,
-an idle app window about 0.7 a minute — and when the budget is gone the
-sandbox still reports `Ready` while nothing resolves, which is
-indistinguishable from `switch-ddil.sh` being on for all six servers.
+On v0.1.0–v0.1.2 a sandbox boundary admitted **4,096 execs in its
+lifetime** and then refused more; completed processes never freed a
+slot. When the budget was gone the sandbox still reported `Ready` while
+nothing resolved, which is indistinguishable from `switch-ddil.sh`
+being on for all six servers. Two sandboxes were lost to it.
 
-Recovery is two minutes and keeps `/sandbox`:
+**Gone on 0.1.4, and measured rather than assumed** — one cluster, one
+day, the same probe against a throwaway sandbox:
+
+| 0.1.2 | stopped at exec **4,096** |
+| 0.1.4 | completed **4,100**, sandbox still healthy |
+
+Run it yourself before trusting any future release note:
 
 ```bash
-oc -n owl delete pod os-supervisor-<uuid>            # suspends the sandbox
-scripts/persona.sh amaya -- openshell sandbox start amaya-tf1 --workspace amaya
+scripts/persona.sh admin -- scripts/exec-cap-probe.sh owl-admin <throwaway> 4100
 ```
 
+The costs are unchanged as costs — an agent turn is 1 exec, an app tool
+call 2, an idle app window about 0.7 a minute — they are just no longer
+a budget. On an 0.1.2 sandbox the two-minute recovery still works
+(suspend, wait for `Stopped`, `start`) and does reset the budget.
+
 The measurements, the mechanism (why a sandbox resolves names through
-a synthetic `198.18.0.0/15` address at all), the two explanations that
-were wrong, and the upstream issues:
-[`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md). It is fixed in
-v0.1.3; see [`docs/UPGRADE-0.1.4.md`](docs/UPGRADE-0.1.4.md).
+a synthetic `198.18.0.0/15` address at all), the **two explanations
+that were wrong**, the misleading error string the cap actually
+produces, and the upstream issues:
+[`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md).
 
 ## Do not break these
 

@@ -146,7 +146,7 @@ openshell gateway add "${GATEWAY_URL}" \
 
 # Providers v2 -- what holds a per-user refresh token and mints short-lived
 # access tokens, and what all of 05's onboarding depends on -- needs no
-# switch on 0.1.2. The setting was REMOVED: openshell-core's settings
+# switch from 0.1.2 on. The setting was REMOVED: openshell-core's settings
 # registry carries a test called
 # `setting_for_key_rejects_removed_providers_v2_enabled`, and the CLI
 # answers `unknown setting key 'providers_v2_enabled'` while listing the
@@ -156,7 +156,11 @@ openshell gateway add "${GATEWAY_URL}" \
 # Upstream's guide still has the `settings set` line, which worked on the
 # version it was written against. Kept as a comment rather than deleted,
 # because its absence here otherwise reads like an omission.
-say "Providers v2 is always on in 0.1.2; no setting to enable"
+# The version is read from the CLI rather than written here, because the
+# previous hardcoded "0.1.2" was still being printed by a 0.1.4 gateway
+# during the upgrade -- a line that tells you which version you are on,
+# confidently naming the wrong one.
+say "Providers v2 is always on in $(openshell --version 2>/dev/null || echo openshell); no setting to enable"
 
 openshell status
 say "You should now be doing a real OIDC login against Keycloak."
