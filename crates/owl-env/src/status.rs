@@ -536,6 +536,27 @@ fn check_identity(
     check_mtls(persona, gateway, scope, report);
 }
 
+
+/// The Keycloak user a persona logs in as.
+///
+/// Only `admin` differs, and it is not a mistake: the platform-admin
+/// identity is `openshell-admin` because the ROLE is what is being named,
+/// not a person in the scene. scripts/headless-login.sh has the same
+/// mapping in `persona_user()`, and docs/HEADLESS.md explains it under
+/// "Credentials".
+///
+/// Comparing the token subject against the persona name directly -- which
+/// is what this used to do -- reports admin's perfectly correct login as
+/// the one hard failure in `owl-env status`, and tells you to log out of
+/// Keycloak and re-run `03` to fix it. That is worse than silence: it is
+/// confident, actionable and wrong.
+fn expected_subject_for(scope: &str) -> &str {
+    match scope {
+        "admin" => "openshell-admin",
+        other => other,
+    }
+}
+
 fn check_token(
     persona: &crate::slot::Persona,
     gateway: &str,
@@ -593,7 +614,7 @@ fn check_token(
         Some(subject) if scope == "openshell" => {
             report.push(scope, "token subject", Level::Ok, subject.clone())
         }
-        Some(subject) if subject == scope => {
+        Some(subject) if subject == expected_subject_for(scope) => {
             report.push(scope, "token subject", Level::Ok, subject.clone())
         }
         Some(subject) => report.push_fix(
@@ -784,6 +805,24 @@ fn check_mode_dir(report: &mut Report, scope: &str, item: &str, path: &Path) {
 
 #[cfg(test)]
 mod tests {
+    /// `admin` logs in as `openshell-admin`, and owl-env used to call that
+    /// the one hard failure in its report -- telling you to log out of
+    /// Keycloak to fix a login that was correct. Pinned against
+    /// headless-login.sh so the two cannot drift apart silently.
+    #[test]
+    fn admin_logs_in_as_openshell_admin() {
+        assert_eq!(super::expected_subject_for("admin"), "openshell-admin");
+        assert_eq!(super::expected_subject_for("amaya"), "amaya");
+        assert_eq!(super::expected_subject_for("bruno"), "bruno");
+
+        const HEADLESS_SH: &str = include_str!("../../../scripts/headless-login.sh");
+        assert!(
+            HEADLESS_SH.contains("admin) printf 'openshell-admin'"),
+            "headless-login.sh no longer maps admin to openshell-admin; \
+             expected_subject_for is now wrong"
+        );
+    }
+
     use super::*;
 
     fn env_from(contents: &str) -> EnvFacts {
