@@ -235,6 +235,49 @@ image.
 **[11] The supervisor injects the header** — `auth_style: bearer`,
 `header_name: authorization` in the provider profile — and forwards.
 
+## Why `scripts/07` exists at all, and when it could go away
+
+A fair question on reading the sequence: SPIRE is already running, the
+chart already mounts the Workload API socket — why does a *script* have
+to register anything, and why must it be re-run after every sandbox
+recreate?
+
+**Because the supervisor pod cannot be identified.** It carries no
+sandbox name. Its only distinguishing label is
+`openshell.ai/sandbox-id=<uuid>`, regenerated on every recreate, and
+`openshell.ai/component=supervisor` matches Amaya's and Bruno's
+supervisors just as well as SENTINEL's. SPIRE therefore has no stable
+selector for "the supervisor belonging to sentinel-tf1". So `07` finds it
+once, applies a label of our own (`owl.esp/workload=sentinel`), and the
+ClusterSPIFFEID matches that.
+
+**And why a ClusterSPIFFEID rather than `spire-server entry create`.** A
+hand-written entry needs a `parentID`, and under `k8s_psat` the agent's
+SPIFFE ID ends in a **per-node** uid. A hand-written parent therefore
+binds SENTINEL to whichever node it was on when you wrote it, and fails
+silently the moment it schedules elsewhere. The controller manager
+watches pods and derives entries from selectors, with no parentID at all.
+
+The cost is that `07` is not a one-off: a recreated sandbox is a new pod
+with a new uid and no label, so the entry no longer matches and the token
+grant fails until you run it again.
+
+**Two ways it could stop being necessary**, neither tried:
+
+- **Give SENTINEL its own namespace.** The only reason a custom label is
+  needed is that all four sandboxes share namespace `owl` — OpenShell's
+  `workspace_mode: shared`. In `managed` or `operator` mode each
+  workspace gets a namespace, and then a ClusterSPIFFEID with
+  `namespaceSelector` plus `component=supervisor` is unambiguous and
+  stable across recreates, and `07` disappears. It changes the
+  cluster-scoped RBAC the gateway needs (see the chart's
+  `clusterrole.yaml`, which grants considerably more outside `shared`),
+  so it is not free.
+- **Upstream lets you set supervisor pod labels at sandbox creation.**
+  Then the label is declarative, applied before the pod exists, and both
+  the script and the recreate problem go away. This is the smaller ask of
+  the two.
+
 ## What the agent does and does not hold
 
 Be exact here, because an earlier version of this page was not.
