@@ -29,6 +29,15 @@ which was left running and untouched throughout.
 - The 0.1.2-pinned `openshell-sdk` in `apps/` talks to a 0.1.4 gateway
   without complaint.
 - The suspend/start recovery resets a spent 0.1.2 sandbox's budget.
+- **SENTINEL on SPIFFE**, end to end: SPIRE attests the supervisor, the
+  JWT-SVID is exchanged at Keycloak, and the runner initializes MCP
+  sessions and evaluates CCIRs on the resulting token. No static secret.
+  Needed two fixes (docs/SPIFFE.md): the realm's `jwt.credential.sub` was
+  hardcoded to namespace `owl`, and `binaries:` became mandatory in
+  v0.1.3 (#4171).
+- The `ClusterSPIFFEID` namespacing fix, now **exercised** rather than
+  reasoned: `owl-sentinel-owl-v4` was created and the legacy
+  `owl-sentinel` left pointing at namespace `owl`, both issuing SVIDs.
 
 **NOT verified on 0.1.4, in the order worth attacking:**
 
@@ -39,15 +48,23 @@ which was left running and untouched throughout.
    `gtk3-devel`, `webkit2gtk4.1-devel` and friends; the 82 tests do not),
    and the router behind it serves the right identity and a real tool
    call. Nobody has looked at the panel.
-3. **SENTINEL.** `SENTINEL_AUTH=client-secret` on both environments, so
-   steps 06-08 and the SPIFFE path are untouched on 0.1.4. The
-   `ClusterSPIFFEID` namespacing fix is therefore **unexercised** — it is
-   reasoned and unit-checked, not run.
-4. **The console UI** on `owl-v4`. The realm carries the right redirect
+3. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
+   unverified.** The `binaries:` list SPIFFE requires from v0.1.3 composes
+   a `_provider_owl_sentinel` group that grants network authorization and
+   survives `openshell policy set`. Observed on 0.1.4: authorization moved
+   off `allow_mcp_fusion`, which is what the switch edits. Do not
+   demonstrate `ddil` with SENTINEL until the switch is rebuilt against
+   whatever actually grants authority — the profile's `endpoints:` list is
+   the obvious candidate. This is the first thing to fix after the
+   switches.
+4. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
+   SPIFFE path started working; `scripts/08`'s `client-secret` branch has
+   not been run against a 0.1.4 gateway.
+5. **The console UI** on `owl-v4`. The realm carries the right redirect
    URI; nobody has signed in.
-5. **The audit path**: collector, dashboard and session auditor are
+6. **The audit path**: collector, dashboard and session auditor are
    deployed there and have scored nothing.
-6. **Rollback.** Still untested — but blue/green means rollback is "keep
+7. **Rollback.** Still untested — but blue/green means rollback is "keep
    using `owl`", which is why it was chosen.
 
 ## Verified against a real cluster (sandbox341, 2026-10-07)

@@ -1,5 +1,13 @@
 # SENTINEL's identity: SPIFFE, step by step
 
+> **Status: running on OpenShell 0.1.4, 2026-10-15** (namespace `owl-v4`,
+> realm `owl-v4`), and on 0.1.2 before that. Getting it onto 0.1.4 took two
+> fixes, one of them ours and long-standing — see [Two things that broke it
+> on 0.1.4](#two-things-that-broke-it-on-014). **One consequence you must
+> know before demonstrating anything:** the `binaries:` list SENTINEL's
+> profile now requires also composes a group that grants network
+> authorization, so **`switch-ddil.sh` no longer cuts SENTINEL off**.
+>
 > **Status: running, 2026-10-11, on cluster sandbox341.** SENTINEL holds no
 > static secret. SPIRE attests its sandbox supervisor, the supervisor
 > exchanges a JWT-SVID at Keycloak for an access token carrying the
@@ -9,6 +17,72 @@
 > is fine](#what-is-still-preview-and-why-that-is-fine). Everything below
 > describes what happened, not what should happen; `../UNVERIFIED.md`
 > records it in the order it was found.
+
+## Two things that broke it on 0.1.4
+
+Both produce the same useless symptom — the runner retrying every 15s and
+the supervisor saying nothing more than that a grant failed — so they are
+worth recognising separately.
+
+### 1. The namespace was hardcoded in the realm. Ours, and older than the upgrade.
+
+`keycloak/realm-export.json` carried
+
+```json
+"jwt.credential.sub": "spiffe://esp.owl/ns/owl/sandbox/sentinel-tf1"
+```
+
+and `scripts/01-deploy-keycloak.sh` substituted the console host, the
+bundle endpoint and the trust domain into that file — but **never the
+namespace**. So the Keycloak client expects a subject in namespace `owl`
+wherever it is deployed, while SPIRE issues the supervisor an SVID naming
+the namespace it actually runs in. They differ, Keycloak rejects the
+client assertion, and the supervisor logs
+
+```text
+WARN openshell_supervisor_network::l7::token_grant_injection: Token grant failed
+```
+
+with no reason attached. Nothing anywhere names the namespace, and the
+supervisor never dials Keycloak in a way the sandbox's OCSF log shows, so
+there is no request to inspect either.
+
+Invisible for as long as `OPENSHELL_NAMESPACE` is `owl`, which it had been
+on every run this project had ever done. It surfaced the first time a
+second environment went up in `owl-v4`.
+
+The export now carries `/ns/<namespace>/` and `scripts/01` substitutes it.
+`the_registration_script_builds_the_spiffe_id_the_realm_expects` in
+`crates/owl-core/tests/realm.rs` guards both halves — it previously
+compared two values that were both hardcoded to `owl`, and so passed
+throughout.
+
+### 2. `binaries:` became mandatory in v0.1.3. The upgrade's fault.
+
+Upstream [#4171](https://github.com/NVIDIA/OpenShell/pull/4171), *"require
+full binary scope when enabling uninspected credentials"*. Without a
+`binaries:` list in the provider profile the credential is not considered
+at all:
+
+```text
+DENIED POST [policy:allow_mcp_fusion engine:credential-binding]
+            [reason:credential_unavailable]
+```
+
+— denied *before* any grant is attempted, which is how you tell this apart
+from fault 1. `providers/sentinel-spiffe-profile.yaml` had no such list
+deliberately, on the strength of a comment in it reading *"a provider
+profile with no binaries: list still works for credential matching"*. That
+was true on 0.1.2 and is false from 0.1.3.
+
+**And it costs something.** A profile declaring binaries composes a
+`_provider_<name>` group that grants network authorization and survives an
+`openshell policy set`. Restoring the list moved authorization from
+`[policy:allow_mcp_fusion]` to `[policy:_provider_owl_sentinel]` in the
+supervisor log — which is exactly what used to make `switch-ddil.sh` a
+no-op, and does again. SENTINEL authenticates with no static secret; the
+`ddil` switch can no longer be trusted to cut it off. The switch needs
+rebuilding against whatever actually grants authority. See `DECISIONS.md`.
 
 ## The problem
 
@@ -32,7 +106,7 @@ how.
 | Pod | Image | Holds |
 |---|---|---|
 | `sentinel--sentinel-tf1` | `owl-sentinel-sandbox:0.4.4` | the agent and the runner |
-| `os-supervisor-<sandbox-id>` | `openshell/supervisor:0.1.2` | the Workload API socket and the SVID |
+| `os-supervisor-<sandbox-id>` | `openshell/supervisor:0.1.4` | the Workload API socket and the SVID |
 
 ```
 SPIRE  (ns owl-spire)       SENTINEL's sandbox (ns owl)    Keycloak (realm owl)

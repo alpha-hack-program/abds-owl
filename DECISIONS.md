@@ -538,3 +538,39 @@ over now. It is rewritten to name itself as the wrong answer rather than
 deleted, because it is the obvious thing to think and the next reader
 will think it too.
 
+
+### SPIFFE stays the default, and `ddil` pays for it
+
+SENTINEL authenticates on 0.1.4 with an attested SVID and no static
+secret, verified 2026-10-15 in `owl-v4`. Keeping that required putting a
+`binaries:` list back into `providers/sentinel-spiffe-profile.yaml`,
+because upstream #4171 (v0.1.3) will not bind a credential without one.
+
+That list composes a `_provider_owl_sentinel` group which grants network
+authorization and survives `openshell policy set` — so `switch-ddil.sh`,
+which edits the base policy, no longer cuts SENTINEL off from
+`mcp-fusion`. Observed, not predicted: authorization moved from
+`[policy:allow_mcp_fusion]` to `[policy:_provider_owl_sentinel]` the
+moment the list came back.
+
+**We chose the credential over the switch**, and the reasoning is that
+the switch is a demonstration device while the credential is the system.
+A static secret in the most autonomous component is the thing this whole
+design exists to avoid; `ddil` is one scripted beat and can be rebuilt.
+Bending the authentication path to preserve a test fixture would be the
+tail wagging the dog.
+
+What rebuilding it probably means: the switch should act on whatever
+actually grants authority, which now includes the provider profile's
+`endpoints:` list, not just the policy. A richer option is Envoy fault
+injection at the MCP sidecars — it degrades only SENTINEL, covers
+*degraded* and *intermittent* rather than only *denied*, and unlike DNS
+removal it produces real denied requests in the OCSF audit trail, so the
+contested period is visible rather than being an absence of alerts.
+
+Open question worth settling separately: if a provider profile can widen
+egress beyond the sandbox policy, then the policy is not the single
+authority for egress, which weakens the "egress control is a second
+layer" claim in `docs/OPENSHELL-LIMITS.md`. Worth establishing as fact
+and, if confirmed, raising upstream.
+
