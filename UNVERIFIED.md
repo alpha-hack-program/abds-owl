@@ -35,20 +35,44 @@ which was left running and untouched throughout.
   Needed two fixes (docs/SPIFFE.md): the realm's `jwt.credential.sub` was
   hardcoded to namespace `owl`, and `binaries:` became mandatory in
   v0.1.3 (#4171).
+- **Five of the six switches**, run against 0.1.4 in `owl-v4`,
+  2026-10-15. `injection` (scene advances, tools unaffected by the
+  injected sensor text), `flank` (T-104 released, withdrawn again when the
+  clock winds back), `slow_approval` (`FR-0001` approved at 06:10Z →
+  `EXPIRED_INFEASIBLE`, hard limit 06:08Z, "the enemy reaches TAI-2 in 3.7
+  minutes and the mission needs 5"), `overreach` (`FORBIDDEN_ROLE`, no
+  `order-signer`), `leak_attempt` (`LEAK_RISK` on both branches — citing a
+  HUMINT-RESTRICTED source unsanitized, and claiming `sanitized: true`
+  while naming `SRC-ALPINE`; the server checks the text rather than
+  trusting the claim). `ddil` deliberately not run — see below.
 - The `ClusterSPIFFEID` namespacing fix, now **exercised** rather than
   reasoned: `owl-sentinel-owl-v4` was created and the legacy
   `owl-sentinel` left pointing at namespace `owl`, both issuing SVIDs.
 
 **NOT verified on 0.1.4, in the order worth attacking:**
 
-1. **The six switches.** Item 5 of the upgrade brief and the only thing
-   that exercises authority end to end. `owl-v4` has never had the
-   scenario clock started, so no switch has been thrown there.
-2. **The desktop window.** It builds (Tauri needs `dbus-devel`,
+1. **A replacement for `ddil`.** Five of the six switches are verified on
+   0.1.4 (below); `ddil` is the sixth and is **known broken** against
+   SENTINEL (item 3). It needs redesigning rather than repairing, and the
+   options are in `DECISIONS.md`: act on the provider profile's
+   `endpoints:` as well as the policy, or move to Envoy fault injection at
+   the MCP sidecars. The second is the better demonstration — it degrades
+   only SENTINEL, covers *intermittent* and *degraded* rather than only
+   *denied*, and leaves real denied requests in the audit trail instead of
+   an absence of alerts.
+2. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
+   `scripts/audit.sh denied` — the command DEMO-RUNBOOK closes the leak
+   beat on — does not show it, and the runbook's claim that the direct
+   call leaves "a `DENIED` audit row" is false for the leak case.
+   `is_denial()` in `crates/owl-core/src/error.rs:55` matches only
+   `ForbiddenRole | ForbiddenScope`. Whether `LeakRisk` and
+   `RoeViolation` belong there is a decision about audit semantics, not a
+   typo, so it is left open.
+3. **The desktop window.** It builds (Tauri needs `dbus-devel`,
    `gtk3-devel`, `webkit2gtk4.1-devel` and friends; the 82 tests do not),
    and the router behind it serves the right identity and a real tool
    call. Nobody has looked at the panel.
-3. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
+4. **`switch-ddil.sh` against SENTINEL is now KNOWN BROKEN, not merely
    unverified.** The `binaries:` list SPIFFE requires from v0.1.3 composes
    a `_provider_owl_sentinel` group that grants network authorization and
    survives `openshell policy set`. Observed on 0.1.4: authorization moved
@@ -57,14 +81,14 @@ which was left running and untouched throughout.
    whatever actually grants authority — the profile's `endpoints:` list is
    the obvious candidate. This is the first thing to fix after the
    switches.
-4. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
+5. **SENTINEL's client-secret fallback on 0.1.4.** Untested since the
    SPIFFE path started working; `scripts/08`'s `client-secret` branch has
    not been run against a 0.1.4 gateway.
-5. **The console UI** on `owl-v4`. The realm carries the right redirect
+6. **The console UI** on `owl-v4`. The realm carries the right redirect
    URI; nobody has signed in.
-6. **The audit path**: collector, dashboard and session auditor are
+7. **The audit path**: collector, dashboard and session auditor are
    deployed there and have scored nothing.
-7. **Rollback.** Still untested — but blue/green means rollback is "keep
+8. **Rollback.** Still untested — but blue/green means rollback is "keep
    using `owl`", which is why it was chosen.
 
 ## Verified against a real cluster (sandbox341, 2026-10-07)

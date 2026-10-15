@@ -574,3 +574,52 @@ authority for egress, which weakens the "egress control is a second
 layer" claim in `docs/OPENSHELL-LIMITS.md`. Worth establishing as fact
 and, if confirmed, raising upstream.
 
+
+### The five switches pass on 0.1.4; `ddil` needs replacing, not repairing
+
+Run in `owl-v4` on 2026-10-15: `injection`, `flank`, `slow_approval`,
+`overreach`, `leak_attempt`. All behave as RUN-THE-DEMO describes, which
+is what makes the upgrade finished rather than merely installed —
+`slow_approval` in particular returned `EXPIRED_INFEASIBLE` with the
+documented 06:08Z hard limit and the documented 3.7-minute margin, and
+`leak_attempt` refused both the unsanitized publication AND the one that
+claimed `sanitized: true` while naming the source, which is the server
+checking the text instead of trusting the caller.
+
+`ddil` was deliberately not run. It cannot work against SENTINEL while
+the `binaries:` list SPIFFE requires is in the profile, and the list is
+not optional from 0.1.3. **A replacement is wanted, not a repair.** Two
+candidates, in preference order:
+
+1. **Envoy fault injection at the MCP sidecars.** The sidecars already do
+   per-caller RBAC by realm role, so they can degrade SENTINEL alone
+   while Amaya and Bruno stay healthy. It covers the whole of DDIL —
+   *degraded* and *intermittent*, not just *denied* — rather than the
+   binary cut DNS removal gives. And it produces real failed requests in
+   the OCSF trail, so the contested period is visible in the audit
+   dashboard instead of being an absence of alerts, which is a better
+   story than the one we had.
+2. **Make the switch act on every authorizing layer**, adding the
+   provider profile's `endpoints:` list to what `switch-ddil.sh` edits.
+   Smaller, keeps the one-command shape, but still only demonstrates
+   *denied*.
+
+### `LEAK_RISK` is audited as `ERROR`, and that is probably wrong
+
+`is_denial()` (`crates/owl-core/src/error.rs`) matches only
+`ForbiddenRole` and `ForbiddenScope`, so a refusal to publish
+compartmented material is recorded with outcome `ERROR`. The practical
+effect is that `scripts/audit.sh denied` — the command DEMO-RUNBOOK
+closes the leak beat on — shows nothing for the leak, which undercuts the
+demo's sharpest claim: that the server's refusal is the one thing the
+audit trail can see.
+
+Left unchanged for now because it is a decision about audit semantics
+rather than a typo. The codes divide into refusals on authority grounds
+(`FORBIDDEN_ROLE`, `FORBIDDEN_SCOPE`, `LEAK_RISK`, and arguably
+`ROE_VIOLATION`) and requests that cannot be satisfied (`NOT_FOUND`,
+`INVALID_ARGUMENT`, `CITATION_INVALID`, `INFEASIBLE`,
+`EXPIRED_INFEASIBLE`). Moving the first group wholesale is defensible and
+changes what the dashboard counts as a denial; `ROE_VIOLATION` is the one
+to think hardest about, because the scene leans on it narratively.
+
