@@ -146,9 +146,19 @@ CREATE_ARGS=(
 # /sandbox is the one writable path in the sandbox's filesystem policy.
 RUNNER_LOG=/sandbox/sentinel-runner.log
 MCP_IN_SANDBOX=/sandbox/mcp.json
-[[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
-  && warn "OWL_SENTINEL_DRY_RUN is set: the loop will log the model invocation instead of making it." \
-  || warn "Set OWL_SENTINEL_DRY_RUN=1 to watch the loop match CCIRs without spending tokens."
+# "0" counts as OFF, because that is what the runner does:
+# crates/owl-sentinel-runner/src/main.rs reads `v != "0"`, while this
+# script used to test merely for a non-empty value. Setting
+# OWL_SENTINEL_DRY_RUN=0 -- the obvious way to turn it off -- therefore
+# ran the model for real while this line said it would not.
+owl_dry_run() {
+  [[ -n "${OWL_SENTINEL_DRY_RUN:-}" && "${OWL_SENTINEL_DRY_RUN}" != "0" ]]
+}
+if owl_dry_run; then
+  warn "OWL_SENTINEL_DRY_RUN is set: the loop will log the model invocation instead of making it."
+else
+  warn "Set OWL_SENTINEL_DRY_RUN=1 to watch the loop match CCIRs without spending tokens."
+fi
 
 # Output goes to a file in the sandbox, because there is nowhere else for
 # it to go: OpenShell 0.1.2 has NO `sandbox logs` subcommand -- create,
@@ -193,7 +203,7 @@ EXEC_ENV=(
   --env "OWL_SENTINEL_MCP_CONFIG=${MCP_IN_SANDBOX}"
   --env "OWL_SENTINEL_PROMPT=/app/agents/sentinel/PROMPT.md"
 )
-[[ -n "${OWL_SENTINEL_DRY_RUN:-}" ]] \
+owl_dry_run \
   && EXEC_ENV+=(--env "OWL_SENTINEL_DRY_RUN=${OWL_SENTINEL_DRY_RUN}")
 
 # The harness settings, so `claude -p` has somewhere to send the request
