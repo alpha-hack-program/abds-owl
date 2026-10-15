@@ -89,6 +89,29 @@ the state directory, and restoring under a different scope warned twice --
 once for the scope change, once per item landing where this shell would not
 look for it.
 
+`status` and `diff` were then exercised on the same machine, against a
+scratch store and a synthetic persona root:
+
+- `status` found a real problem nothing else reports -- the repository's
+  `.env`, holding seven live credentials, was mode 0644. Restoring a slot
+  fixes it as a side effect, because every file a slot writes is 0600.
+- The persona checks were driven with hand-built trees: an expired token
+  with a refresh token (info, not a failure), a `tls.key` at 0644, a
+  registration pointing at last week's cluster, and `oc-bruno/` holding
+  amaya's token. All four were reported with the command that fixes them,
+  and the last two set the exit code to 1.
+- The no-secret property was checked against the real `.env` rather than a
+  fixture: all seven secret values were searched for across the combined
+  output of `status`, `show`, `list`, `where`, `diff --all` and the
+  manifest. None appeared.
+- `save` -> edit `.env` -> `diff` -> `use --force` round-tripped the file
+  back to byte-identical, and `diff` had correctly listed both the edited
+  `.env` and the one file `use` would delete.
+
+Not yet exercised: `status` against a *live* gateway login. Every token in
+the run above was hand-built, so the JWT decoding is proven against the
+shape openshell writes, not against openshell itself.
+
 Confirmed present on that cluster, so the charts have somewhere to land:
 OpenTelemetry Operator, ServiceMonitor and PrometheusRule CRDs,
 cert-manager, the MCP Gateway CRDs, `enableUserWorkload: true`, and the

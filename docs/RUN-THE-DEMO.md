@@ -977,7 +977,10 @@ openshell whoami    # must be the persona you think it is, not a stale one
 ```
 
 `owl-env` captures this whole tree as one item, because changing cluster
-invalidates every persona's login at once.
+invalidates every persona's login at once. `owl-env status` checks each
+terminal separately, and will tell you when one of them holds a login that
+belongs to a different persona — which passes `openshell whoami` only if
+you read it carefully, and otherwise fails much later.
 
 ### Driving the scene from several sessions at once
 
@@ -1639,7 +1642,7 @@ a thing to mean.
 | Console login fails with a redirect URI error | The realm was imported from the template, not the rendered copy. Re-run `01`, delete the realm, re-import. |
 | `openshell` commands affect the wrong thing | A missing `--workspace`. Every call in `scripts/` carries one. |
 | MCP calls return 401 | The `__OWL_ACCESS_TOKEN__` placeholder was not substituted. `scripts/lib-owl.sh`'s `substitute_token` retries three times and fails loudly; re-run the onboarding script. |
-| Scripts act on the wrong cluster | `.env` and the kubeconfig disagree. `owl-env save <name>` warns about exactly this; `oc login` again. |
+| Scripts act on the wrong cluster | `.env` and the kubeconfig disagree. `owl-env status` names it under `kubeconfig`, and `owl-env save` warns too; `oc login` again. |
 | `openshell provider profile import` fails on the SPIFFE profile | It imports cleanly as of 2026-10-11. If yours does not, check the `token_grant` field names against your OpenShell version and record what you find in `UNVERIFIED.md`. |
 | **No `openshell-0` pod at all**, and step 2 reported success | The `owl` namespace is not pod-security `privileged`. There is no CrashLoop and no pod — only a `FailedCreate` event. `oc -n owl describe statefulset openshell \| tail`. See [step 2](#2-openshell-with-the-oidc-overlay). |
 | `keycloak-0` stuck in `ContainerCreating`, `FailedMount` | The CR's `spec.truststores` wants the `spire-bundle-ca` secret and `scripts/06` has not published it yet. See [step 1](#1-keycloak-and-the-realm). |

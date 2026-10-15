@@ -15,11 +15,34 @@ const SAFE_ENV_KEYS: &[(&str, &str)] = &[
     ("OWL_AGENT", "agent"),
     ("SENTINEL_AUTH", "sentinel_auth"),
     ("OPENSHELL_CHART_VERSION", "openshell_chart"),
+    ("OPENSHELL_GATEWAY_NAME", "gateway"),
 ];
 
 /// Read the safe facts out of a `.env`.
 pub fn from_env_file(contents: &str) -> Vec<(String, String)> {
     let mut facts = Vec::new();
+    for (key, value) in pairs(contents) {
+        if let Some((_, label)) = SAFE_ENV_KEYS.iter().find(|(k, _)| *k == key) {
+            facts.push(((*label).to_string(), value));
+        }
+    }
+    facts
+}
+
+/// The *names* of every key in a `.env` that has a non-empty value.
+///
+/// `status` needs to say whether `ANTHROPIC_API_KEY` is filled in without
+/// the allow-list above letting its value anywhere near the output. This
+/// is how: names only, values dropped on the floor. A test asserts that no
+/// value survives the call, because the whole point of the allow-list is
+/// lost the moment a second function starts handing out `.env` contents.
+pub fn keys_set(contents: &str) -> Vec<String> {
+    pairs(contents).into_iter().map(|(key, _)| key).collect()
+}
+
+/// `KEY=VALUE` lines with a non-empty value, comments and quotes stripped.
+fn pairs(contents: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for line in contents.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -28,7 +51,6 @@ pub fn from_env_file(contents: &str) -> Vec<(String, String)> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let key = key.trim();
         // Strip a trailing comment, then surrounding quotes.
         let value = value
             .split(" #")
@@ -41,11 +63,9 @@ pub fn from_env_file(contents: &str) -> Vec<(String, String)> {
         if value.is_empty() {
             continue;
         }
-        if let Some((_, label)) = SAFE_ENV_KEYS.iter().find(|(k, _)| *k == key) {
-            facts.push(((*label).to_string(), value.to_string()));
-        }
+        out.push((key.trim().to_string(), value.to_string()));
     }
-    facts
+    out
 }
 
 /// The current context name out of a kubeconfig.
@@ -155,6 +175,24 @@ QUOTED="quoted-value"
         assert!(!rendered.contains("sk-not-a-real-key"));
         assert!(!rendered.to_lowercase().contains("password"));
         assert!(!rendered.to_lowercase().contains("api_key"));
+    }
+
+    #[test]
+    fn keys_set_names_the_keys_and_never_the_values() {
+        // `status` uses this to say "ANTHROPIC_API_KEY is set" without the
+        // allow-list letting its value out. If a value ever survives the
+        // call, that whole guarantee is gone.
+        let keys = keys_set(SAMPLE);
+        assert!(keys.contains(&"KEYCLOAK_ADMIN_PASSWORD".to_string()));
+        assert!(keys.contains(&"ANTHROPIC_API_KEY".to_string()));
+        let rendered = format!("{keys:?}");
+        assert!(!rendered.contains("hunter2"));
+        assert!(!rendered.contains("sk-not-a-real-key"));
+
+        // An empty value is "not set", the way .env.example ships it --
+        // otherwise a copied-but-unfilled template reads as configured.
+        assert!(!keys_set("EMPTY=\n").contains(&"EMPTY".to_string()));
+        assert!(!keys.contains(&"EMPTY".to_string()));
     }
 
     #[test]

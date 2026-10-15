@@ -11,10 +11,20 @@ repository.workspace = true
 name = "owl-env"
 path = "src/main.rs"
 
-# Deliberately small. This tool handles live credentials, so the less it
-# pulls in, the less there is to audit.
+# Still deliberately small. This tool handles live credentials, so the
+# less it pulls in, the less there is to audit.
+#
+# `clap` is the one concession, and it buys the whole help surface: the
+# Commands/Options layout, `[env: OWL_ENV_*]` annotations next to each
+# flag, and a test that asserts every option is reachable without one.
+# Hand-rolling that was the alternative, and a bespoke argument parser is
+# its own thing to get wrong. `base64` decodes a JWT payload so `status`
+# can say who a token belongs to and when it expires; it was already a
+# workspace dependency, so it costs nothing new in the lockfile.
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 chrono.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
 serde.workspace = true
 serde_json.workspace = true

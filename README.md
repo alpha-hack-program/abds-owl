@@ -133,7 +133,7 @@ crates/
   owl-sentinel-runner/   the CCIR pre-filter that wakes the model
   owl-session-auditor/   the tamper-resistant hook that scores a session
   owl-console/           the commander's map and decision buttons
-  owl-env/               stash and switch which cluster everything points at
+  owl-env/               check, stash and switch which cluster everything points at
 migrations/              one schema per server, cross-reads through views
 seed/scene1-seed.json    the single source of truth for every value
 ```
@@ -195,12 +195,156 @@ Two things worth knowing before you open it:
 > [`UNVERIFIED.md`](UNVERIFIED.md) before you start — it lists what to
 > expect and the order to tackle it in.
 
+### Steps
+
+```bash
+cp .env.example .env && $EDITOR .env
+
+scripts/00-prereqs-check.sh        # tools, cluster, CRDs, .env, and the test suite
+scripts/01-deploy-keycloak.sh      # rhbk-operator + Keycloak CR, renders the realm
+scripts/02-install-openshell.sh    # namespace, SCC, OpenShell + OIDC overlay, realm import
+scripts/03-connect-gateway.sh      # mTLS, port-forward, Providers v2
+scripts/build-images.sh --push     # nine OWL images from one Containerfile
+scripts/04-deploy-owl.sh           # Postgres, six servers, player, console
+```
+
+Step 1 prints the operator-generated Keycloak admin credentials — put them
+in `.env` before step 2. It also renders
+`keycloak/realm-export.rendered.json` with the console's real callback URL,
+which is **not optional**: Keycloak enforces an exact redirect URI match, so
+importing the template as-is breaks the console login and nothing looks
+wrong until someone tries.
+
+Then the people and the watch agent:
+
+```bash
+scripts/05-onboard-human.sh amaya   # her OWN workspace, provider, sandbox
+scripts/05-onboard-human.sh bruno
+
+# SENTINEL. Start with the fallback: it uses only GA features.
+export SENTINEL_AUTH=client-secret
+export OWL_SENTINEL_CLIENT_SECRET=$(openssl rand -hex 24)
+OWL_SENTINEL_DRY_RUN=1 scripts/08-provision-sentinel.sh
+```
+
+**One workspace per identity, always.** A `user`-role member of an OpenShell
+workspace can see and `exec` into *every* sandbox in it. Amaya and Bruno
+sharing one would let Amaya run commands in Bruno's sandbox as Bruno — and Bruno
+holds `order-signer`. The separation this demo is about would be a
+formality. Upstream verified this live, and the scripts never share a
+workspace.
+
+`OWL_SENTINEL_DRY_RUN=1` runs the pre-filter and logs the model invocation
+it *would* make, without spending a token. Good for a first run, and good
+for showing that CCIR matching is deterministic.
+
+For the SPIFFE path, run `scripts/06-deploy-spire.sh`, **check the real
+sandbox pod labels**, then `scripts/07-register-spire-entries.sh` and `08`
+with `SENTINEL_AUTH=spiffe`. Read [`docs/SPIFFE.md`](docs/SPIFFE.md) first:
+it is **preview**, and the Keycloak half is untested upstream.
+
+### Two things that will bite otherwise
+
+**The sandbox base images must be rebuilt.** The stock image's `/sandbox` is
+`0770` owned `1001:0`, while OpenShell seeds that volume under an arbitrary
+namespace UID — so seeding fails with `Permission denied` and the sandbox
+never reaches Ready. `images/staff-sandbox/` and `images/sentinel-sandbox/`
+add the one `chmod` that fixes it; set `STAFF_IMAGE` and `SENTINEL_IMAGE`.
+The diagnosis is upstream's, kept rather than re-learned.
+
+**A sandbox must get its policy at creation.** On 0.1.2 a sandbox created
+with providers but no `--policy` has no usable policy at all and sits
+rejected as `ConfigurationInvalid`. Every script passes one.
+
+### Switching between clusters
+
+Pointing OWL at a different cluster means changing three things at once:
+`.env`, the OpenShell CLI's gateway and mTLS certificates
+(`~/.config/openshell`), and the kubeconfig. Change two of the three and you
+get a setup that looks fine and fails somewhere unhelpful — a token minted
+against the wrong realm, or a gateway whose certificate was issued by a
+cluster that no longer exists.
+
+```bash
+cargo build --release -p owl-env
+
+owl-env status              # is this setup in order, and what to run if not
+owl-env save sandbox341     # capture what is in use now
+owl-env list                # what is stashed, and which is active
+owl-env diff sandbox341     # what `use` would change, before it changes it
+owl-env use other-cluster   # put a different one back in place
+owl-env where               # the paths it would capture
+```
+
+`status` is the one to run first. It reads `.env`, every persona's gateway
+registration and OIDC token, the mTLS material and the slot store, and
+reports each as `✓ ok`, `! worth a look` or `✗ this will not work` with the
+command that fixes it. It catches the things that otherwise fail a long way
+from their cause: a registration left over from last week's cluster, a
+token belonging to the wrong persona, an expired login with no refresh
+token, `KEYCLOAK_REALM=openshell` about to overwrite the banking demo's
+realm, a `.env` at mode 0644 with model keys in it. It exits non-zero on a
+failure, or on any warning with `--strict`.
+
+Every path is also a flag with an `OWL_ENV_*` variable behind it —
+`--store`/`OWL_ENV_STORE`, `--persona-root`/`OWL_ENV_PERSONA_ROOT`,
+`--openshell-config`, `--kubeconfig`, `--extra`. The names the demo scripts
+already export (`OWL_ROOT`, `OPENSHELL_CONFIG_DIR`, `KUBECONFIG`, the XDG
+pair) still work underneath, so a terminal set up for the guide needs no
+changes. `owl-env where` prints which one won. Every command takes
+`--json`.
+
+A slot captures everything that has to move together:
+
+| | |
+|---|---|
+| `.env` | cluster domain, Keycloak, realm, namespace, model keys |
+| `$XDG_STATE_HOME/abds-owl/` | every **per-persona terminal's** config and OIDC tokens |
+| `$XDG_CONFIG_HOME/openshell` | gateway, `active_gateway`, mTLS certificates for an unscoped shell |
+| `$XDG_STATE_HOME/openshell` | that shell's OIDC tokens |
+| the kubeconfig **for the cluster in `.env`** | cluster, context and credentials |
+
+Two details that matter more than they look:
+
+**Paths resolve through XDG**, because the OpenShell CLI follows the spec
+and the scene runs [one terminal per persona](docs/RUN-THE-DEMO.md#per-persona-terminals),
+each with its own `XDG_CONFIG_HOME`/`XDG_STATE_HOME`. A slot captures the
+whole persona root, not just the invoking shell's scope — changing cluster
+invalidates every persona's login at once.
+
+**The kubeconfig is chosen by cluster, not by name.** A working `~/.kube`
+accumulates; on the machine this was written, 102 files, with
+`~/.kube/config` pointing at a cluster that no longer resolves while the
+live one sat in a differently named file. `owl-env` searches for the
+kubeconfig whose `server` belongs to the cluster in `.env`, and says so
+when it finds none.
+
+Slots hold **live credentials** — model API keys, a Keycloak admin password,
+OIDC tokens, kubeconfig tokens, mTLS private keys. They live under
+`$XDG_CONFIG_HOME/abds-owl/envs`, owner-only, and the tool refuses a store
+path inside any git work tree. Its manifest records only non-secret
+identifying facts from an allow-list, and a test asserts no key or password
+can reach it.
+
+That constraint shapes the two reporting commands. `status` says whether a
+credential is **set**, never what it is, reading names rather than values.
+`diff` compares bytes and prints only paths and a verdict per file — a diff
+that showed lines would be a diff that printed API keys into a scrollback
+buffer.
+
+It also warns when the kubeconfig and `.env` disagree about which cluster
+this is, which is the state that otherwise fails three scripts later.
+
+`parrot` needs no slot: it keeps no state of its own, reading
+`OPENSHELL_GATEWAY` and `OPENSHELL_GATEWAY_ENDPOINT` from the environment,
+so it follows `.env` and the OpenShell config already captured.
+
 ### Without a cluster
 
 The whole rule set runs on a laptop:
 
 ```bash
-cargo test --workspace     # 195 tests, including every value in section 11
+cargo test --workspace     # 219 tests, including every value in section 11
 ```
 
 The servers also run locally with no database at all — `DATABASE_URL` unset
