@@ -85,7 +85,22 @@ RENDERED="${OWL_ROOT}/keycloak/realm-export.rendered.json"
 # `spire-server-federation` Service, which is what an earlier guess here
 # named.
 BUNDLE="${SPIRE_BUNDLE_ENDPOINT:-https://spire-server.${SPIRE_NAMESPACE:-owl-spire}.svc.cluster.local:8443}"
+# `/ns/<namespace>/` is SENTINEL's SPIFFE subject, and it has to be the
+# namespace this environment actually deploys into.
+#
+# It used to read `/ns/owl/`, hardcoded, and nothing substituted it. That
+# is invisible for as long as OPENSHELL_NAMESPACE is `owl` and silently
+# fatal the moment it is not: SPIRE issues the supervisor an SVID for
+# `/ns/<real-namespace>/sandbox/sentinel-tf1`, Keycloak compares it against
+# the `jwt.credential.sub` it was imported with, they differ, and the
+# client assertion is rejected. The supervisor reports only "Token grant
+# failed" with no reason, so nothing anywhere names the namespace as the
+# problem. Found standing a second environment up beside the first.
+#
+# The console substitution above consumes its own `<namespace>`, so this
+# one is anchored to the `/ns/.../` path to avoid matching anything else.
 sed -e "s|owl-console-<namespace>.<apps-domain>|${CONSOLE_HOST}|g" \
+    -e "s|/ns/<namespace>/|/ns/${OPENSHELL_NAMESPACE}/|g" \
     -e "s|<spire-bundle-endpoint>|${BUNDLE}|g" \
     -e "s|spiffe://esp.owl|spiffe://${SPIRE_TRUST_DOMAIN:-esp.owl}|g" \
     "${OWL_ROOT}/keycloak/realm-export.json" \

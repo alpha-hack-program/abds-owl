@@ -103,23 +103,41 @@ endpoints:
     access: read-write
     enforcement: enforce
 
-# NO `binaries:` list, deliberately.
+# `binaries:` IS REQUIRED from OpenShell v0.1.3, and was deliberately
+# absent before it. Both halves of that matter, so both are recorded.
 #
-# A provider profile that declares one composes a `_provider_<name>`
-# group that GRANTS NETWORK AUTHORIZATION as well as marking where the
-# credential may be injected -- and provider-composed groups survive an
-# `openshell policy set` that replaces the base document entirely.
+# WHY IT IS HERE NOW. Upstream #4171, "require full binary scope when
+# enabling uninspected credentials", shipped in v0.1.3. Without this list
+# the credential is never even considered: the supervisor denies at
+# `engine:credential-binding` with `credential_unavailable`, no grant is
+# attempted, and nothing names the binary scope as the reason. Measured on
+# 0.1.4, 2026-10-15 -- adding the list moved the failure from "credential
+# never considered" to a grant that runs.
 #
-# That made the ddil switch a no-op. switch-ddil.sh correctly removed
+# This file used to say "a provider profile with no binaries: list still
+# works for credential matching". That was true on 0.1.2 and is false from
+# 0.1.3 on.
+#
+# WHY IT WAS ABSENT, AND WHAT IT COSTS. A profile that declares binaries
+# composes a `_provider_<name>` group that GRANTS NETWORK AUTHORIZATION as
+# well as marking where the credential may be injected -- and
+# provider-composed groups survive an `openshell policy set` that replaces
+# the base document entirely.
+#
+# That made the ddil switch a no-op: switch-ddil.sh removed
 # allow_mcp_fusion from the base policy, version 2 loaded, and SENTINEL
-# went on reaching mcp-fusion perfectly happily, because
-# _provider_owl_sentinel still authorised all five servers.
+# went on reaching mcp-fusion because _provider_owl_sentinel still
+# authorised all five servers. Observed again on 0.1.4 the moment this
+# list came back -- authorization moved from [policy:allow_mcp_fusion] to
+# [policy:_provider_owl_sentinel] in the supervisor log.
 #
-# Without this list the composed group still matches the credential --
-# "a provider profile with no binaries: list still works for credential
-# matching" -- and authorization comes solely from the allow_mcp_*
-# groups in policies/, which is what the switch controls. Upstream's
-# user-refresh-profile.yaml has no binaries list for the same reason.
+# So this is a KNOWN TRADE, not an oversight: SENTINEL authenticates with
+# no static secret, and `switch-ddil.sh` can no longer be trusted to cut
+# it off. The switch needs rebuilding against whatever actually grants
+# authority -- the endpoints list below is the obvious candidate -- and
+# until it is, do not demonstrate ddil with SENTINEL. See DECISIONS.md.
 #
-# The binaries that actually open the sockets are listed in
-# policies/templates/policy.yaml instead.
+# The binaries that open sockets for everything else are listed in
+# policies/templates/policy.yaml.
+binaries:
+  - /usr/local/bin/owl-sentinel-runner
