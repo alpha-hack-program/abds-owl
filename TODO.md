@@ -98,9 +98,20 @@
   before pushing by comparing tree hashes: all three branch tips
   byte-identical, so only history changed and never content. A fresh
   clone is now **1.2 MB**, 96 commits, 198 files.
-  Backup of the pre-rewrite `.git` kept at
-  `~/abds-owl-git-backup-20261014-094052.tar` (509 MB) -- delete it
-  once everyone has re-cloned.
+  The 509 MB pre-rewrite backup tarball has since been deleted, so
+  there is no longer a way back -- which is fine, because the result
+  was re-verified on 2026-10-15 from a fresh clone of GitHub rather
+  than from anyone's local copy: 1.27 MiB packed, 96 commits, 198
+  files, all five branches fetched, zero objects under `apps/target`
+  on any ref. The check worth repeating if this is ever in doubt is
+  not grepping for the path -- `filter-repo` removes BY path, so that
+  only proves the path is gone -- but ranking every blob in all of
+  history by size. The largest is `Cargo.lock` at 217 KiB, which is
+  what a repository with no build artefacts in it looks like:
+
+      git rev-list --objects --all \
+        | git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' \
+        | awk '$1=="blob"{print $2, $3}' | sort -rn | head
 
  # Questions
 
