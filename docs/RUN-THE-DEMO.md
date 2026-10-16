@@ -255,28 +255,39 @@ upgrade both were kept installed at once — 0.1.2 on `PATH`, 0.1.4 under
 environment was driven by its own. See
 [`docs/UPGRADE-0.1.4.md`](UPGRADE-0.1.4.md).
 
-> **On an Intel Mac there is no published build.** This is a **macOS**
-> constraint only — Linux x86_64 has had a published build throughout,
-> including 0.1.4, so nobody on Linux needs to compile anything.
-> v0.1.2 ships
-> `aarch64-apple-darwin` only; upstream's `install.sh` fails with *"Intel
-> macOS is not supported because no x86_64-apple-darwin release assets are
+> **On an Intel Mac there is no published build, on any version so far.**
+> This is a **macOS** constraint only — Linux x86_64 has had a published
+> build throughout, including 0.1.4, so nobody on Linux needs to compile
+> anything. Every release through v0.1.4 ships `aarch64-apple-darwin`
+> only; `curl`ing the `x86_64-apple-darwin` tarball for v0.1.4 404s, same
+> as v0.1.2. Upstream's `install.sh` fails with *"Intel macOS is not
+> supported because no x86_64-apple-darwin release assets are
 > published"*, the Homebrew formula is `depends_on arch: :arm64`, and the
 > `py3-none-any` wheel is the Python SDK, not the CLI.
 >
-> Build it instead — it works, and takes about six minutes:
+> Build it instead — it works, and takes about six to seven minutes, on
+> any tagged version:
 >
 > ```bash
-> git clone --depth 1 --branch v0.1.2 https://github.com/NVIDIA/OpenShell.git
+> OPENSHELL_VERSION=0.1.4   # the tag carries a leading v; set below, not here
+>
+> git clone --depth 1 --branch "v${OPENSHELL_VERSION}" https://github.com/NVIDIA/OpenShell.git
 > cd OpenShell && cargo build --release -p openshell-cli --bin openshell
 > cp target/release/openshell ~/bin/    # anywhere on PATH
-> openshell --version                   # openshell 0.1.2
+> openshell --version                   # openshell 0.1.4
 > ```
 >
-> It needs `protoc`, `cmake` and `rustup` (the repo pins toolchain 1.95.0
-> and fetches it itself). Verified on `x86_64-apple-darwin` at **v0.1.2**
-> on 2026-10-08 and again at **v0.1.4** on 2026-10-15 — same recipe, same
-> toolchain pin, only the tag changes.
+> It needs `protoc`, `cmake` and `rustup` (the repo pins its own
+> toolchain in `rust-toolchain.toml` and `rustup` fetches it
+> automatically on first build — 1.95.0 on both v0.1.2 and v0.1.4, so it
+> has not moved across this upgrade). Verified on `x86_64-apple-darwin`:
+> v0.1.2 on 2026-10-08, v0.1.4 on 2026-10-15 (6m44s).
+>
+> Keeping two built versions side by side is the same pattern as the
+> published tarball: build each into its own `OpenShell` checkout, then
+> `cp target/release/openshell ~/.local/openshell/<version>/bin/` instead
+> of `~/bin/`, and swap which one is linked from `~/bin/openshell` (or put
+> the versioned directory first on `PATH`) rather than overwriting it.
 
 ### Switching between clusters
 
