@@ -369,10 +369,13 @@ keep a server-side session and hand the browser an opaque id.
   opened with.
 - **The MCP gateway is off by default.** Scene 1 works with sandboxes
   reaching the six Services directly, and the gateway is one more thing to
-  debug on a demo day. The chart has *code* for it --
-  `helm/owl/templates/mcpserverregistration.yaml` -- but that template has
-  never been rendered against a cluster, and reading it on 2026-10-15
-  found two faults, so "the chart supports it" was too generous. See
+  debug on a demo day. It is now exercised live (2026-10-20) against a
+  tenant on the shared gateway the separate `llm-d-guide` repo installs --
+  real `tools/call`, real `403`/`200` from the gateway's own
+  authorization, per-tool Keycloak roles provisioned by
+  `scripts/provision-mcp-gateway-roles.sh`. Still not switched over: the
+  `policies` chart's `mcpGatewayHost`, which would stop sandboxes from
+  also reaching the six Services directly once the gateway is on. See
   UNVERIFIED.md.
 - **Postgres uses `emptyDir`.** Scene state is replayable from the seed, so
   losing it costs a `POST /reset`, not an outage.

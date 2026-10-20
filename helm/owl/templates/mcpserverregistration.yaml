@@ -1,28 +1,81 @@
 {{/*
 Register each server with the RHCL MCP Gateway, if the cluster has one.
-Same shape as upstream's chart. Off by default: scene 1 works fine with
-sandboxes reaching the six Services directly, and the gateway is one more
-thing to debug on a demo day.
+Off by default: scene 1 works fine with sandboxes reaching the six
+Services directly, and the gateway is one more thing to debug on a demo
+day.
+
+How it works: each backend gets a unique internal hostname
+(<server-name>.<internalDomain>, e.g. mcp-fusion.mcp.local). The gateway's
+ext_proc parses the JSON-RPC body, identifies the target server by the
+tool prefix, sets the :authority header to that hostname, and clears the
+Envoy route cache. Envoy re-evaluates the route and matches the per-server
+virtual host, forwarding the request to the backend Service on
+gatewayPort (8010). The internal hostname is purely an Envoy routing
+label — no DNS entry is needed. The actual TCP connection goes to the
+Kubernetes Service named in the HTTPRoute's backendRefs.
+
+HTTPRoute and MCPServerRegistration must live in the SAME namespace
+(mcpGateway.registrationNamespace): an HTTPRoute with no explicit
+namespace would otherwise default to this release's own namespace, while
+MCPServerRegistration explicitly sets registrationNamespace — breaking
+the implicit same-namespace targetRef between them if the two ever
+diverged. Both get registrationNamespace explicitly here.
+
+Since registrationNamespace differs from this release's own namespace,
+the HTTPRoute's backendRefs cross a namespace boundary to reach the
+Service — see templates/referencegrant.yaml for the grant this requires.
+
+Prerequisites:
+  - The target Gateway's authzSectionName listener must NOT have a
+    hostname field (so it accepts HTTPRoutes with any hostname).
+  - The Gateway's allowedRoutes.namespaces must include
+    registrationNamespace.
+  - A ReferenceGrant must exist allowing registrationNamespace's
+    HTTPRoutes to reference Services in this release's namespace (created
+    by templates/referencegrant.yaml).
 */}}
 {{- if .Values.mcpGateway.enabled }}
 {{- $gw := .Values.mcpGateway -}}
+{{- $root := . -}}
 {{- range .Values.servers }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
   name: {{ .name }}-route
+  namespace: {{ $gw.registrationNamespace }}
   labels:
     app.kubernetes.io/name: {{ .name }}
-    {{- include "owl.labels" $ | nindent 4 }}
+    mcp-server: "true"
+    {{- include "owl.labels" $root | nindent 4 }}
 spec:
   parentRefs:
     - name: {{ $gw.gatewayName }}
       namespace: {{ $gw.gatewayNamespace }}
+      sectionName: {{ $gw.authzSectionName }}
+  hostnames:
+    - '{{ .name }}.{{ $gw.internalDomain }}'
   rules:
     - matches:
         - path: { type: PathPrefix, value: /mcp }
+      {{- if $gw.stripProtocolVersionHeader }}
+      # Workaround for an MCP Gateway broker bug. When it relays a client
+      # that negotiated a newer MCP revision than the broker's own, it
+      # forwards the client's version in the JSON body but keeps its own,
+      # older value in the MCP-Protocol-Version header. The backend's rmcp
+      # server rejects the disagreement outright with a 400, surfaced
+      # upstream as the misleading "server returned 4xx for initialize
+      # POST, likely a legacy SSE server". Removing the header is safe:
+      # rmcp only enforces the match when the header is present, and falls
+      # back to the body's protocolVersion otherwise.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - MCP-Protocol-Version
+      {{- end }}
       backendRefs:
         - name: {{ .name }}
+          namespace: {{ $root.Release.Namespace }}
           port: {{ $gw.gatewayPort }}
 ---
 apiVersion: mcp.kuadrant.io/v1alpha1
@@ -32,7 +85,7 @@ metadata:
   namespace: {{ $gw.registrationNamespace }}
   labels:
     app.kubernetes.io/name: {{ .name }}
-    {{- include "owl.labels" $ | nindent 4 }}
+    {{- include "owl.labels" $root | nindent 4 }}
 spec:
   prefix: {{ .name | replace "-" "_" }}_
   path: /mcp

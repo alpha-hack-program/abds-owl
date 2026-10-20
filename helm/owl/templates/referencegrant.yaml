@@ -1,0 +1,25 @@
+{{/*
+Required because templates/mcpserverregistration.yaml's HTTPRoutes live in
+mcpGateway.registrationNamespace (a different namespace on the shared
+Gateway) but their backendRefs point at Services in this release's own
+namespace — Gateway API requires a ReferenceGrant for any cross-namespace
+backendRef. Lives in the Services' namespace (this release's), granting
+access FROM HTTPRoutes in registrationNamespace.
+*/}}
+{{- if .Values.mcpGateway.enabled }}
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-mcp-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "owl.labels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ .Values.mcpGateway.registrationNamespace }}
+  to:
+    - group: ""
+      kind: Service
+{{- end }}

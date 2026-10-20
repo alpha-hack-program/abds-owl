@@ -152,10 +152,52 @@ console:
 # The RHCL MCP Gateway, if the cluster has one. Same shape as upstream.
 mcpGateway:
   enabled: false
+  # Port on the Envoy sidecar that the gateway broker connects to directly
+  # (no auth at that port — see configmap-envoy.yaml's "gateway_listener";
+  # the gateway itself already authenticated/authorized the caller before
+  # proxying here).
   gatewayPort: 8010
-  registrationNamespace: mcp-gateway-system
   gatewayName: mcp-gateway
-  gatewayNamespace: mcp-gateway-system
+  # The Gateway CR's own namespace — NOT where this tenant registers its
+  # servers. Confirmed live: these are different namespaces on a shared
+  # gateway (the Gateway itself lives in openshift-ingress; each tenant's
+  # registrationNamespace is its own).
+  gatewayNamespace: openshift-ingress
+  # Namespace for this tenant's HTTPRoute + MCPServerRegistration CRs.
+  # Must differ from the default tenant's and from every other tenant's own
+  # registrationNamespace on the shared Gateway (the MCP Gateway Operator
+  # allows only one MCPGatewayExtension per namespace — this chart doesn't
+  # create that extension, but registrationNamespace should still match
+  # whatever extensionNamespace the gateway operator/admin provisioned for
+  # this tenant, e.g. mcp-gateway-owl). Must also be in the Gateway's own
+  # allowedRoutes.namespaces list (set by whoever owns the shared Gateway
+  # chart) and have a ReferenceGrant allowing its HTTPRoutes to reference
+  # Services in this release's own namespace — this chart creates that
+  # grant itself, see templates/referencegrant.yaml.
+  registrationNamespace: mcp-gateway-system
+  # Listener names on the shared Gateway this tenant's HTTPRoutes attach
+  # to — sectionName is the external, hostname-bearing listener used only
+  # by the MCPGatewayExtension itself; authzSectionName is the internal,
+  # hostless listener every per-server HTTPRoute actually targets (where
+  # the gateway's ext_proc routes AFTER parsing the JSON-RPC body). Must
+  # match an already-provisioned tenant on the shared Gateway — "mcp"/
+  # "mcps" is the default tenant's pair; a dedicated tenant (e.g. "owl")
+  # gets its own, e.g. "owl-mcp"/"owl-mcps".
+  sectionName: mcp
+  authzSectionName: mcps
+  # Internal routing hostname suffix: each server gets
+  # <server-name>.<internalDomain>, purely an Envoy routing label for the
+  # gateway's ext_proc to disambiguate backends by tool prefix after
+  # parsing the JSON-RPC body — no DNS entry needed.
+  internalDomain: mcp.local
+  # Workaround for an MCP Gateway broker bug (confirmed live in
+  # openshell-demos/demos/keycloak-oidc): relaying a client that negotiated
+  # a newer MCP revision than the broker's own sends the client's version
+  # in the body but the broker's in the MCP-Protocol-Version header, and
+  # rmcp rejects the mismatch with 400 ("likely a legacy SSE server" is the
+  # misleading upstream error). Harmless to leave on — rmcp only enforces
+  # the match when the header is present.
+  stripProtocolVersionHeader: true
 
 resources:
   requests: { cpu: 50m, memory: 64Mi }

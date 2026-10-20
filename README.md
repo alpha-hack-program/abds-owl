@@ -161,6 +161,60 @@ Three properties shape the code:
 3. **Enemy strength is always a range.** `PowerRange` has no constructor that
    drops the uncertainty.
 
+### The MCP Gateway (optional)
+
+Off by default (`mcpGateway.enabled: false`) — scene 1 works with sandboxes
+reaching the six Services directly, as the diagram above shows. Turning it on
+routes external, OIDC-authenticated access to OWL's servers through a shared
+RHCL (Kuadrant) MCP Gateway instead: one chokepoint with per-tool
+authorization rules, rather than six independent Envoy sidecars.
+
+**This repo only registers OWL's own servers against the gateway. It does
+not install the gateway itself.** The `Gateway` object, the two required OLM
+operators (`rhcl-operator` and the separate Tech Preview `mcp-gateway`
+operator), and the per-tenant chart that provisions a tenant's listener pair,
+`Route`, `MCPGatewayExtension` and `AuthPolicy` all live in the sibling
+**`llm-d-guide`** repo — `gitops/instance/mcp-gateway` and
+`gitops/operators/mcp-gateway-operator`, walked through in
+`docs/phases/08-mcp-gateway.md` there. That chart is shared, cluster-scoped
+infrastructure: other projects (and other tenants) can attach to the same
+`Gateway` without touching each other's listeners, `AuthPolicy`, or OIDC
+realm.
+
+To actually use it, in order:
+
+1. In `llm-d-guide`: install the two operators, deploy the default tenant (or
+   confirm it's already deployed), then add a dedicated tenant for OWL —
+   `extraTenants` entry with its own `extensionNamespace` (e.g.
+   `mcp-gateway-owl`, never reused from another tenant) and `port`. See that
+   repo's phase guide for why both are required and what happens if they
+   collide.
+2. Here, set `mcpGateway.enabled=true` plus `gatewayNamespace`,
+   `registrationNamespace`, `sectionName`/`authzSectionName` to match the
+   tenant from step 1 — see `helm/owl/values.yaml`'s `mcpGateway` block for
+   what each one does and why none of them default to something that would
+   silently collide with another tenant.
+3. Run `scripts/provision-mcp-gateway-roles.sh` to create the Keycloak client
+   roles the gateway's authz policy checks (`resource_access` claims are a
+   different shape than the realm roles Envoy already checks for direct
+   access — this script maps each tool's gateway role onto the *same* realm
+   role `crates/owl-core/src/tools/*.rs`'s `RoleReq` already requires for it,
+   not onto the server's coarse `mcp-<server>-user`, so gateway access never
+   grants more than direct access already does).
+4. Verify with `scripts/access-token.sh <user>` and
+   `scripts/mcp-inspector.sh <user>`.
+
+The two gotchas that will otherwise cost an afternoon each, both confirmed
+live: the MCP Gateway Operator allows only **one `MCPGatewayExtension` per
+namespace** (not per `Gateway` — the install guide is inconsistent about
+this, the live error message is the authority), so OWL's tenant needs its
+own namespace, never `mcp-gateway-system`; and the gateway's own `ext_proc`
+rewrites the internal `:authority` to a routing hostname
+(`<server>.mcp.local`) that never gets rewritten back before reaching the
+app, which rejects it as a DNS-rebinding attempt unless
+`helm/owl/templates/configmap-envoy.yaml`'s `gateway_listener` rewrites the
+Host header back to something already on the app's allowlist first.
+
 ## Running it
 
 **[`docs/RUN-THE-DEMO.md`](docs/RUN-THE-DEMO.md) is the guide**, and it is

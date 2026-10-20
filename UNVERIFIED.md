@@ -60,25 +60,67 @@ which was left running and untouched throughout.
    only SENTINEL, covers *intermittent* and *degraded* rather than only
    *denied*, and leaves real denied requests in the audit trail instead of
    an absence of alerts.
-2. **The MCP gateway has never been switched on, on any version.**
-   `MCP_GATEWAY_ENABLED=false` in every committed `.env.example`; no OWL
-   `MCPServerRegistration` or `HTTPRoute` has ever existed on the cluster
-   (the four in `mcp-gateway-system` are the banking demo's). So
-   `helm/owl/templates/mcpserverregistration.yaml` is unexercised, and
-   `helm lint` cannot tell you otherwise -- the YAML is valid either way.
-   Reading it found two faults that flipping the flag would hit:
-   - it points `parentRefs` at `gatewayNamespace: mcp-gateway-system`,
-     but the Gateway actually lives in **`openshift-ingress`** (the
-     banking demo's routes all name that). The routes would be created
-     and silently never attach.
-   - nothing passes `mcpGatewayHost` to the `policies` chart, so every
-     persona's policy keeps allowing the six Services directly. The
-     policy template treats `mcpServers` and `mcpGatewayHost` as mutually
-     exclusive, so this is a real switch-over: `05`, `08`, `09`, `10` and
-     `switch-ddil.sh` all generate policy and all would need it.
-   Worth doing for the authorization story -- one chokepoint with
-   per-tool rules instead of six Envoy sidecars -- and not for exec cost,
-   which it does not change (docs/OPENSHELL-LIMITS.md).
+2. **The MCP gateway is now switched on and exercised live** (sandbox341,
+   2026-10-20) -- a real `tools/call` through the gateway, with a real
+   `403` from the gateway's own Envoy for a user lacking the right role and
+   a real `200` for one who has it. This section previously said the
+   gateway had never been exercised at all; that is no longer true, and
+   reading the code first instead of running it still cost real time --
+   two of the faults below were only found by actually flipping the flag.
+   Fixed, in order found:
+   - `helm/owl/templates/mcpserverregistration.yaml` pointed `parentRefs`
+     at `gatewayNamespace: mcp-gateway-system`, but the Gateway lives in
+     **`openshift-ingress`** (the banking demo's routes all name that).
+     Fixed: `mcpGateway.gatewayNamespace` now defaults to
+     `openshift-ingress`, and `mcpGateway.registrationNamespace` must be a
+     tenant-dedicated namespace (e.g. `mcp-gateway-owl`) -- the MCP
+     Gateway Operator allows only **one `MCPGatewayExtension` per
+     namespace, not per Gateway** (confirmed by the live error message;
+     the operator's own install guide is internally inconsistent about
+     this). `helm/owl/templates/referencegrant.yaml` is new, for the
+     cross-namespace `HTTPRoute` → `Service` reference this namespace
+     split requires.
+   - The HTTPRoute had no `sectionName`, no internal routing `hostnames`,
+     and a namespace/targetRef mismatch between the `HTTPRoute` (defaulted
+     to this release's own namespace) and the `MCPServerRegistration`
+     (explicit `registrationNamespace`) -- the two would never have found
+     each other. Fixed in the same template.
+   - Only found by actually turning the flag on: OWL's own Rust servers
+     already reject unrecognised `Host` headers as a DNS-rebinding attempt
+     (`crates/owl-core/src/serve.rs`), and the gateway's `ext_proc`
+     rewrites `:authority` to an internal routing hostname
+     (`<server>.mcp.local`) that nothing downstream rewrites back before
+     it reaches the app. Fixed with a one-line `host_rewrite_literal:
+     localhost` on `helm/owl/templates/configmap-envoy.yaml`'s
+     `gateway_listener` -- not in the app, since that listener is already
+     the no-auth, fully-trusted hop and rewriting there touches nothing
+     the direct-access path depends on.
+   - Previously undocumented entirely: the gateway's authz policy checks
+     `resource_access["<namespace>/<server>"].roles` (RHCL's convention),
+     a JWT claim shape the existing realm roles never produced. New:
+     `scripts/provision-mcp-gateway-roles.sh` creates the six Keycloak
+     clients and `tool:<name>` roles this requires. Its first version
+     composited every tool role onto the server's coarse
+     `mcp-<server>-user`, which (confirmed live) let `staff` pass the
+     gateway's own authz check for `sign_order` -- a `commander`-only tool
+     -- even though the app's own `RoleReq` still caught it. Fixed: each
+     `tool:<name>` role now composites onto the exact realm role(s) that
+     tool's `RoleReq` requires, read directly from
+     `crates/owl-core/src/tools/*.rs`.
+
+   **Still not done:** nothing passes `mcpGatewayHost` to the `policies`
+   chart, so every persona's sandbox policy still allows the six Services
+   directly even with the gateway enabled. The policy template treats
+   `mcpServers` and `mcpGatewayHost` as mutually exclusive, so this is a
+   real switch-over, not a flag flip: `05`, `08`, `09`, `10` and
+   `switch-ddil.sh` all generate policy and would all need it. Worth doing
+   for the authorization story -- one chokepoint with per-tool rules
+   instead of six Envoy sidecars -- and not for exec cost, which it does
+   not change (docs/OPENSHELL-LIMITS.md). See the separate `llm-d-guide`
+   repo's `docs/phases/08-mcp-gateway.md` for how the shared gateway
+   infrastructure itself (the `Gateway`, the two OLM operators, the
+   per-tenant chart) is installed -- not part of this repo. See also
+   `README.md`'s "The MCP Gateway (optional)" section.
 
 3. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
    `scripts/audit.sh denied` — the command DEMO-RUNBOOK closes the leak

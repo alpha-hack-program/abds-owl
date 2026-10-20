@@ -137,7 +137,28 @@ data:
                           domains: ["*"]
                           routes:
                             - match: { prefix: "/" }
-                              route: { cluster: local_app, timeout: 0s }
+                              # The gateway's ext_proc rewrites :authority to
+                              # the per-server internal routing hostname
+                              # (<name>.<internalDomain>, e.g.
+                              # mcp-fusion.mcp.local) for its OWN internal
+                              # route matching, and nothing downstream
+                              # rewrites it back -- confirmed live, that
+                              # exact Host reaches the app unchanged. The app
+                              # rejects it outright: rmcp's DNS-rebinding
+                              # Host-header check (MCP_ALLOWED_HOSTS,
+                              # crates/owl-core/src/serve.rs) only allows the
+                              # in-cluster Service name forms and loopback,
+                              # and MCP_ALLOWED_HOSTS replaces that list
+                              # rather than extending it, so widening it here
+                              # would mean duplicating the Rust defaults in
+                              # Helm. Rewriting the Host to something already
+                              # on the allowlist is simpler and has no
+                              # effect on the direct-access path, which never
+                              # touches this listener.
+                              route:
+                                cluster: local_app
+                                timeout: 0s
+                                host_rewrite_literal: localhost
                               request_headers_to_add:
                                 - header:
                                     key: Accept
