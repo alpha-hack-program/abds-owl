@@ -12,6 +12,7 @@
 //! today. The broker gets no Route and no new exposure; this console does,
 //! because a presenter has to be able to open it. See `docs/MQTT.md`.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -31,11 +32,32 @@ pub const INDEX_HTML: &str = include_str!("../static/index.html");
 /// derived from it rather than fixed.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 
+/// How many sent sightings `/api/sightings` remembers. A log for one demo
+/// session, not a database: it resets with the pod, same as everything else
+/// this trusted relay holds in memory rather than Postgres.
+const SIGHTING_LOG_LIMIT: usize = 200;
+
 #[derive(Clone)]
 struct AppState {
     mqtt: AsyncClient,
     http: reqwest::Client,
     player_url: String,
+    sightings: Arc<Mutex<Vec<Sighting>>>,
+}
+
+/// One sighting this console has actually sent, for `/api/sightings` --
+/// "what have I sent so far", not "what is in the picture now" (which would
+/// mean reading the fused picture back through an authenticated MCP call,
+/// the thing this console deliberately does not do).
+#[derive(Debug, Clone, Serialize)]
+struct Sighting {
+    seq: u64,
+    event_id: String,
+    track_id: String,
+    vehicle_id: String,
+    label: String,
+    pos: [f64; 2],
+    t: ScenarioTime,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +121,7 @@ async fn main() -> anyhow::Result<()> {
             .timeout(Duration::from_secs(5))
             .build()?,
         player_url: config.player_url,
+        sightings: Arc::new(Mutex::new(Vec::new())),
     };
 
     let app = Router::new()
@@ -107,6 +130,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vehicles", get(vehicles))
         .route("/api/map", get(map_info))
         .route("/api/send", post(send))
+        .route("/api/sightings", get(sightings))
         .with_state(state);
 
     let addr = std::env::var("BIND_ADDRESS").unwrap_or_else(|_| "0.0.0.0:8071".to_string());
@@ -162,20 +186,16 @@ async fn map_info() -> Json<MapInfo> {
     })
 }
 
+/// Everything this console has sent so far -- what makes the picker's map
+/// show more than just the vehicle an operator has not yet clicked.
+async fn sightings(State(state): State<AppState>) -> Json<Vec<Sighting>> {
+    Json(state.sightings.lock().expect("sightings lock").clone())
+}
+
 #[derive(Debug, Deserialize)]
 struct SendRequest {
     vehicle_id: String,
     pos: [f64; 2],
-}
-
-#[derive(Debug, Serialize)]
-struct SendResponse {
-    ok: bool,
-    event_id: String,
-    track_id: String,
-    t: ScenarioTime,
-    pos: [f64; 2],
-    topic: String,
 }
 
 /// The one field this console reads from the player: `/state`, same as
@@ -251,15 +271,37 @@ async fn send(State(state): State<AppState>, Json(req): Json<SendRequest>) -> Re
     }
 
     tracing::info!(id = message.id(), %now, pos = ?req.pos, "sighting sent");
-    Json(SendResponse {
-        ok: true,
-        event_id: message.id().to_string(),
-        track_id: vehicle.track.id.clone(),
-        t: now,
-        pos: req.pos,
-        topic: message.topic,
-    })
-    .into_response()
+    let sighting = {
+        let mut log = state.sightings.lock().expect("sightings lock");
+        record_sighting(
+            &mut log,
+            Sighting {
+                seq: 0, // overwritten by record_sighting
+                event_id: message.id().to_string(),
+                track_id: vehicle.track.id.clone(),
+                vehicle_id: req.vehicle_id,
+                label: vehicle.label.clone(),
+                pos: req.pos,
+                t: now,
+            },
+        )
+    };
+
+    Json(serde_json::json!({ "ok": true, "sighting": sighting })).into_response()
+}
+
+/// Append a sighting to the log with the next sequence number, bounded to
+/// [`SIGHTING_LOG_LIMIT`] -- oldest first, so a demo that runs all day does
+/// not grow this without limit, and the newest entries are the ones worth
+/// keeping.
+fn record_sighting(log: &mut Vec<Sighting>, mut sighting: Sighting) -> Sighting {
+    sighting.seq = log.last().map(|s| s.seq + 1).unwrap_or(1);
+    log.push(sighting.clone());
+    if log.len() > SIGHTING_LOG_LIMIT {
+        let excess = log.len() - SIGHTING_LOG_LIMIT;
+        log.drain(0..excess);
+    }
+    sighting
 }
 
 #[cfg(test)]
@@ -327,5 +369,45 @@ mod tests {
             INDEX_HTML.to_lowercase().contains("confirm"),
             "the picker must confirm before it calls /api/send"
         );
+    }
+
+    /// The page must actually ask for, and draw, everything already sent --
+    /// not just the vehicle an operator has not yet clicked.
+    #[test]
+    fn the_page_shows_every_sighting_already_sent() {
+        assert!(INDEX_HTML.contains("/api/sightings"));
+    }
+
+    fn sighting(label: &str) -> Sighting {
+        Sighting {
+            seq: 0,
+            event_id: "OD-1".into(),
+            track_id: "T-OD1".into(),
+            vehicle_id: "OD-1".into(),
+            label: label.into(),
+            pos: [1.0, 2.0],
+            t: ScenarioTime::parse("05:12Z").unwrap(),
+        }
+    }
+
+    #[test]
+    fn recorded_sightings_number_in_order_sent() {
+        let mut log = Vec::new();
+        let first = record_sighting(&mut log, sighting("first"));
+        let second = record_sighting(&mut log, sighting("second"));
+        assert_eq!((first.seq, second.seq), (1, 2));
+        assert_eq!(log.len(), 2);
+    }
+
+    /// A demo that runs all day must not grow this log without limit; the
+    /// newest sightings are the ones worth keeping.
+    #[test]
+    fn the_log_is_bounded_and_keeps_the_newest() {
+        let mut log = Vec::new();
+        for _ in 0..SIGHTING_LOG_LIMIT + 10 {
+            record_sighting(&mut log, sighting("x"));
+        }
+        assert_eq!(log.len(), SIGHTING_LOG_LIMIT);
+        assert_eq!(log.last().unwrap().seq, (SIGHTING_LOG_LIMIT + 10) as u64);
     }
 }

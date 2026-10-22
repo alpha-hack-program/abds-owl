@@ -5,127 +5,262 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ABDS OWL — Sighting console</title>
 <style>
-  :root { color-scheme: dark; }
+  /* Same palette and map mechanics as the ops console
+     (crates/owl-console/static/index.html): one dark page that fills the
+     window and never scrolls, a map panel that takes whatever height is
+     left and pans/zooms by moving its viewBox, a narrow side column for
+     everything else. */
+  :root {
+    --bg: #11151a; --panel: #1a2029; --line: #2b3440; --text: #e6edf3;
+    --dim: #9aa7b4; --blue: #5aa9ff; --red: #ff6b6b; --amber: #ffb648;
+    --green: #5ad18a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: #0d1117; color: #e6edf3; margin: 0;
-    display: flex; flex-direction: column; min-height: 100vh;
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; overflow: hidden;
   }
-  header { padding: 0.75rem 1rem; border-bottom: 1px solid #30363d; }
-  header h1 { font-size: 1.1rem; margin: 0 0 0.2rem; }
-  header p { margin: 0; color: #8b949e; font-size: 0.85rem; }
-  main { display: flex; flex: 1; min-height: 0; }
-  #mapWrap { flex: 1; padding: 1rem; }
-  svg { width: 100%; height: auto; display: block; background: #161b22; border-radius: 6px; cursor: crosshair; }
-  .grid-line { stroke: #21262d; stroke-width: 1; }
-  .area-a { fill: rgba(88, 166, 255, 0.08); stroke: #58a6ff; stroke-width: 1.5; }
-  .river { stroke: #1f6feb; stroke-width: 2; fill: none; }
-  .pin-default { fill: none; stroke: #8b949e; stroke-width: 1.5; stroke-dasharray: 3 2; }
-  .pin-chosen { fill: #f0883e; stroke: #0d1117; stroke-width: 1.5; }
-  #panel {
-    width: 320px; padding: 1rem; border-left: 1px solid #30363d;
-    display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
+  header {
+    display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
+    padding: .6rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel);
   }
-  label { display: block; font-size: 0.8rem; color: #8b949e; margin-bottom: 0.3rem; }
-  select, button {
-    width: 100%; padding: 0.5rem; border-radius: 6px; border: 1px solid #30363d;
-    background: #21262d; color: #e6edf3; font-size: 0.95rem;
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .08em; }
+  header .tagline { color: var(--dim); font-size: 12px; }
+  header .spacer { flex: 1; }
+  main {
+    display: grid; grid-template-columns: minmax(360px, 1fr) minmax(300px, 360px);
+    gap: 1rem; padding: 1rem; align-items: stretch;
+    flex: 1; min-height: 0;
   }
-  button { cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  #sendBtn { background: #238636; border-color: #2ea043; font-weight: 600; }
-  #sendBtn:disabled { background: #21262d; border-color: #30363d; }
-  .readout { font-size: 0.85rem; background: #161b22; border-radius: 6px; padding: 0.6rem 0.7rem; }
-  .readout div { margin: 0.15rem 0; }
-  #out { font-size: 0.85rem; white-space: pre-wrap; }
-  #out.ok { color: #3fb950; }
-  #out.err { color: #f85149; }
+  #side { display: grid; gap: 1rem; align-content: start; overflow-y: auto; min-height: 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 0 0 .5rem; }
+  #mapPanel { display: flex; flex-direction: column; min-height: 0; }
+  #mapPanel h2 { display: flex; align-items: center; gap: .5rem; }
+  #mapPanel h2 .spacer { flex: 1; }
+  #mapPanel h2 button { padding: .1rem .45rem; margin: 0; line-height: 1.2; }
+  #map { flex: 1; min-height: 0; width: 100%; height: auto; touch-action: none;
+         cursor: grab; background: none; }
+  #map.dragging { cursor: grabbing; }
+  #map:focus-visible { outline: 1px solid var(--blue); }
+  svg { width: 100%; height: auto; display: block; background: #0d1117; border-radius: 4px; }
+  .legend { color: var(--dim); font-size: 12px; display: flex; gap: .9rem; flex-wrap: wrap; margin-top: .4rem; }
+  .label { color: var(--dim); }
+  button {
+    font: inherit; color: var(--text); background: #243041; border: 1px solid var(--line);
+    border-radius: 4px; padding: .4rem .7rem; cursor: pointer; margin: .15rem .3rem .15rem 0;
+  }
+  button:hover:not(:disabled) { background: #2e3c50; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  select {
+    width: 100%; padding: .45rem; border-radius: 4px; border: 1px solid var(--line);
+    background: #0d1117; color: var(--text); font: inherit;
+  }
+  #sendBtn { background: #1b5e30; border-color: var(--green); font-weight: 600; width: 100%; margin: 0; }
+  #sendBtn:disabled { background: #243041; border-color: var(--line); }
+  .readout { font-size: 13px; }
+  .readout div { margin: .15rem 0; }
+  #out { font-size: 13px; margin-top: .5rem; white-space: pre-wrap; }
+  #out.ok { color: var(--green); }
+  #out.err { color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: .2rem .3rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 400; }
+  #sightingsPanel { min-height: 0; display: flex; flex-direction: column; }
+  #sightingsTable { overflow-y: auto; }
+  @media (max-width: 980px) {
+    html, body { height: auto; }
+    body { overflow: auto; }
+    main { grid-template-columns: 1fr; }
+    #side { overflow: visible; }
+    #map { flex: none; aspect-ratio: 1; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>ABDS OWL — Sighting console</h1>
-  <p>Pick a vehicle, click where it was sighted, confirm, send. Sensor, classification and power are authored and never editable here — only the position is yours to choose.</p>
+  <span class="tagline">Trigger a pre-authored vehicle sighting at an operator-chosen position.</span>
+  <span class="spacer"></span>
+  <span id="sentCount" class="label">0 sent this session</span>
 </header>
 <main>
-  <div id="mapWrap">
-    <svg id="map" viewBox="0 0 400 400" role="img"
-         aria-label="Tactical map of AREA A. Click to choose where the selected vehicle was sighted."></svg>
-  </div>
-  <div id="panel">
-    <div>
-      <label for="vehicle">Vehicle (pre-authored)</label>
+  <section id="mapPanel">
+    <h2>AREA A
+      <span class="spacer"></span>
+      <span id="mapZoom" class="label">1.0×</span>
+      <button type="button" onclick="zoomBy(1/1.4)" title="Zoom out" aria-label="Zoom out">−</button>
+      <button type="button" onclick="zoomBy(1.4)" title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" onclick="resetView()" title="Fit the whole area">Fit</button>
+    </h2>
+    <svg id="map" viewBox="0 0 400 400" tabindex="0" role="img"
+         aria-label="Tactical map of AREA A. Drag to pan, scroll to zoom, arrow keys to move, click to choose where the selected vehicle was sighted."></svg>
+    <div class="legend">
+      <span>○ dashed — a vehicle's authored default position</span>
+      <span>● amber — staged, not yet sent</span>
+      <span>● green, numbered — already sent this session</span>
+    </div>
+    <div id="mapStatus" class="label"></div>
+  </section>
+
+  <div id="side">
+    <section>
+      <h2>Vehicle (pre-authored)</h2>
       <select id="vehicle"></select>
-    </div>
-    <div class="readout" id="readout">Click the map to choose a position.</div>
-    <div>
-      <button id="sendBtn" disabled>Send sighting</button>
-    </div>
-    <div id="out"></div>
+      <div class="readout" id="readout">Click the map to choose a position.</div>
+      <button id="sendBtn" disabled style="margin-top: .6rem;">Send sighting</button>
+      <div id="out"></div>
+    </section>
+    <section id="sightingsPanel">
+      <h2>Sightings sent this session</h2>
+      <div id="sightingsTable">
+        <table>
+          <thead><tr><th>#</th><th>Vehicle</th><th>Position</th><th>t</th></tr></thead>
+          <tbody id="sightingsBody"><tr><td colspan="4" class="label">none yet</td></tr></tbody>
+        </table>
+      </div>
+    </section>
   </div>
 </main>
 <script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---- coordinates, pan and zoom ----------------------------------------
+   Ported from crates/owl-console/static/index.html: the drawing stays in
+   world units (0..VIEW, origin south-west); panning and zooming only move
+   the window the SVG shows (its viewBox), kept the same SHAPE as the panel
+   that holds it so a resize never letterboxes. See that file's comments
+   for the full reasoning -- this is the same mechanism, not a rewrite. */
 const VIEW = 400;
 let MAP_KM = 40, GRID_CELL_KM = 2;
 const x = km => km * (VIEW / MAP_KM);
 const y = km => VIEW - km * (VIEW / MAP_KM);
-const kmX = px => px * (MAP_KM / VIEW);
-const kmY = px => (VIEW - px) * (MAP_KM / VIEW);
 const grid = (kx, ky) => {
   const col = Math.min(19, Math.max(0, Math.floor(kx / GRID_CELL_KM)));
   const row = Math.min(19, Math.max(0, Math.floor(ky / GRID_CELL_KM))) + 1;
   return `${String.fromCharCode(65 + col)}-${row}`;
 };
 
+const MAX_ZOOM = 12;
+const view = { x: 0, y: 0, w: VIEW };
+let aspect = 1;
+
+function worldExtents() {
+  return aspect >= 1 ? { w: view.w * aspect, h: view.w } : { w: view.w, h: view.w / aspect };
+}
+const px = n => n * (view.w / VIEW);
+
+function clampView() {
+  view.w = Math.min(VIEW, Math.max(VIEW / MAX_ZOOM, view.w));
+  const { w, h } = worldExtents();
+  view.x = w >= VIEW ? (VIEW - w) / 2 : Math.min(VIEW - w, Math.max(0, view.x));
+  view.y = h >= VIEW ? (VIEW - h) / 2 : Math.min(VIEW - h, Math.max(0, view.y));
+}
+
+function applyView() {
+  clampView();
+  const { w, h } = worldExtents();
+  document.getElementById('map').setAttribute('viewBox', `${view.x} ${view.y} ${w} ${h}`);
+  document.getElementById('mapZoom').textContent = `${(VIEW / view.w).toFixed(1)}×`;
+  drawMap();
+}
+
+function zoomAt(factor, wx, wy) {
+  const before = view.w;
+  view.w = Math.min(VIEW, Math.max(VIEW / MAX_ZOOM, view.w / factor));
+  const k = view.w / before;
+  view.x = wx - (wx - view.x) * k;
+  view.y = wy - (wy - view.y) * k;
+  applyView();
+}
+const zoomBy = factor => {
+  const { w, h } = worldExtents();
+  zoomAt(factor, view.x + w / 2, view.y + h / 2);
+};
+function resetView() { view.x = 0; view.y = 0; view.w = VIEW; applyView(); }
+
+function toWorld(ev) {
+  const m = document.getElementById('map').getScreenCTM();
+  return m ? new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse()) : null;
+}
+
+let justDragged = false;
+
+function initMapControls() {
+  const el = document.getElementById('map');
+  new ResizeObserver(entries => {
+    const { width, height } = entries[0].contentRect;
+    if (width > 0 && height > 0) {
+      aspect = width / height;
+      applyView();
+    }
+  }).observe(el);
+  el.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const w = toWorld(ev);
+    if (w) zoomAt(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.002)), w.x, w.y);
+  }, { passive: false });
+
+  let drag = null;
+  el.addEventListener('pointerdown', ev => {
+    const m = el.getScreenCTM();
+    if (!m) return;
+    drag = { id: ev.pointerId, px: ev.clientX, py: ev.clientY, x: view.x, y: view.y, scale: m.a, moved: false };
+    el.setPointerCapture(ev.pointerId);
+    el.classList.add('dragging');
+  });
+  el.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.px, dy = ev.clientY - drag.py;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) drag.moved = true;
+    view.x = drag.x - dx / drag.scale;
+    view.y = drag.y - dy / drag.scale;
+    applyView();
+  });
+  const endDrag = ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    justDragged = drag.moved;
+    drag = null;
+    el.classList.remove('dragging');
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+
+  el.addEventListener('keydown', ev => {
+    const step = view.w / 8;
+    const pan = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
+    if (pan) { view.x += pan[0]; view.y += pan[1]; applyView(); }
+    else if (ev.key === '+' || ev.key === '=') zoomBy(1.4);
+    else if (ev.key === '-' || ev.key === '_') zoomBy(1 / 1.4);
+    else if (ev.key === '0') resetView();
+    else return;
+    ev.preventDefault();
+  });
+
+  // A click is a pick; a drag is a pan. Without this a pan that ends over
+  // the map would also stage a sighting wherever the pointer let go.
+  el.addEventListener('click', ev => {
+    if (justDragged) { justDragged = false; return; }
+    const w = toWorld(ev);
+    if (!w) return;
+    chosenPos = [
+      Math.max(0, Math.min(MAP_KM, w.x * MAP_KM / VIEW)),
+      Math.max(0, Math.min(MAP_KM, (VIEW - w.y) * MAP_KM / VIEW)),
+    ];
+    render();
+  });
+
+  applyView();
+}
+
+/* ------------------------------------------------------------- state --- */
 let vehicles = [];
+let sightings = [];
 let selected = null;
 let chosenPos = null;
-
-function drawGrid(svg) {
-  for (let k = 0; k <= MAP_KM; k += GRID_CELL_KM) {
-    const v1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    v1.setAttribute('x1', x(k)); v1.setAttribute('x2', x(k));
-    v1.setAttribute('y1', y(0)); v1.setAttribute('y2', y(MAP_KM));
-    v1.setAttribute('class', 'grid-line');
-    svg.appendChild(v1);
-    const h1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    h1.setAttribute('x1', x(0)); h1.setAttribute('x2', x(MAP_KM));
-    h1.setAttribute('y1', y(k)); h1.setAttribute('y2', y(k));
-    h1.setAttribute('class', 'grid-line');
-    svg.appendChild(h1);
-  }
-}
-
-function drawPolyline(svg, pts, cls, closed) {
-  const el = document.createElementNS('http://www.w3.org/2000/svg', closed ? 'polygon' : 'polyline');
-  el.setAttribute('points', pts.map(([kx, ky]) => `${x(kx)},${y(ky)}`).join(' '));
-  el.setAttribute('class', cls);
-  svg.appendChild(el);
-}
-
-function drawPin(svg, kx, ky, cls, r) {
-  const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  c.setAttribute('cx', x(kx)); c.setAttribute('cy', y(ky)); c.setAttribute('r', r ?? 6);
-  c.setAttribute('class', cls);
-  svg.appendChild(c);
-}
-
-function render() {
-  const svg = document.getElementById('map');
-  svg.innerHTML = '';
-  drawGrid(svg);
-  if (window.__mapInfo) {
-    drawPolyline(svg, window.__mapInfo.area_a, 'area-a', true);
-    drawPolyline(svg, window.__mapInfo.river, 'river', false);
-  }
-  if (selected) {
-    drawPin(svg, selected.default_pos[0], selected.default_pos[1], 'pin-default');
-  }
-  if (chosenPos) {
-    drawPin(svg, chosenPos[0], chosenPos[1], 'pin-chosen');
-  }
-  updateReadout();
-}
 
 function updateReadout() {
   const out = document.getElementById('readout');
@@ -144,21 +279,79 @@ function updateReadout() {
   sendBtn.disabled = false;
 }
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function renderSightingsTable() {
+  const body = document.getElementById('sightingsBody');
+  document.getElementById('sentCount').textContent =
+    `${sightings.length} sent this session`;
+  if (!sightings.length) {
+    body.innerHTML = '<tr><td colspan="4" class="label">none yet</td></tr>';
+    return;
+  }
+  body.innerHTML = [...sightings].reverse().map(s => `
+    <tr>
+      <td>${s.seq}</td>
+      <td>${esc(s.label)}</td>
+      <td>${s.pos[0].toFixed(1)}, ${s.pos[1].toFixed(1)} (${grid(s.pos[0], s.pos[1])})</td>
+      <td>${esc(s.t)}</td>
+    </tr>`).join('');
 }
 
-document.getElementById('map').addEventListener('click', ev => {
-  const svg = ev.currentTarget;
-  const rect = svg.getBoundingClientRect();
-  const px = (ev.clientX - rect.left) * (VIEW / rect.width);
-  const py = (ev.clientY - rect.top) * (VIEW / rect.height);
-  chosenPos = [
-    Math.max(0, Math.min(MAP_KM, kmX(px))),
-    Math.max(0, Math.min(MAP_KM, kmY(py))),
-  ];
-  render();
-});
+/* ------------------------------------------------------------------ map */
+function drawMap() {
+  const p = [];
+  const { w: worldW, h: worldH } = worldExtents();
+  const left = view.x, right = view.x + worldW, top = view.y, bottom = view.y + worldH;
+  p.push(`<rect x="${left}" y="${top}" width="${worldW}" height="${worldH}" fill="#0d1117"/>`);
+
+  const kMinX = Math.floor((left * MAP_KM / VIEW) / GRID_CELL_KM) * GRID_CELL_KM - GRID_CELL_KM;
+  const kMaxX = Math.ceil((right * MAP_KM / VIEW) / GRID_CELL_KM) * GRID_CELL_KM + GRID_CELL_KM;
+  for (let k = kMinX; k <= kMaxX; k += GRID_CELL_KM) {
+    p.push(`<line x1="${x(k)}" y1="${top}" x2="${x(k)}" y2="${bottom}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
+  }
+  const kMinY = Math.floor(((VIEW - bottom) * MAP_KM / VIEW) / GRID_CELL_KM) * GRID_CELL_KM - GRID_CELL_KM;
+  const kMaxY = Math.ceil(((VIEW - top) * MAP_KM / VIEW) / GRID_CELL_KM) * GRID_CELL_KM + GRID_CELL_KM;
+  for (let k = kMinY; k <= kMaxY; k += GRID_CELL_KM) {
+    p.push(`<line x1="${left}" y1="${y(k)}" x2="${right}" y2="${y(k)}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
+  }
+
+  if (window.__mapInfo) {
+    const pts = window.__mapInfo.area_a.map(([a, b]) => `${x(a)},${y(b)}`).join(' ');
+    p.push(`<polygon points="${pts}" fill="#5aa9ff10" stroke="#5aa9ff" stroke-width="${px(1.5)}" stroke-dasharray="${px(4)} ${px(3)}"/>`);
+    const riverPts = window.__mapInfo.river.map(([a, b]) => `${x(a)},${y(b)}`).join(' ');
+    p.push(`<polyline points="${riverPts}" fill="none" stroke="#2f6fb8" stroke-width="${px(2)}"/>`);
+  }
+
+  // Every vehicle's authored default, dim unless it is the one selected.
+  for (const v of vehicles) {
+    const isSelected = selected && v.id === selected.id;
+    const [vx, vy] = v.default_pos;
+    const stroke = isSelected ? '#9aa7b4' : '#4a5563';
+    p.push(`<circle cx="${x(vx)}" cy="${y(vy)}" r="${px(6)}" fill="none" stroke="${stroke}" stroke-width="${px(1.5)}" stroke-dasharray="${px(3)} ${px(2)}"/>`);
+    p.push(`<text x="${x(vx) + px(8)}" y="${y(vy) - px(8)}" fill="${stroke}" font-size="${px(9)}">${esc(v.label)}</text>`);
+  }
+
+  // Every sighting already sent, numbered.
+  for (const s of sightings) {
+    const [sx, sy] = s.pos;
+    p.push(`<circle cx="${x(sx)}" cy="${y(sy)}" r="${px(6)}" fill="#5ad18a" stroke="#0d1117" stroke-width="${px(1.5)}"/>`);
+    p.push(`<text x="${x(sx)}" y="${y(sy) + px(3)}" fill="#0d1117" font-size="${px(8)}" text-anchor="middle" font-weight="700">${s.seq}</text>`);
+    p.push(`<text x="${x(sx) + px(8)}" y="${y(sy) + px(4)}" fill="#5ad18a" font-size="${px(9)}">${esc(s.label)}</text>`);
+  }
+
+  // The staged position, if the operator has clicked one for the current
+  // vehicle and not sent it yet.
+  if (selected && chosenPos) {
+    const [cx, cy] = chosenPos;
+    p.push(`<circle cx="${x(cx)}" cy="${y(cy)}" r="${px(7)}" fill="#ffb64899" stroke="#ffb648" stroke-width="${px(1.5)}"/>`);
+  }
+
+  document.getElementById('map').innerHTML = p.join('');
+  updateReadout();
+}
+
+function render() {
+  drawMap();
+}
 
 document.getElementById('vehicle').addEventListener('change', ev => {
   selected = vehicles.find(v => v.id === ev.target.value) ?? null;
@@ -186,18 +379,26 @@ document.getElementById('sendBtn').addEventListener('click', async () => {
       body: JSON.stringify({ vehicle_id: selected.id, pos }),
     });
     const body = await res.json().catch(() => null);
-    if (!res.ok) {
+    if (!res.ok || !body?.ok) {
       out.className = 'err';
-      out.textContent = `Failed: ${typeof body === 'string' ? body : (body?.message ?? res.statusText)}`;
+      out.textContent = `Failed: ${body?.message ?? res.statusText}`;
       return;
     }
     out.className = 'ok';
-    out.textContent = `Sent ${body.event_id} / ${body.track_id} at ${body.t}.`;
+    out.textContent = `Sent #${body.sighting.seq}: ${body.sighting.event_id} / ${body.sighting.track_id} at ${body.sighting.t}.`;
+    chosenPos = null;
+    await loadSightings();
   } catch (e) {
     out.className = 'err';
     out.textContent = `Failed: ${e}`;
   }
 });
+
+async function loadSightings() {
+  sightings = await fetch('/api/sightings').then(r => r.json());
+  renderSightingsTable();
+  drawMap();
+}
 
 async function boot() {
   const [vehicleList, mapInfo] = await Promise.all([
@@ -212,7 +413,12 @@ async function boot() {
   select.innerHTML = '<option value="">— choose —</option>' +
     vehicles.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
 
-  render();
+  initMapControls();
+  await loadSightings();
+  // Other operators (or another tab) may send a sighting too; a slow poll
+  // keeps this view honest without needing a push channel for a page this
+  // small.
+  setInterval(loadSightings, 5000);
 }
 
 boot().catch(e => {
