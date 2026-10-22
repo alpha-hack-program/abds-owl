@@ -106,6 +106,21 @@ impl SensorMessage {
     }
 }
 
+/// Purge every on-demand vehicle's staged sighting from the inbox.
+///
+/// `Store::reset` deliberately keeps the inbox so the authored script
+/// replays locally and instantly, with no generator to wait on -- but an
+/// on-demand sighting is an operator's improvisation, not part of that
+/// script, and must not survive into the next run just because the inbox
+/// does. Its already-admitted event and track need no equivalent cleanup:
+/// `reset` already wipes every record kind.
+pub async fn clear_on_demand(seed: &'static Seed, store: &Store) -> anyhow::Result<()> {
+    for vehicle in &seed.on_demand_events.vehicles {
+        store.delete_inbox(&vehicle.event.id).await?;
+    }
+    Ok(())
+}
+
 /// `owl/sensors/<discipline>/<sensor>`.
 pub fn topic_for(event: &SensorEvent) -> String {
     format!(
@@ -205,6 +220,8 @@ pub async fn admit_due(seed: &'static Seed, store: &Store) -> anyhow::Result<Rel
                 "text": released_text(&message.event, injection),
                 "injection_variant": injection && message.event.injection_variant_text.is_some(),
                 "pos": message.event.pos,
+                "heading_deg": message.event.heading_deg,
+                "speed_kmh": message.event.speed_kmh,
             });
             // Re-write only when the text changed under a switch.
             if already.as_ref().is_none_or(|r| r.body != body) {
@@ -232,16 +249,8 @@ pub async fn admit_due(seed: &'static Seed, store: &Store) -> anyhow::Result<Rel
         // scenario time, because there is no fixed time to author: it exists
         // only from the moment an operator sends it.
         if let Some(vehicle) = seed.on_demand_vehicle(&id) {
-            admit_on_demand_track(
-                seed,
-                store,
-                vehicle,
-                due,
-                message.t,
-                message.event.pos,
-                &mut report,
-            )
-            .await?;
+            admit_on_demand_track(seed, store, vehicle, due, message.t, &message.event, &mut report)
+                .await?;
         }
     }
 
@@ -255,7 +264,7 @@ async fn admit_on_demand_track(
     vehicle: &crate::seed::OnDemandVehicle,
     due: bool,
     t: ScenarioTime,
-    pos: Option<crate::geometry::Pos>,
+    event: &SensorEvent,
     report: &mut ReleaseReport,
 ) -> anyhow::Result<()> {
     let track_id = &vehicle.track.id;
@@ -269,7 +278,17 @@ async fn admit_on_demand_track(
         return Ok(());
     }
 
-    let body = serde_json::json!({ "track_id": track_id, "pos": pos });
+    // Bearing and speed are the one other thing an operator can choose,
+    // alongside position: unset, the track stays exactly where it was put,
+    // authored at `speed_kmh: 0.0` for precisely that reason.
+    let heading_deg = event.heading_deg.unwrap_or(vehicle.track.heading_deg);
+    let speed_kmh = event.speed_kmh.unwrap_or(vehicle.track.speed_kmh);
+    let body = serde_json::json!({
+        "track_id": track_id,
+        "pos": event.pos,
+        "heading_deg": heading_deg,
+        "speed_kmh": speed_kmh,
+    });
     if already.as_ref().is_none_or(|r| r.body != body) {
         store
             .put_record(Record {
@@ -564,6 +583,42 @@ mod tests {
         // ever); T-OD1 has to show up alongside them, not be dropped by the
         // merge.
         assert!(report.tracks.contains(&"T-OD1".to_string()), "{:?}", report.tracks);
+    }
+
+    /// `reset` keeps the inbox for the authored script; an on-demand
+    /// sighting is not part of that script and must not come back the next
+    /// time the clock passes the scenario time it was sent at.
+    #[tokio::test]
+    async fn clearing_on_demand_drops_a_sighting_for_good_across_a_reset() {
+        let store = store_at("05:40Z").await;
+        store.put_inbox(&on_demand_message("OD-1", "05:40Z", [5.0, 6.0])).await.unwrap();
+        admit_due(seed(), &store).await.unwrap();
+        assert!(store.get_record(RecordKind::SensorEvent, "OD-1").await.unwrap().is_some());
+
+        store.reset().await.unwrap();
+        clear_on_demand(seed(), &store).await.unwrap();
+        assert!(store.list_inbox().await.unwrap().iter().all(|m| m.id() != "OD-1"));
+
+        // Rewind-and-replay must not resurrect it just because the clock
+        // reaches 05:40Z again.
+        store.set_time(ScenarioTime::parse("05:40Z").unwrap()).await.unwrap();
+        admit_due(seed(), &store).await.unwrap();
+        assert!(store.get_record(RecordKind::SensorEvent, "OD-1").await.unwrap().is_none());
+        assert!(store.get_record(RecordKind::Track, "T-OD1").await.unwrap().is_none());
+    }
+
+    /// `clear_on_demand` only ever touches on-demand ids: the baseline
+    /// script's own replay-after-reset behaviour must be untouched.
+    #[tokio::test]
+    async fn clearing_on_demand_leaves_the_baseline_script_in_the_inbox() {
+        let store = store_at("05:33Z").await;
+        fill_inbox(&store).await;
+        clear_on_demand(seed(), &store).await.unwrap();
+        let ids: std::collections::BTreeSet<String> =
+            store.list_inbox().await.unwrap().iter().map(|m| m.id().to_string()).collect();
+        for id in ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E9"] {
+            assert!(ids.contains(id), "{id} missing after clear_on_demand");
+        }
     }
 
     /// Withdrawal has to pull the track out with the event: there is no

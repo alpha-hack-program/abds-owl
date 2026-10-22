@@ -92,6 +92,8 @@ async fn release(
             "text": text,
             "injection_variant": injection && event.injection_variant_text.is_some(),
             "pos": event.pos,
+            "heading_deg": event.heading_deg,
+            "speed_kmh": event.speed_kmh,
         });
         // Re-write when the text changed under a switch, otherwise leave it.
         if already.as_ref().is_none_or(|r| r.body != body) {
@@ -127,7 +129,12 @@ async fn release(
                     id: track.id.clone(),
                     unit: Some(seed.mission.unit.clone()),
                     scenario_time: at,
-                    body: serde_json::json!({ "track_id": track.id, "pos": track.pos }),
+                    body: serde_json::json!({
+                        "track_id": track.id,
+                        "pos": track.pos,
+                        "heading_deg": track.heading_deg,
+                        "speed_kmh": track.speed_kmh,
+                    }),
                 })
                 .await?;
             report.tracks.push(track.id.clone());

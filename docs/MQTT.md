@@ -282,11 +282,35 @@ HTTP to it, and it alone holds the real MQTT connection to
 exposure is unchanged: still no Route, still nothing outside the cluster can
 reach it. The one new externally-reachable thing is the console's own Route,
 because a presenter has to be able to open it — same as `owl-console`'s, and
-off by default (`sightingConsole.enabled: false`).
+on by default (`sightingConsole.enabled: true`), the same way the ops
+console is.
 
 Only meaningful under `OWL_INGEST=mqtt`: a sighting's event sits in the
 inbox until something runs `admit_due` over it, and `release_due` (the
 `seed` path) never does.
+
+**Bearing and speed are the other thing an operator can choose**, alongside
+position, left blank by default. `SensorEvent.heading_deg`/`speed_kmh` were
+already optional fields — E5 and E6 use them — so the sighting console
+carries whatever the operator typed on the published event, `admit_due`
+carries both through to the record body the same way it already carries
+`pos`, and `World::load` takes a track's heading and speed from the body
+when present, same pattern again. A sighting with neither set dead-reckons
+at `0.0`, authored, and sits exactly where it was placed; one with both set
+moves like any other track, because by this point it *is* any other track —
+nothing downstream branches on where a track's numbers came from.
+
+**A reset drops every on-demand sighting for good.** `Store::reset` keeps
+the inbox so the *authored* script replays locally and instantly with no
+generator to wait on — but an on-demand sighting is an operator's
+improvisation, not part of that script, and the scene resetting to H-hour is
+supposed to mean starting over, not quietly replaying whatever was
+improvised last time the clock passed that point. `POST /clock`'s reset
+handler calls `ingest::clear_on_demand` right after `store.reset()`, which
+deletes each on-demand vehicle's inbox entry; the sighting console notices
+the same way `owl-sensor-gen` notices a reset — watching `run_id`, since the
+clock alone cannot say so — and clears its own "sent this session" log to
+match.
 
 ## Lane C, when it comes
 

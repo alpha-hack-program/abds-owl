@@ -54,10 +54,12 @@
   }
   button:hover:not(:disabled) { background: #2e3c50; }
   button:disabled { opacity: .4; cursor: not-allowed; }
-  select {
+  select, input[type="number"] {
     width: 100%; padding: .45rem; border-radius: 4px; border: 1px solid var(--line);
     background: #0d1117; color: var(--text); font: inherit;
   }
+  .field-row { margin-top: .5rem; }
+  .field-row label { display: block; color: var(--dim); font-size: 11px; margin-bottom: .2rem; }
   #sendBtn { background: #1b5e30; border-color: var(--green); font-weight: 600; width: 100%; margin: 0; }
   #sendBtn:disabled { background: #243041; border-color: var(--line); }
   .readout { font-size: 13px; }
@@ -101,6 +103,7 @@
       <span>○ dashed — a vehicle's authored default position</span>
       <span>● amber — staged, not yet sent</span>
       <span>● green, numbered — already sent this session</span>
+      <span>↗ arrow — bearing and speed, when given</span>
     </div>
     <div id="mapStatus" class="label"></div>
   </section>
@@ -110,6 +113,14 @@
       <h2>Vehicle (pre-authored)</h2>
       <select id="vehicle"></select>
       <div class="readout" id="readout">Click the map to choose a position.</div>
+      <div class="field-row">
+        <label for="heading">Bearing (° , optional)</label>
+        <input type="number" id="heading" min="0" max="359" step="1" placeholder="stationary">
+      </div>
+      <div class="field-row">
+        <label for="speed">Speed (km/h, optional)</label>
+        <input type="number" id="speed" min="0" step="1" placeholder="0">
+      </div>
       <button id="sendBtn" disabled style="margin-top: .6rem;">Send sighting</button>
       <div id="out"></div>
     </section>
@@ -117,8 +128,8 @@
       <h2>Sightings sent this session</h2>
       <div id="sightingsTable">
         <table>
-          <thead><tr><th>#</th><th>Vehicle</th><th>Position</th><th>t</th></tr></thead>
-          <tbody id="sightingsBody"><tr><td colspan="4" class="label">none yet</td></tr></tbody>
+          <thead><tr><th>#</th><th>Vehicle</th><th>Position</th><th>Bearing/speed</th><th>t</th></tr></thead>
+          <tbody id="sightingsBody"><tr><td colspan="5" class="label">none yet</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -262,6 +273,20 @@ let sightings = [];
 let selected = null;
 let chosenPos = null;
 
+function bearingSpeedInputs() {
+  const h = document.getElementById('heading').value;
+  const s = document.getElementById('speed').value;
+  return {
+    heading_deg: h === '' ? null : Number(h),
+    speed_kmh: s === '' ? null : Number(s),
+  };
+}
+
+function describeBearingSpeed(heading_deg, speed_kmh) {
+  if (heading_deg == null && speed_kmh == null) return 'stationary';
+  return `${(heading_deg ?? 0).toFixed(0)}° @ ${(speed_kmh ?? 0).toFixed(0)} km/h`;
+}
+
 function updateReadout() {
   const out = document.getElementById('readout');
   const sendBtn = document.getElementById('sendBtn');
@@ -272,10 +297,12 @@ function updateReadout() {
   }
   const pos = chosenPos ?? selected.default_pos;
   const source = chosenPos ? 'operator-chosen' : 'default (click the map to override)';
+  const { heading_deg, speed_kmh } = bearingSpeedInputs();
   out.innerHTML =
     `<div><strong>${esc(selected.label)}</strong></div>` +
     `<div>Position: ${pos[0].toFixed(1)}, ${pos[1].toFixed(1)} km (${grid(pos[0], pos[1])})</div>` +
-    `<div>${source}</div>`;
+    `<div>${source}</div>` +
+    `<div>${describeBearingSpeed(heading_deg, speed_kmh)}</div>`;
   sendBtn.disabled = false;
 }
 
@@ -284,7 +311,7 @@ function renderSightingsTable() {
   document.getElementById('sentCount').textContent =
     `${sightings.length} sent this session`;
   if (!sightings.length) {
-    body.innerHTML = '<tr><td colspan="4" class="label">none yet</td></tr>';
+    body.innerHTML = '<tr><td colspan="5" class="label">none yet</td></tr>';
     return;
   }
   body.innerHTML = [...sightings].reverse().map(s => `
@@ -292,8 +319,28 @@ function renderSightingsTable() {
       <td>${s.seq}</td>
       <td>${esc(s.label)}</td>
       <td>${s.pos[0].toFixed(1)}, ${s.pos[1].toFixed(1)} (${grid(s.pos[0], s.pos[1])})</td>
+      <td>${describeBearingSpeed(s.heading_deg, s.speed_kmh)}</td>
       <td>${esc(s.t)}</td>
     </tr>`).join('');
+}
+
+/* 0 = north, clockwise, same convention as crates/owl-core/src/geometry.rs
+   -- screen y grows downward, so north is dy = -1. */
+function headingVector(deg) {
+  const rad = deg * Math.PI / 180;
+  return [Math.sin(rad), -Math.cos(rad)];
+}
+
+function drawArrow(p, kx, ky, headingDeg, color) {
+  const [dx, dy] = headingVector(headingDeg);
+  const len = px(16);
+  const x1 = x(kx), y1 = y(ky);
+  const x2 = x1 + dx * len, y2 = y1 + dy * len;
+  p.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${px(2)}"/>`);
+  const angle = Math.atan2(dy, dx), headLen = px(5);
+  for (const a of [angle + Math.PI * 0.8, angle - Math.PI * 0.8]) {
+    p.push(`<line x1="${x2}" y1="${y2}" x2="${x2 + Math.cos(a) * headLen}" y2="${y2 + Math.sin(a) * headLen}" stroke="${color}" stroke-width="${px(2)}"/>`);
+  }
 }
 
 /* ------------------------------------------------------------------ map */
@@ -330,18 +377,23 @@ function drawMap() {
     p.push(`<text x="${x(vx) + px(8)}" y="${y(vy) - px(8)}" fill="${stroke}" font-size="${px(9)}">${esc(v.label)}</text>`);
   }
 
-  // Every sighting already sent, numbered.
+  // Every sighting already sent, numbered, with a bearing arrow if it was
+  // given a speed above zero.
   for (const s of sightings) {
     const [sx, sy] = s.pos;
+    if (s.speed_kmh > 0) drawArrow(p, sx, sy, s.heading_deg ?? 0, '#5ad18a');
     p.push(`<circle cx="${x(sx)}" cy="${y(sy)}" r="${px(6)}" fill="#5ad18a" stroke="#0d1117" stroke-width="${px(1.5)}"/>`);
     p.push(`<text x="${x(sx)}" y="${y(sy) + px(3)}" fill="#0d1117" font-size="${px(8)}" text-anchor="middle" font-weight="700">${s.seq}</text>`);
     p.push(`<text x="${x(sx) + px(8)}" y="${y(sy) + px(4)}" fill="#5ad18a" font-size="${px(9)}">${esc(s.label)}</text>`);
   }
 
   // The staged position, if the operator has clicked one for the current
-  // vehicle and not sent it yet.
+  // vehicle and not sent it yet -- with a preview arrow for whatever
+  // bearing/speed is currently typed in.
   if (selected && chosenPos) {
     const [cx, cy] = chosenPos;
+    const { heading_deg, speed_kmh } = bearingSpeedInputs();
+    if (speed_kmh > 0) drawArrow(p, cx, cy, heading_deg ?? 0, '#ffb648');
     p.push(`<circle cx="${x(cx)}" cy="${y(cy)}" r="${px(7)}" fill="#ffb64899" stroke="#ffb648" stroke-width="${px(1.5)}"/>`);
   }
 
@@ -359,13 +411,18 @@ document.getElementById('vehicle').addEventListener('change', ev => {
   render();
 });
 
+document.getElementById('heading').addEventListener('input', render);
+document.getElementById('speed').addEventListener('input', render);
+
 document.getElementById('sendBtn').addEventListener('click', async () => {
   if (!selected) return;
   const pos = chosenPos ?? selected.default_pos;
+  const { heading_deg, speed_kmh } = bearingSpeedInputs();
   // A live demo button that fires on the first click is one misclick from
   // sending a sighting nobody meant to send -- so this asks before it does.
   const ok = confirm(
-    `Send sighting for "${selected.label}" at ${pos[0].toFixed(1)}, ${pos[1].toFixed(1)} km (${grid(pos[0], pos[1])})?`
+    `Send sighting for "${selected.label}" at ${pos[0].toFixed(1)}, ${pos[1].toFixed(1)} km (${grid(pos[0], pos[1])}), ` +
+    `${describeBearingSpeed(heading_deg, speed_kmh)}?`
   );
   if (!ok) return;
 
@@ -376,7 +433,7 @@ document.getElementById('sendBtn').addEventListener('click', async () => {
     const res = await fetch('/api/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ vehicle_id: selected.id, pos }),
+      body: JSON.stringify({ vehicle_id: selected.id, pos, heading_deg, speed_kmh }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.ok) {
@@ -387,6 +444,8 @@ document.getElementById('sendBtn').addEventListener('click', async () => {
     out.className = 'ok';
     out.textContent = `Sent #${body.sighting.seq}: ${body.sighting.event_id} / ${body.sighting.track_id} at ${body.sighting.t}.`;
     chosenPos = null;
+    document.getElementById('heading').value = '';
+    document.getElementById('speed').value = '';
     await loadSightings();
   } catch (e) {
     out.className = 'err';

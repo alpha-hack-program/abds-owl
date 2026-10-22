@@ -184,12 +184,19 @@ impl World {
 
         let to_event = |r: &Record| -> Option<Event> {
             let mut s = seed.event(&r.id)?.clone();
-            // Every field but position is authored and fixed by the seed; a
-            // sighting from the console is the one case where a report's
-            // position is chosen live rather than baked in, and it rides in
-            // the record body the same way the released `text` already does.
+            // Position, bearing and speed are the fields a sighting from the
+            // console can choose live rather than take from the seed; each
+            // rides in the record body the same way the released `text`
+            // already does, and is absent (so a no-op here) for every other
+            // report.
             if let Some(pos) = body_pos(&r.body) {
                 s.pos = Some(pos);
+            }
+            if let Some(h) = r.body.get("heading_deg").and_then(serde_json::Value::as_f64) {
+                s.heading_deg = Some(h);
+            }
+            if let Some(v) = r.body.get("speed_kmh").and_then(serde_json::Value::as_f64) {
+                s.speed_kmh = Some(v);
             }
             let released_text = r
                 .body
@@ -213,6 +220,18 @@ impl World {
             .map(|(r, mut t)| {
                 if let Some(pos) = body_pos(&r.body) {
                     t.pos = pos;
+                }
+                // Unlike position, heading and speed are never optional on a
+                // TrackSeed, so `player::release` and `admit_due` always
+                // carry the authored value through -- for a baked track this
+                // overrides nothing, and for a sighting from the console it
+                // is how bearing and speed, chosen live, reach dead
+                // reckoning at all.
+                if let Some(h) = r.body.get("heading_deg").and_then(serde_json::Value::as_f64) {
+                    t.heading_deg = h;
+                }
+                if let Some(v) = r.body.get("speed_kmh").and_then(serde_json::Value::as_f64) {
+                    t.speed_kmh = v;
                 }
                 // `as_of` is always when the record was written, not a
                 // separately-tracked field -- for every baked track the two
@@ -473,6 +492,47 @@ mod tests {
         let area = w.area_for_unit("TF-1").unwrap();
         let facts: Vec<_> = w.tracks.iter().map(crate::ccir::TrackFacts::from).collect();
         assert!(crate::ccir::ccir_1(w.seed, &facts, area).is_none());
+    }
+
+    /// Bearing and speed are the other thing an operator can choose, besides
+    /// position: given both, a sighting's track dead-reckons forward exactly
+    /// like any other track; given neither (the previous test), it stays put.
+    #[tokio::test]
+    async fn a_console_sighting_with_bearing_and_speed_dead_reckons_forward() {
+        use crate::ingest::{SensorMessage, admit_due, topic_for};
+        use crate::store::Store;
+
+        let store = Store::memory();
+        store.set_time(ScenarioTime::parse("05:40Z").unwrap()).await.unwrap();
+        let vehicle = seed().on_demand_vehicle("OD-1").unwrap();
+        let mut event = vehicle.event.clone();
+        event.t = ScenarioTime::parse("05:40Z").unwrap();
+        event.pos = Some(Pos::new(10.0, 10.0));
+        event.heading_deg = Some(90.0); // due east
+        event.speed_kmh = Some(30.0);
+        store
+            .put_inbox(&SensorMessage {
+                topic: topic_for(&event),
+                t: event.t,
+                requires_switch: None,
+                event,
+            })
+            .await
+            .unwrap();
+        admit_due(seed(), &store).await.unwrap();
+
+        store.set_time(ScenarioTime::parse("05:52Z").unwrap()).await.unwrap();
+        let w = World::load(seed(), &store).await.unwrap();
+        let t = w.track("T-OD1").unwrap();
+        assert_eq!(t.age_min, 12.0);
+        assert_eq!(t.seed.heading_deg, 90.0);
+        assert_eq!(t.seed.speed_kmh, 30.0);
+        // 30 km/h for 12 minutes is 6 km, due east.
+        assert_eq!(t.predicted_pos, Pos::new(16.0, 10.0));
+
+        let e = w.events.iter().find(|e| e.id() == "OD-1").unwrap();
+        assert_eq!(e.seed.heading_deg, Some(90.0));
+        assert_eq!(e.seed.speed_kmh, Some(30.0));
     }
 
     #[tokio::test]

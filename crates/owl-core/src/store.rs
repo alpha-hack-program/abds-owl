@@ -334,6 +334,21 @@ impl Store {
         }
     }
 
+    /// Remove one staged message from the inbox. For purging an on-demand
+    /// sighting on reset: it is an operator's improvisation, not part of the
+    /// authored script, and must not survive into the next run just because
+    /// `reset` otherwise keeps the inbox. See `ingest::clear_on_demand`.
+    pub async fn delete_inbox(&self, event_id: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Mem(m) => {
+                m.state.lock().expect("store mutex").inbox.remove(event_id);
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::Pg(p) => p.delete_inbox(event_id).await,
+        }
+    }
+
     /// Everything staged, by event id.
     pub async fn list_inbox(&self) -> anyhow::Result<Vec<crate::ingest::SensorMessage>> {
         match self {

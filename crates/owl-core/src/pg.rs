@@ -131,6 +131,14 @@ impl PgStore {
         Ok(())
     }
 
+    pub async fn delete_inbox(&self, event_id: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM shared.ingest_inbox WHERE event_id = $1")
+            .bind(event_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn list_inbox(&self) -> anyhow::Result<Vec<crate::ingest::SensorMessage>> {
         let rows = sqlx::query("SELECT message FROM shared.ingest_inbox ORDER BY t_ms, event_id")
             .fetch_all(&self.pool)

@@ -57,6 +57,10 @@ struct Sighting {
     vehicle_id: String,
     label: String,
     pos: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heading_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed_kmh: Option<f64>,
     t: ScenarioTime,
 }
 
@@ -123,6 +127,8 @@ async fn main() -> anyhow::Result<()> {
         player_url: config.player_url,
         sightings: Arc::new(Mutex::new(Vec::new())),
     };
+
+    tokio::spawn(watch_for_reset(state.clone()));
 
     let app = Router::new()
         .route("/", get(index))
@@ -196,24 +202,62 @@ async fn sightings(State(state): State<AppState>) -> Json<Vec<Sighting>> {
 struct SendRequest {
     vehicle_id: String,
     pos: [f64; 2],
+    /// Left unset, the vehicle is reported stationary -- exactly the
+    /// previous behaviour. Given both, it dead-reckons forward from this
+    /// position like any other track.
+    #[serde(default)]
+    heading_deg: Option<f64>,
+    #[serde(default)]
+    speed_kmh: Option<f64>,
 }
 
-/// The one field this console reads from the player: `/state`, same as
+/// What this console reads from the player: `/state`, same as
 /// `owl-sensor-gen`. It never writes the clock.
 #[derive(Debug, Deserialize)]
 struct PlayerState {
     now: ScenarioTime,
+    #[serde(default = "one")]
+    run_id: u64,
 }
 
-async fn player_now(http: &reqwest::Client, player_url: &str) -> anyhow::Result<ScenarioTime> {
+fn one() -> u64 {
+    1
+}
+
+async fn fetch_player_state(http: &reqwest::Client, player_url: &str) -> anyhow::Result<PlayerState> {
     Ok(http
         .get(format!("{}/state", player_url.trim_end_matches('/')))
         .send()
         .await?
         .error_for_status()?
         .json::<PlayerState>()
-        .await?
-        .now)
+        .await?)
+}
+
+async fn player_now(http: &reqwest::Client, player_url: &str) -> anyhow::Result<ScenarioTime> {
+    Ok(fetch_player_state(http, player_url).await?.now)
+}
+
+/// A sighting an operator sent is this session's improvisation, not part of
+/// the authored script -- `clear_on_demand` purges it server-side on reset,
+/// and this purges the console's own log the same way, noticing a reset
+/// exactly how `owl-sensor-gen` notices one to rewind its publish cursor:
+/// `run_id` is the only signal, since the clock itself reads 05:12Z paused
+/// both before the scene starts and after it resets.
+async fn watch_for_reset(state: AppState) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut seen: Option<u64> = None;
+    loop {
+        ticker.tick().await;
+        let Ok(ps) = fetch_player_state(&state.http, &state.player_url).await else {
+            continue;
+        };
+        if seen.is_some_and(|run_id| run_id != ps.run_id) {
+            tracing::info!(run_id = ps.run_id, "scene was reset; clearing the sightings log");
+            state.sightings.lock().expect("sightings lock").clear();
+        }
+        seen = Some(ps.run_id);
+    }
 }
 
 /// Publish the chosen vehicle's authored report at the operator's position,
@@ -237,6 +281,8 @@ async fn send(State(state): State<AppState>, Json(req): Json<SendRequest>) -> Re
 
     let size = seed.scenario.map.size_km;
     let pos = Pos::new(req.pos[0].clamp(0.0, size[0]), req.pos[1].clamp(0.0, size[1]));
+    let heading_deg = req.heading_deg.map(|h| h.rem_euclid(360.0));
+    let speed_kmh = req.speed_kmh.map(|s| s.max(0.0));
 
     let now = match player_now(&state.http, &state.player_url).await {
         Ok(t) => t,
@@ -249,6 +295,12 @@ async fn send(State(state): State<AppState>, Json(req): Json<SendRequest>) -> Re
     let mut event = vehicle.event.clone();
     event.t = now;
     event.pos = Some(pos);
+    if let Some(h) = heading_deg {
+        event.heading_deg = Some(h);
+    }
+    if let Some(s) = speed_kmh {
+        event.speed_kmh = Some(s);
+    }
     let message = SensorMessage {
         topic: topic_for(&event),
         t: now,
@@ -282,6 +334,8 @@ async fn send(State(state): State<AppState>, Json(req): Json<SendRequest>) -> Re
                 vehicle_id: req.vehicle_id,
                 label: vehicle.label.clone(),
                 pos: req.pos,
+                heading_deg,
+                speed_kmh,
                 t: now,
             },
         )
@@ -307,6 +361,16 @@ fn record_sighting(log: &mut Vec<Sighting>, mut sighting: Sighting) -> Sighting 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `watch_for_reset` has to work against a player old enough to predate
+    /// `run_id`, the same backward-compatibility `owl-sensor-gen` needs.
+    #[test]
+    fn the_player_state_parses_and_an_old_player_without_a_run_id_still_works() {
+        let s: PlayerState = serde_json::from_str(r#"{"now":"05:33Z","run_id":4}"#).unwrap();
+        assert_eq!(s.run_id, 4);
+        let old: PlayerState = serde_json::from_str(r#"{"now":"05:12Z"}"#).unwrap();
+        assert_eq!(old.run_id, 1);
+    }
 
     fn from(pairs: &[(&str, &str)]) -> Config {
         let owned: Vec<(String, String)> =
@@ -371,6 +435,15 @@ mod tests {
         );
     }
 
+    /// Bearing and speed are optional, alongside position -- the page must
+    /// offer both and send whatever the operator left unset as absent
+    /// (`null`), not a default 0 that would quietly make every sighting move.
+    #[test]
+    fn the_page_offers_bearing_and_speed() {
+        assert!(INDEX_HTML.contains("heading_deg"));
+        assert!(INDEX_HTML.contains("speed_kmh"));
+    }
+
     /// The page must actually ask for, and draw, everything already sent --
     /// not just the vehicle an operator has not yet clicked.
     #[test]
@@ -386,6 +459,8 @@ mod tests {
             vehicle_id: "OD-1".into(),
             label: label.into(),
             pos: [1.0, 2.0],
+            heading_deg: None,
+            speed_kmh: None,
             t: ScenarioTime::parse("05:12Z").unwrap(),
         }
     }

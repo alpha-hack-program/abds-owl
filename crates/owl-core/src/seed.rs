@@ -573,9 +573,10 @@ pub struct SlowApprovalSwitch {
 }
 
 /// Vehicles the sighting console can trigger: known to the seed, never
-/// invented at runtime. An operator picks *where* one is sighted; the
-/// sensor, classification and track composition are authored here and are
-/// not operator-editable. See `docs/MQTT.md`.
+/// invented at runtime. An operator picks *where* one is sighted, and
+/// optionally its bearing and speed; the sensor, classification and track
+/// composition are authored here and are not operator-editable. See
+/// `docs/MQTT.md`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnDemandEvents {
     pub vehicles: Vec<OnDemandVehicle>,
@@ -588,9 +589,10 @@ pub struct OnDemandEvents {
 /// console always overrides `t`/`pos` with the operator's chosen position
 /// and the scenario clock's current time when it publishes, and
 /// [`crate::world::World::load`] takes a track's `as_of` from its record's
-/// `scenario_time` rather than this field. `track.speed_kmh` is authored as
-/// `0.0` so a sighting that is never updated again does not drift from
-/// wherever the operator placed it.
+/// `scenario_time` rather than this field. `track.heading_deg`/`speed_kmh`
+/// are authored as `0.0` -- a sighting an operator sends with no bearing or
+/// speed stays exactly where it was placed; one sent with both dead-reckons
+/// forward like any other track.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnDemandVehicle {
     pub label: String,

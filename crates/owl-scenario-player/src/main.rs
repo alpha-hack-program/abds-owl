@@ -14,7 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use owl_core::ingest::{Ingest, advance};
+use owl_core::ingest::{Ingest, advance, clear_on_demand};
 use owl_core::seed::SWITCHES;
 use owl_core::{Claims, ClockState, ScenarioTime, Store, init_tracing, seed, store_from_env};
 use serde::Deserialize;
@@ -428,6 +428,10 @@ async fn reset(State(p): State<Player>, headers: HeaderMap) -> axum::response::R
     }
     let result = async {
         p.store.reset().await?;
+        // The inbox survives reset for the authored script; an on-demand
+        // sighting is not part of that script and must not come back on the
+        // next replay just because it does. See ingest::clear_on_demand.
+        clear_on_demand(seed(), &p.store).await?;
         p.store
             .set_clock(ClockState {
                 start: seed().scenario.scenario_clock.start,
