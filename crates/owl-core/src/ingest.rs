@@ -64,6 +64,7 @@ pub async fn advance(
             let mut report = release_tracks_only(seed, store).await?;
             let admitted = admit_due(seed, store).await?;
             report.events.extend(admitted.events);
+            report.tracks.extend(admitted.tracks);
             report.withdrawn.extend(admitted.withdrawn);
             Ok(report)
         }
@@ -546,6 +547,23 @@ mod tests {
         assert_eq!(event.body["pos"], serde_json::json!([5.0, 6.0]));
         let track = store.get_record(RecordKind::Track, "T-OD1").await.unwrap().unwrap();
         assert_eq!(track.body["pos"], serde_json::json!([5.0, 6.0]));
+    }
+
+    /// `advance` is what the player actually calls, and it merges
+    /// `admit_due`'s report with `release_tracks_only`'s rather than
+    /// returning `admit_due`'s directly -- the merge has to carry every
+    /// field, not just the two that happened to be non-empty before an
+    /// on-demand vehicle existed to populate the third.
+    #[tokio::test]
+    async fn advances_report_carries_an_on_demand_track_too() {
+        let store = store_at("05:40Z").await;
+        store.put_inbox(&on_demand_message("OD-1", "05:40Z", [5.0, 6.0])).await.unwrap();
+        let report = advance(seed(), &store, Ingest::Mqtt).await.unwrap();
+        assert_eq!(report.events, ["OD-1"]);
+        // T-101/102/103 release at 05:40Z too (release_tracks_only, same as
+        // ever); T-OD1 has to show up alongside them, not be dropped by the
+        // merge.
+        assert!(report.tracks.contains(&"T-OD1".to_string()), "{:?}", report.tracks);
     }
 
     /// Withdrawal has to pull the track out with the event: there is no
