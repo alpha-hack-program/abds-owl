@@ -15,3 +15,4 @@ keycloak/realm-export.rendered.json
 # the second line of defence.
 envs/
 .claude/
+*.old
