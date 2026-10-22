@@ -20,8 +20,17 @@ if [[ -z "${ADMIN_TOKEN}" ]]; then
 fi
 
 say "Deploying OWL to ${OPENSHELL_NAMESPACE}"
+# --force-conflicts: this Helm defaults to server-side apply, which records a
+# field manager per field. A `oc patch`/`oc rollout restart` run by hand
+# between deploys -- exactly what forcing a same-tag image to re-pull takes,
+# see the Containerfile note on imagePullPolicy -- leaves `kubectl-patch`
+# owning whatever it touched, and the next `helm upgrade` then refuses with
+# "Apply failed with 1 conflict" rather than just taking the field back.
+# Harmless when nothing has actually touched the chart's objects out of
+# band, which is the common case.
 helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   --namespace "${OPENSHELL_NAMESPACE}" \
+  --force-conflicts \
   --set "keycloak.issuer=${ISSUER}" \
   --set "namespace=${OPENSHELL_NAMESPACE}" \
   --set "console.host=${CONSOLE_HOST}" \
