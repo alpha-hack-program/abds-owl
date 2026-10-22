@@ -557,12 +557,28 @@ function orderCard(p, what) {
    that computes a position changed, and the SSE feed redraws into whatever
    window the commander has left it in.
 
-   The window is kept SQUARE and clamped inside the world: square so
-   preserveAspectRatio letterboxes the map in a tall panel instead of
-   stretching it, clamped so no amount of dragging loses the area of
-   operations off an edge. */
+   The viewBox is kept the same SHAPE as the panel that holds it, so
+   `xMidYMid meet` never has anything to letterbox: a panel wider than it
+   is tall shows more than MAP_KM across, centred on the area of
+   operations, rather than margins of panel colour either side of a
+   square map. `aspect` is the panel's own width/height and is kept
+   current by the ResizeObserver in initMapControls -- a window resize
+   changes the panel's box before any mouse event gives the map a reason
+   to redraw, so polling for it on drag or zoom alone would leave the
+   grid stale until the next interaction. */
 const MAX_ZOOM = 12;
 const view = { x: 0, y: 0, w: VIEW };
+let aspect = 1;
+
+/* The world extent the viewBox currently spans. `view.w` is the extent
+   along whichever axis is NOT stretched by the panel's shape -- the one
+   that shows exactly MAP_KM at full zoom-out -- and the other axis is
+   derived from it, so the two always share one world-units-per-pixel
+   scale. Sharing a scale is what keeps grid squares square instead of
+   stretching them to fill a non-square panel. */
+function worldExtents() {
+  return aspect >= 1 ? { w: view.w * aspect, h: view.w } : { w: view.w, h: view.w / aspect };
+}
 
 /* Glyph sizes are quoted in screen pixels and divided by the zoom. A label
    that scaled with the viewBox would be magnified by exactly as much as the
@@ -575,15 +591,22 @@ const px = n => n * (view.w / VIEW);
 
 function clampView() {
   view.w = Math.min(VIEW, Math.max(VIEW / MAX_ZOOM, view.w));
-  view.x = Math.min(VIEW - view.w, Math.max(0, view.x));
-  view.y = Math.min(VIEW - view.w, Math.max(0, view.y));
+  const { w, h } = worldExtents();
+  // An axis that shows at least the whole AO has nothing useful to pan:
+  // centre it instead of letting drag/arrow keys push it off unevenly.
+  // An axis narrower than the AO (zoomed in) clamps to the AO's edges,
+  // as before.
+  view.x = w >= VIEW ? (VIEW - w) / 2 : Math.min(VIEW - w, Math.max(0, view.x));
+  view.y = h >= VIEW ? (VIEW - h) / 2 : Math.min(VIEW - h, Math.max(0, view.y));
 }
 
 function applyView() {
   clampView();
-  document.getElementById('map').setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.w}`);
+  const { w, h } = worldExtents();
+  document.getElementById('map').setAttribute('viewBox', `${view.x} ${view.y} ${w} ${h}`);
   document.getElementById('mapZoom').textContent = `${(VIEW / view.w).toFixed(1)}×`;
-  drawMap();   // glyph sizes are a function of the zoom, so this is not optional
+  drawMap();   // glyph sizes are a function of the zoom, and the grid now
+               // depends on the viewBox too, so this is not optional
 }
 
 /* Zoom about a fixed world point, so that point stays under the cursor:
@@ -596,14 +619,14 @@ function zoomAt(factor, wx, wy) {
   view.y = wy - (wy - view.y) * k;
   applyView();
 }
-const zoomBy = factor => zoomAt(factor, view.x + view.w / 2, view.y + view.w / 2);
+const zoomBy = factor => {
+  const { w, h } = worldExtents();
+  zoomAt(factor, view.x + w / 2, view.y + h / 2);
+};
 function resetView() { view.x = 0; view.y = 0; view.w = VIEW; applyView(); }
 
-/* Client pixels -> world units. getScreenCTM already accounts for the
-   letterboxing preserveAspectRatio introduces; arithmetic on
-   getBoundingClientRect does not, and is wrong by the letterbox margin
-   whenever the panel is not square -- which, filling a screen's height, it
-   never is. */
+/* Client pixels -> world units via the actual on-screen transform, so it
+   stays correct through pan and zoom without duplicating that math here. */
 function toWorld(ev) {
   const m = document.getElementById('map').getScreenCTM();
   return m ? new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse()) : null;
@@ -611,6 +634,17 @@ function toWorld(ev) {
 
 function initMapControls() {
   const el = document.getElementById('map');
+  // The element's rendered box changes with the window, the side panel's
+  // content, and the 980px layout breakpoint -- all of which are a CSS
+  // reflow this script is never told about directly. Watching the box
+  // itself, rather than `window`'s resize event, catches all three.
+  new ResizeObserver(entries => {
+    const { width, height } = entries[0].contentRect;
+    if (width > 0 && height > 0) {
+      aspect = width / height;
+      applyView();
+    }
+  }).observe(el);
   el.addEventListener('wheel', ev => {
     // passive:false, or preventDefault is ignored. A trackpad pinch on
     // macOS arrives here as a wheel with ctrlKey and a much smaller delta,
@@ -665,19 +699,27 @@ function initMapControls() {
 function drawMap() {
   const p = [];
   /* The ground itself, as a rect in world units rather than as a
-     background on the <svg>.
-
-     The element is `width:100%` in a flex column, so it is only square
-     when the window happens to be: everywhere else `xMidYMid meet`
-     letterboxes the 400x400 viewBox inside it. With the dark fill on
-     the element, those bands were dark too, and the grid stopping
-     partway across them read as a grid that does not cover the map.
-     Now what is dark IS the map, and the bands are panel. */
-  p.push(`<rect x="0" y="0" width="${VIEW}" height="${VIEW}" fill="#0d1117"/>`);
-  // Grid every 2 km, matching the A-T / 1-20 labels the tools report.
-  for (let k = 0; k <= MAP_KM; k += 2) {
-    p.push(`<line x1="${x(k)}" y1="0" x2="${x(k)}" y2="${VIEW}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
-    p.push(`<line x1="0" y1="${y(k)}" x2="${VIEW}" y2="${y(k)}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
+     background on the <svg>, sized to the viewBox actually showing --
+     not the fixed 400x400 AO -- because worldExtents() now grows
+     whichever axis the panel is wider or taller than square on. Sizing
+     this to the AO alone would leave that extra margin unpainted panel
+     colour, which is the "grid does not cover the map" bug this
+     replaces. */
+  const { w: worldW, h: worldH } = worldExtents();
+  const left = view.x, right = view.x + worldW, top = view.y, bottom = view.y + worldH;
+  p.push(`<rect x="${left}" y="${top}" width="${worldW}" height="${worldH}" fill="#0d1117"/>`);
+  // Grid every 2 km, matching the A-T / 1-20 labels the tools report, run
+  // across whatever the viewBox currently shows rather than stopping at
+  // the AO's own 0..MAP_KM: see the rect above for why.
+  const kMinX = Math.floor((left * MAP_KM / VIEW) / 2) * 2 - 2;
+  const kMaxX = Math.ceil((right * MAP_KM / VIEW) / 2) * 2 + 2;
+  for (let k = kMinX; k <= kMaxX; k += 2) {
+    p.push(`<line x1="${x(k)}" y1="${top}" x2="${x(k)}" y2="${bottom}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
+  }
+  const kMinY = Math.floor(((VIEW - bottom) * MAP_KM / VIEW) / 2) * 2 - 2;
+  const kMaxY = Math.ceil(((VIEW - top) * MAP_KM / VIEW) / 2) * 2 + 2;
+  for (let k = kMinY; k <= kMaxY; k += 2) {
+    p.push(`<line x1="${left}" y1="${y(k)}" x2="${right}" y2="${y(k)}" stroke="#1b2430" stroke-width="${px(0.5)}"/>`);
   }
   if (graphics) {
     const g = graphics;
