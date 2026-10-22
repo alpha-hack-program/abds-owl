@@ -966,6 +966,17 @@ function subscribe() {
     const d = JSON.parse(ev.data);
     lastTickAt = Date.now();
     feedTrouble = null;
+    // scripts/clock.sh reset moves the clock BACKWARD, to H-hour. Tracks
+    // and alerts below only ever grow via .set() -- nothing ever removes
+    // an entry -- so without this, a reset leaves every pre-reset track
+    // and alert on screen until something re-executes this whole script.
+    // A browser tab gets that for free on a reload; a desktop app window
+    // that has been open the whole time never does, which is why the two
+    // hosts were seen to disagree after a reset.
+    if (scenarioNow && d.now < scenarioNow) {
+      tracks.clear();
+      alerts.clear();
+    }
     scenarioNow = d.now;
     document.getElementById('clock').textContent = d.now;
     // The full track payload arrives once, when the track first appears, and
