@@ -25,6 +25,7 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   --set "keycloak.issuer=${ISSUER}" \
   --set "namespace=${OPENSHELL_NAMESPACE}" \
   --set "console.host=${CONSOLE_HOST}" \
+  --set "sightingConsole.host=${SIGHTING_CONSOLE_HOST}" \
   --set "scenarioPlayer.adminToken=${ADMIN_TOKEN}" \
   ${OWL_IMAGE_REGISTRY:+--set "image.registry=${OWL_IMAGE_REGISTRY}"} \
   ${OWL_IMAGE_REPOSITORY:+--set "image.repository=${OWL_IMAGE_REPOSITORY}"} \
@@ -32,7 +33,6 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   ${OWL_INGEST:+--set "scenarioPlayer.ingest=${OWL_INGEST}"} \
   ${OWL_INGEST:+--set "sensorFeed.enabled=$([[ "${OWL_INGEST}" == mqtt ]] && echo true || echo false)"} \
   ${OWL_SIGHTING_CONSOLE_ENABLED:+--set "sightingConsole.enabled=${OWL_SIGHTING_CONSOLE_ENABLED}"} \
-  ${OWL_SIGHTING_CONSOLE_ENABLED:+--set "sightingConsole.host=${SIGHTING_CONSOLE_HOST}"} \
   ${MCP_GATEWAY_ENABLED:+--set "mcpGateway.enabled=${MCP_GATEWAY_ENABLED}"} \
   ${MCP_GATEWAY_REG_NAMESPACE:+--set "mcpGateway.registrationNamespace=${MCP_GATEWAY_REG_NAMESPACE}"} \
   --wait --timeout 5m
@@ -77,7 +77,7 @@ printf '    sign in as bruno/bruno, celia/celia or diego/diego\n'
 if [[ "${OWL_INGEST:-seed}" == "mqtt" ]]; then
   say "Sensor reports arrive over MQTT (owl-mosquitto, no Route). See docs/MQTT.md."
 fi
-if [[ "${OWL_SIGHTING_CONSOLE_ENABLED:-false}" == "true" ]]; then
+if [[ "${OWL_SIGHTING_CONSOLE_ENABLED:-true}" == "true" ]]; then
   if [[ "${OWL_INGEST:-seed}" != "mqtt" ]]; then
     warn "Sighting console is on but OWL_INGEST is not mqtt; sightings will sit in the inbox, unadmitted."
   fi

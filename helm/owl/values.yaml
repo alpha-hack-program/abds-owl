@@ -141,11 +141,14 @@ sensorFeed:
 # an operator-chosen position, by clicking a map -- for a live demo, rather
 # than running a script or memorising an event id.
 #
-# Only meaningful with `sensorFeed.enabled: true` and `scenarioPlayer.ingest:
-# mqtt`: a sighting is published to the same broker `owl-sensor-gen` uses,
-# and only `admit_due` (the `mqtt` ingest path) ever reads the inbox it
-# lands in. Under `seed` ingest a sighting would publish and then sit there,
-# never admitted.
+# On by default, like the console: deploying OWL should mean a presenter can
+# open it, with no extra step to remember. It is only functionally useful
+# with `sensorFeed.enabled: true` and `scenarioPlayer.ingest: mqtt` — a
+# sighting is published to the same broker `owl-sensor-gen` uses, and only
+# `admit_due` (the `mqtt` ingest path) ever reads the inbox it lands in.
+# Under `seed` ingest (still the default) a sighting publishes and then sits
+# there, never admitted; scripts/04-deploy-owl.sh warns about exactly that
+# rather than hiding it.
 #
 # The ONE new externally-reachable thing this capability adds: a Route, so a
 # presenter can open it. The broker itself gets no Route either way -- this
@@ -153,9 +156,9 @@ sensorFeed:
 # MCP proxying, holding the one real MQTT connection on the operator's
 # behalf. See docs/MQTT.md.
 sightingConsole:
-  enabled: false
+  enabled: true
   port: 8071
-  # Set by scripts/02-deploy-owl.sh from the cluster's apps domain.
+  # Set by scripts/04-deploy-owl.sh from the cluster's apps domain.
   host: ""
   resources:
     requests: { cpu: 25m, memory: 32Mi }
