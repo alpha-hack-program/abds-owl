@@ -1282,6 +1282,15 @@ The acceptance claim — `OWL_INGEST=mqtt` produces the same picture as
 05:12Z, 05:33Z and 06:00Z, comparing full records. That is a test, not a
 cluster run.
 
+**On-demand sightings, also local only.** `owl-sighting-console` (the
+fourth MQTT publisher, a page an operator clicks a position on) and the
+`on_demand_events` seed section are new, unit-tested against
+`Store::memory()`, and have never run against a real Mosquitto, a real
+`owl-scenario-player`, or a cluster at all. The chart renders and lints;
+`owl-sighting-console` is in `scripts/build-images.sh` and the Containerfile
+— `packaging.rs` now enforces both — but has never been built as an image.
+See [`docs/MQTT.md`](docs/MQTT.md)'s "On-demand sightings" section.
+
 ---
 
 ## What to do first, in order

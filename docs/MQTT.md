@@ -220,6 +220,7 @@ A test fails if the checked-in copy and the seed disagree.
 | generator loop | done |
 | Mosquitto + both Deployments in `helm/owl` | done, **never run on a cluster** |
 | acceptance: `mqtt` reproduces the seed picture | done, as a test |
+| on-demand sightings: seed section, `owl-sighting-console`, Helm | done, **never run on a cluster** |
 
 Proven locally against a real Mosquitto: the player subscribed, the
 generator published E1 only while paused at 05:12Z, `set 05:33Z` admitted
@@ -229,6 +230,63 @@ E2–E8, winding back to 05:18Z withdrew E3–E8, `reset` bumped `run_id` to
 Not yet proven: any of it on a cluster, and `Store::Pg` — the inbox and
 the run counter have only ever run against `Store::memory()`. See
 [`UNVERIFIED.md`](../UNVERIFIED.md).
+
+## On-demand sightings
+
+A fourth piece, alongside the broker, the script and the generator: a small
+console an operator opens during a live demo to trigger one of a handful of
+pre-authored vehicles at a position they choose on the map, instead of
+running a script or memorising an event id.
+
+It changes neither lane above. `on_demand_events` is a third seed section,
+separate from `sensor_events` and `switch_data`: `ingest::script(seed)`
+never reads it, so a clock-paced `owl-sensor-gen run` never fires any of it
+on its own. Each entry pairs an authored `SensorEvent` with a `TrackSeed` the
+same way `switch_data.flank` pairs E9 with T-104 — sensor, intelligence
+discipline, classification and track composition are all authored and not
+operator-editable. The one thing an operator chooses is *where* a known
+vehicle is sighted, never *what* it is: the id still has to be in the seed,
+the same invariant Lane B already enforces and this feature does not relax.
+That is **Correlation stays authored**, unchanged — see "Decisions worth
+recording" above.
+
+`owl-sighting-console` is a fourth MQTT publisher, next to `owl-sensor-gen`
+and the player's own subscriber: the same broker, the same wire format
+(`ingest::SensorMessage`), the same `topic_for`. It serves a page that lists
+the available vehicles, draws the same 40 km map `owl-console` does, and
+lets an operator click a position, confirm, and send — which publishes the
+chosen vehicle's authored event with only `t` (the scenario clock's current
+time, read from `/state`, the same way `owl-sensor-gen` reads it) and `pos`
+overridden.
+
+Admission needed one small, bounded extension — not Lane C, which stays out
+of scope entirely. A sighting's track has no authored release time to
+schedule against: it exists only from the moment an operator sends it, so
+`admit_due` admits and withdraws an on-demand vehicle's paired track in
+lockstep with its one report, rather than `player::release` scheduling it
+against a fixed scenario time the way it schedules T-104. And because a
+report's position had always been identical between the seed and the wire
+until now — the baseline script *is* the seed — nothing had ever needed to
+carry it through admission. Now `admit_due` and `player::release` both carry
+a report's `pos` in the record body, and `World::load` takes a position from
+the body when one is there, falling back to the seed's otherwise — the same
+pattern `released_text` already uses for the `injection` switch. Every other
+field still comes from the seed untouched, and a sighting's track
+dead-reckons at `speed_kmh: 0.0`, authored, so it never drifts from wherever
+the operator put it.
+
+The console is a trusted in-cluster relay, the same architecture
+`crates/owl-console` already uses for MCP calls: the browser speaks plain
+HTTP to it, and it alone holds the real MQTT connection to
+`owl-mosquitto`'s Service — same as `owl-sensor-gen`. The broker's own
+exposure is unchanged: still no Route, still nothing outside the cluster can
+reach it. The one new externally-reachable thing is the console's own Route,
+because a presenter has to be able to open it — same as `owl-console`'s, and
+off by default (`sightingConsole.enabled: false`).
+
+Only meaningful under `OWL_INGEST=mqtt`: a sighting's event sits in the
+inbox until something runs `admit_due` over it, and `release_due` (the
+`seed` path) never does.
 
 ## Lane C, when it comes
 

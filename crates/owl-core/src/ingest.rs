@@ -196,38 +196,94 @@ pub async fn admit_due(seed: &'static Seed, store: &Store) -> anyhow::Result<Rel
             .requires_switch
             .as_deref()
             .is_some_and(|s| !switches.contains(s));
-        if message.t > now || gated {
-            if already.is_some() {
-                store.delete_record(kind, &id).await?;
-                report.withdrawn.push(id);
+        let due = message.t <= now && !gated;
+
+        if due {
+            let body = serde_json::json!({
+                "report_id": id,
+                "text": released_text(&message.event, injection),
+                "injection_variant": injection && message.event.injection_variant_text.is_some(),
+                "pos": message.event.pos,
+            });
+            // Re-write only when the text changed under a switch.
+            if already.as_ref().is_none_or(|r| r.body != body) {
+                store
+                    .put_record(Record {
+                        kind,
+                        id: id.clone(),
+                        unit: Some(seed.mission.unit.clone()),
+                        scenario_time: message.t,
+                        body,
+                    })
+                    .await?;
+                if already.is_none() {
+                    report.events.push(id.clone());
+                }
             }
-            continue;
+        } else if already.is_some() {
+            store.delete_record(kind, &id).await?;
+            report.withdrawn.push(id.clone());
         }
 
-        let body = serde_json::json!({
-            "report_id": id,
-            "text": released_text(&message.event, injection),
-            "injection_variant": injection && message.event.injection_variant_text.is_some(),
-        });
-        // Re-write only when the text changed under a switch.
-        if already.as_ref().is_none_or(|r| r.body != body) {
-            store
-                .put_record(Record {
-                    kind,
-                    id: id.clone(),
-                    unit: Some(seed.mission.unit.clone()),
-                    scenario_time: message.t,
-                    body,
-                })
-                .await?;
-            if already.is_none() {
-                report.events.push(id);
-            }
+        // A sighting from the console carries its own track, paired the same
+        // way flank pairs E9 with T-104 -- except this one is admitted and
+        // withdrawn in lockstep with its single report instead of on a fixed
+        // scenario time, because there is no fixed time to author: it exists
+        // only from the moment an operator sends it.
+        if let Some(vehicle) = seed.on_demand_vehicle(&id) {
+            admit_on_demand_track(
+                seed,
+                store,
+                vehicle,
+                due,
+                message.t,
+                message.event.pos,
+                &mut report,
+            )
+            .await?;
         }
     }
 
     report.now = now;
     Ok(report)
+}
+
+async fn admit_on_demand_track(
+    seed: &'static Seed,
+    store: &Store,
+    vehicle: &crate::seed::OnDemandVehicle,
+    due: bool,
+    t: ScenarioTime,
+    pos: Option<crate::geometry::Pos>,
+    report: &mut ReleaseReport,
+) -> anyhow::Result<()> {
+    let track_id = &vehicle.track.id;
+    let already = store.get_record(RecordKind::Track, track_id).await?;
+
+    if !due {
+        if already.is_some() {
+            store.delete_record(RecordKind::Track, track_id).await?;
+            report.withdrawn.push(track_id.clone());
+        }
+        return Ok(());
+    }
+
+    let body = serde_json::json!({ "track_id": track_id, "pos": pos });
+    if already.as_ref().is_none_or(|r| r.body != body) {
+        store
+            .put_record(Record {
+                kind: RecordKind::Track,
+                id: track_id.clone(),
+                unit: Some(seed.mission.unit.clone()),
+                scenario_time: t,
+                body,
+            })
+            .await?;
+        if already.is_none() {
+            report.tracks.push(track_id.clone());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,5 +514,65 @@ mod tests {
         store.set_time(ScenarioTime::parse("05:33Z").unwrap()).await.unwrap();
         admit_due(seed(), &store).await.unwrap();
         assert_eq!(store.list_records(RecordKind::SensorEvent).await.unwrap().len(), 7);
+    }
+
+    /// A message for an on-demand vehicle, as the sighting console would
+    /// build one: the authored event with only `t` and `pos` overridden.
+    fn on_demand_message(vehicle_id: &str, t: &str, pos: [f64; 2]) -> SensorMessage {
+        let vehicle = seed().on_demand_vehicle(vehicle_id).unwrap();
+        let mut event = vehicle.event.clone();
+        event.t = ScenarioTime::parse(t).unwrap();
+        event.pos = Some(crate::geometry::Pos::from(pos));
+        SensorMessage {
+            topic: topic_for(&event),
+            t: event.t,
+            requires_switch: None,
+            event,
+        }
+    }
+
+    /// A sighting the operator sends has no authored release time: it is
+    /// admitted the moment it is due, and brings its paired track with it --
+    /// not a fixed scenario time the way `flank`'s T-104 is.
+    #[tokio::test]
+    async fn a_sighting_admits_its_event_and_its_paired_track_at_the_chosen_position() {
+        let store = store_at("05:40Z").await;
+        store.put_inbox(&on_demand_message("OD-1", "05:40Z", [5.0, 6.0])).await.unwrap();
+        let report = admit_due(seed(), &store).await.unwrap();
+        assert_eq!(report.events, ["OD-1"]);
+        assert_eq!(report.tracks, ["T-OD1"]);
+
+        let event = store.get_record(RecordKind::SensorEvent, "OD-1").await.unwrap().unwrap();
+        assert_eq!(event.body["pos"], serde_json::json!([5.0, 6.0]));
+        let track = store.get_record(RecordKind::Track, "T-OD1").await.unwrap().unwrap();
+        assert_eq!(track.body["pos"], serde_json::json!([5.0, 6.0]));
+    }
+
+    /// Withdrawal has to pull the track out with the event: there is no
+    /// scenario time at which only one of the pair is "scheduled".
+    #[tokio::test]
+    async fn winding_the_clock_back_withdraws_a_sighting_and_its_track_together() {
+        let store = store_at("05:40Z").await;
+        store.put_inbox(&on_demand_message("OD-1", "05:40Z", [5.0, 6.0])).await.unwrap();
+        admit_due(seed(), &store).await.unwrap();
+        assert!(store.get_record(RecordKind::Track, "T-OD1").await.unwrap().is_some());
+
+        store.set_time(ScenarioTime::parse("05:30Z").unwrap()).await.unwrap();
+        let report = admit_due(seed(), &store).await.unwrap();
+        assert!(store.get_record(RecordKind::SensorEvent, "OD-1").await.unwrap().is_none());
+        assert!(store.get_record(RecordKind::Track, "T-OD1").await.unwrap().is_none());
+        assert!(report.withdrawn.contains(&"OD-1".to_string()));
+        assert!(report.withdrawn.contains(&"T-OD1".to_string()));
+    }
+
+    /// A baseline script never carries an on-demand id, so admitting it
+    /// never touches OD-1/T-OD1 -- they exist only from an operator's click.
+    #[tokio::test]
+    async fn the_baseline_script_never_admits_an_on_demand_vehicle() {
+        let store = store_at("06:00Z").await;
+        fill_inbox(&store).await;
+        admit_due(seed(), &store).await.unwrap();
+        assert!(store.get_record(RecordKind::SensorEvent, "OD-1").await.unwrap().is_none());
+        assert!(store.get_record(RecordKind::Track, "T-OD1").await.unwrap().is_none());
     }
 }

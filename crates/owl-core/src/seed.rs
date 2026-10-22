@@ -41,6 +41,11 @@ pub struct Seed {
     pub unit_hierarchy: Vec<UnitNode>,
     pub enemy_coas: Vec<EnemyCoa>,
     pub switch_data: SwitchData,
+    /// Vehicles an operator can sight on demand, from the sighting console.
+    /// Separate from `sensor_events`/`switch_data` and never scripted by
+    /// [`crate::ingest::script`]: these only ever reach the feed through an
+    /// operator's click, never the clock. See `docs/MQTT.md`.
+    pub on_demand_events: OnDemandEvents,
 }
 
 impl Seed {
@@ -61,6 +66,7 @@ impl Seed {
         self.fused_tracks
             .iter()
             .chain(self.switch_data.flank.tracks.iter())
+            .chain(self.on_demand_events.vehicles.iter().map(|v| &v.track))
             .find(|t| t.id == id)
     }
 
@@ -68,7 +74,16 @@ impl Seed {
         self.sensor_events
             .iter()
             .chain(self.switch_data.flank.events.iter())
+            .chain(self.on_demand_events.vehicles.iter().map(|v| &v.event))
             .find(|e| e.id == id)
+    }
+
+    /// The on-demand vehicle, if any, whose authored sensor report is `event_id`.
+    pub fn on_demand_vehicle(&self, event_id: &str) -> Option<&OnDemandVehicle> {
+        self.on_demand_events
+            .vehicles
+            .iter()
+            .find(|v| v.event.id == event_id)
     }
 
     pub fn hva(&self, id: &str) -> Option<&Hva> {
@@ -555,6 +570,32 @@ pub struct FlankSwitch {
 pub struct SlowApprovalSwitch {
     pub description: String,
     pub approve_at: ScenarioTime,
+}
+
+/// Vehicles the sighting console can trigger: known to the seed, never
+/// invented at runtime. An operator picks *where* one is sighted; the
+/// sensor, classification and track composition are authored here and are
+/// not operator-editable. See `docs/MQTT.md`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnDemandEvents {
+    pub vehicles: Vec<OnDemandVehicle>,
+}
+
+/// One vehicle the sighting console can report, paired event and track the
+/// same way `switch_data.flank` pairs E9 with T-104.
+///
+/// `event.t`, `event.pos`, and `track.as_of` are placeholders: the sighting
+/// console always overrides `t`/`pos` with the operator's chosen position
+/// and the scenario clock's current time when it publishes, and
+/// [`crate::world::World::load`] takes a track's `as_of` from its record's
+/// `scenario_time` rather than this field. `track.speed_kmh` is authored as
+/// `0.0` so a sighting that is never updated again does not drift from
+/// wherever the operator placed it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnDemandVehicle {
+    pub label: String,
+    pub event: SensorEvent,
+    pub track: TrackSeed,
 }
 
 /// The six demo switches, in the order the README walks them.

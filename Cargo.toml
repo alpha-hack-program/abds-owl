@@ -19,6 +19,7 @@ members = [
     "crates/owl-sentinel-runner",
     "crates/owl-session-auditor",
     "crates/owl-console",
+    "crates/owl-sighting-console",
     "crates/owl-env",
 ]
 

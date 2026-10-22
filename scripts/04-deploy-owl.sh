@@ -7,6 +7,7 @@ require_env KEYCLOAK_HOST
 APPS="$(apps_domain)"
 ISSUER="https://${KEYCLOAK_HOST}/realms/${KEYCLOAK_REALM}"
 CONSOLE_HOST="${OWL_CONSOLE_HOST:-owl-console-${OPENSHELL_NAMESPACE}.${APPS}}"
+SIGHTING_CONSOLE_HOST="${OWL_SIGHTING_CONSOLE_HOST:-owl-sighting-console-${OPENSHELL_NAMESPACE}.${APPS}}"
 
 # One admin token per deployment, generated rather than taken from the chart
 # default. It never leaves the cluster: scripts reach the player with
@@ -30,6 +31,8 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   ${OWL_IMAGE_TAG:+--set "image.tag=${OWL_IMAGE_TAG}"} \
   ${OWL_INGEST:+--set "scenarioPlayer.ingest=${OWL_INGEST}"} \
   ${OWL_INGEST:+--set "sensorFeed.enabled=$([[ "${OWL_INGEST}" == mqtt ]] && echo true || echo false)"} \
+  ${OWL_SIGHTING_CONSOLE_ENABLED:+--set "sightingConsole.enabled=${OWL_SIGHTING_CONSOLE_ENABLED}"} \
+  ${OWL_SIGHTING_CONSOLE_ENABLED:+--set "sightingConsole.host=${SIGHTING_CONSOLE_HOST}"} \
   ${MCP_GATEWAY_ENABLED:+--set "mcpGateway.enabled=${MCP_GATEWAY_ENABLED}"} \
   ${MCP_GATEWAY_REG_NAMESPACE:+--set "mcpGateway.registrationNamespace=${MCP_GATEWAY_REG_NAMESPACE}"} \
   --wait --timeout 5m
@@ -73,6 +76,12 @@ say "Console: https://${CONSOLE_HOST}"
 printf '    sign in as bruno/bruno, celia/celia or diego/diego\n'
 if [[ "${OWL_INGEST:-seed}" == "mqtt" ]]; then
   say "Sensor reports arrive over MQTT (owl-mosquitto, no Route). See docs/MQTT.md."
+fi
+if [[ "${OWL_SIGHTING_CONSOLE_ENABLED:-false}" == "true" ]]; then
+  if [[ "${OWL_INGEST:-seed}" != "mqtt" ]]; then
+    warn "Sighting console is on but OWL_INGEST is not mqtt; sightings will sit in the inbox, unadmitted."
+  fi
+  say "Sighting console: https://${SIGHTING_CONSOLE_HOST}"
 fi
 say "The scenario clock starts PAUSED at 05:12Z. Begin with: scripts/clock.sh start"
 say "Next: scripts/05-onboard-human.sh amaya"

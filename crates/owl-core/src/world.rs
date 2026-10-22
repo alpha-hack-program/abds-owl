@@ -150,6 +150,15 @@ impl BlueElement {
     }
 }
 
+/// A position carried in a record's body, if the body has one and it is not
+/// `null`. Every record kind that can carry a position uses the same `"pos"`
+/// key, written by [`crate::player::release`] and [`crate::ingest::admit_due`].
+fn body_pos(body: &serde_json::Value) -> Option<Pos> {
+    body.get("pos")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
 /// The scene as of one scenario instant.
 pub struct World {
     pub seed: &'static Seed,
@@ -174,7 +183,14 @@ impl World {
         let released_tracks = store.list_records(RecordKind::Track).await?;
 
         let to_event = |r: &Record| -> Option<Event> {
-            let s = seed.event(&r.id)?.clone();
+            let mut s = seed.event(&r.id)?.clone();
+            // Every field but position is authored and fixed by the seed; a
+            // sighting from the console is the one case where a report's
+            // position is chosen live rather than baked in, and it rides in
+            // the record body the same way the released `text` already does.
+            if let Some(pos) = body_pos(&r.body) {
+                s.pos = Some(pos);
+            }
             let released_text = r
                 .body
                 .get("text")
@@ -193,8 +209,16 @@ impl World {
         let released_ids: BTreeSet<&str> = events.iter().map(|e| e.id()).collect();
         let tracks = released_tracks
             .iter()
-            .filter_map(|r| seed.track_seed(&r.id))
-            .map(|t| {
+            .filter_map(|r| Some((r, seed.track_seed(&r.id)?.clone())))
+            .map(|(r, mut t)| {
+                if let Some(pos) = body_pos(&r.body) {
+                    t.pos = pos;
+                }
+                // `as_of` is always when the record was written, not a
+                // separately-tracked field -- for every baked track the two
+                // already coincide, and a sighting from the console has no
+                // other `as_of` to give it.
+                t.as_of = r.scenario_time;
                 let age_min = now.minutes_since(t.as_of).max(0.0);
                 Track {
                     predicted_pos: dead_reckon(t.pos, t.heading_deg, t.speed_kmh, age_min),
@@ -206,7 +230,7 @@ impl World {
                         .filter(|r| released_ids.contains(r.as_str()))
                         .cloned()
                         .collect(),
-                    seed: t.clone(),
+                    seed: t,
                 }
             })
             .collect();
@@ -404,6 +428,51 @@ mod tests {
         let all: Vec<_> = w.tracks.iter().collect();
         let p = w.enemy_power(&all);
         assert_eq!((p.nominal, p.range()), (51.0, [46.0, 56.0]));
+    }
+
+    /// A sighting from the console resolves exactly like any other track:
+    /// the operator's chosen position shows up on the event, the track, and
+    /// the predicted position, with everything else -- classification,
+    /// label, pid -- coming from the seed untouched.
+    #[tokio::test]
+    async fn a_console_sighting_resolves_like_any_other_track_at_its_chosen_position() {
+        use crate::ingest::{SensorMessage, admit_due, topic_for};
+        use crate::store::Store;
+
+        let store = Store::memory();
+        store.set_time(ScenarioTime::parse("05:40Z").unwrap()).await.unwrap();
+        let vehicle = seed().on_demand_vehicle("OD-1").unwrap();
+        let mut event = vehicle.event.clone();
+        event.t = ScenarioTime::parse("05:40Z").unwrap();
+        event.pos = Some(Pos::new(5.0, 6.0));
+        store
+            .put_inbox(&SensorMessage {
+                topic: topic_for(&event),
+                t: event.t,
+                requires_switch: None,
+                event,
+            })
+            .await
+            .unwrap();
+        admit_due(seed(), &store).await.unwrap();
+
+        let w = World::load(seed(), &store).await.unwrap();
+        let e = w.events.iter().find(|e| e.id() == "OD-1").unwrap();
+        assert_eq!(e.seed.pos, Some(Pos::new(5.0, 6.0)));
+        assert_eq!(e.seed.sensor, "UAS-KITE-2", "authored fields stay authored");
+
+        let t = w.track("T-OD1").unwrap();
+        assert_eq!(t.predicted_pos, Pos::new(5.0, 6.0));
+        assert_eq!(t.seed.label, "On-demand: scout vehicle");
+        assert_eq!(t.composition.count_of("B"), 1.0);
+        assert_eq!(t.age_min, 0.0);
+
+        // Close enough to AREA A and carrying no armour of its own: CCIR-1
+        // does not fire for a single Class B vehicle, exactly as it would
+        // not for any other lone, under-threshold track.
+        let area = w.area_for_unit("TF-1").unwrap();
+        let facts: Vec<_> = w.tracks.iter().map(crate::ccir::TrackFacts::from).collect();
+        assert!(crate::ccir::ccir_1(w.seed, &facts, area).is_none());
     }
 
     #[tokio::test]

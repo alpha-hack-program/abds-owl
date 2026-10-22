@@ -1472,6 +1472,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "owl-sighting-console"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "owl-core",
+ "reqwest",
+ "rumqttc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

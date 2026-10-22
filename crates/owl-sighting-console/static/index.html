@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABDS OWL — Sighting console</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #0d1117; color: #e6edf3; margin: 0;
+    display: flex; flex-direction: column; min-height: 100vh;
+  }
+  header { padding: 0.75rem 1rem; border-bottom: 1px solid #30363d; }
+  header h1 { font-size: 1.1rem; margin: 0 0 0.2rem; }
+  header p { margin: 0; color: #8b949e; font-size: 0.85rem; }
+  main { display: flex; flex: 1; min-height: 0; }
+  #mapWrap { flex: 1; padding: 1rem; }
+  svg { width: 100%; height: auto; display: block; background: #161b22; border-radius: 6px; cursor: crosshair; }
+  .grid-line { stroke: #21262d; stroke-width: 1; }
+  .area-a { fill: rgba(88, 166, 255, 0.08); stroke: #58a6ff; stroke-width: 1.5; }
+  .river { stroke: #1f6feb; stroke-width: 2; fill: none; }
+  .pin-default { fill: none; stroke: #8b949e; stroke-width: 1.5; stroke-dasharray: 3 2; }
+  .pin-chosen { fill: #f0883e; stroke: #0d1117; stroke-width: 1.5; }
+  #panel {
+    width: 320px; padding: 1rem; border-left: 1px solid #30363d;
+    display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
+  }
+  label { display: block; font-size: 0.8rem; color: #8b949e; margin-bottom: 0.3rem; }
+  select, button {
+    width: 100%; padding: 0.5rem; border-radius: 6px; border: 1px solid #30363d;
+    background: #21262d; color: #e6edf3; font-size: 0.95rem;
+  }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #sendBtn { background: #238636; border-color: #2ea043; font-weight: 600; }
+  #sendBtn:disabled { background: #21262d; border-color: #30363d; }
+  .readout { font-size: 0.85rem; background: #161b22; border-radius: 6px; padding: 0.6rem 0.7rem; }
+  .readout div { margin: 0.15rem 0; }
+  #out { font-size: 0.85rem; white-space: pre-wrap; }
+  #out.ok { color: #3fb950; }
+  #out.err { color: #f85149; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ABDS OWL — Sighting console</h1>
+  <p>Pick a vehicle, click where it was sighted, confirm, send. Sensor, classification and power are authored and never editable here — only the position is yours to choose.</p>
+</header>
+<main>
+  <div id="mapWrap">
+    <svg id="map" viewBox="0 0 400 400" role="img"
+         aria-label="Tactical map of AREA A. Click to choose where the selected vehicle was sighted."></svg>
+  </div>
+  <div id="panel">
+    <div>
+      <label for="vehicle">Vehicle (pre-authored)</label>
+      <select id="vehicle"></select>
+    </div>
+    <div class="readout" id="readout">Click the map to choose a position.</div>
+    <div>
+      <button id="sendBtn" disabled>Send sighting</button>
+    </div>
+    <div id="out"></div>
+  </div>
+</main>
+<script>
+const VIEW = 400;
+let MAP_KM = 40, GRID_CELL_KM = 2;
+const x = km => km * (VIEW / MAP_KM);
+const y = km => VIEW - km * (VIEW / MAP_KM);
+const kmX = px => px * (MAP_KM / VIEW);
+const kmY = px => (VIEW - px) * (MAP_KM / VIEW);
+const grid = (kx, ky) => {
+  const col = Math.min(19, Math.max(0, Math.floor(kx / GRID_CELL_KM)));
+  const row = Math.min(19, Math.max(0, Math.floor(ky / GRID_CELL_KM))) + 1;
+  return `${String.fromCharCode(65 + col)}-${row}`;
+};
+
+let vehicles = [];
+let selected = null;
+let chosenPos = null;
+
+function drawGrid(svg) {
+  for (let k = 0; k <= MAP_KM; k += GRID_CELL_KM) {
+    const v1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    v1.setAttribute('x1', x(k)); v1.setAttribute('x2', x(k));
+    v1.setAttribute('y1', y(0)); v1.setAttribute('y2', y(MAP_KM));
+    v1.setAttribute('class', 'grid-line');
+    svg.appendChild(v1);
+    const h1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    h1.setAttribute('x1', x(0)); h1.setAttribute('x2', x(MAP_KM));
+    h1.setAttribute('y1', y(k)); h1.setAttribute('y2', y(k));
+    h1.setAttribute('class', 'grid-line');
+    svg.appendChild(h1);
+  }
+}
+
+function drawPolyline(svg, pts, cls, closed) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', closed ? 'polygon' : 'polyline');
+  el.setAttribute('points', pts.map(([kx, ky]) => `${x(kx)},${y(ky)}`).join(' '));
+  el.setAttribute('class', cls);
+  svg.appendChild(el);
+}
+
+function drawPin(svg, kx, ky, cls, r) {
+  const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  c.setAttribute('cx', x(kx)); c.setAttribute('cy', y(ky)); c.setAttribute('r', r ?? 6);
+  c.setAttribute('class', cls);
+  svg.appendChild(c);
+}
+
+function render() {
+  const svg = document.getElementById('map');
+  svg.innerHTML = '';
+  drawGrid(svg);
+  if (window.__mapInfo) {
+    drawPolyline(svg, window.__mapInfo.area_a, 'area-a', true);
+    drawPolyline(svg, window.__mapInfo.river, 'river', false);
+  }
+  if (selected) {
+    drawPin(svg, selected.default_pos[0], selected.default_pos[1], 'pin-default');
+  }
+  if (chosenPos) {
+    drawPin(svg, chosenPos[0], chosenPos[1], 'pin-chosen');
+  }
+  updateReadout();
+}
+
+function updateReadout() {
+  const out = document.getElementById('readout');
+  const sendBtn = document.getElementById('sendBtn');
+  if (!selected) {
+    out.textContent = 'Pick a vehicle first.';
+    sendBtn.disabled = true;
+    return;
+  }
+  const pos = chosenPos ?? selected.default_pos;
+  const source = chosenPos ? 'operator-chosen' : 'default (click the map to override)';
+  out.innerHTML =
+    `<div><strong>${esc(selected.label)}</strong></div>` +
+    `<div>Position: ${pos[0].toFixed(1)}, ${pos[1].toFixed(1)} km (${grid(pos[0], pos[1])})</div>` +
+    `<div>${source}</div>`;
+  sendBtn.disabled = false;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+document.getElementById('map').addEventListener('click', ev => {
+  const svg = ev.currentTarget;
+  const rect = svg.getBoundingClientRect();
+  const px = (ev.clientX - rect.left) * (VIEW / rect.width);
+  const py = (ev.clientY - rect.top) * (VIEW / rect.height);
+  chosenPos = [
+    Math.max(0, Math.min(MAP_KM, kmX(px))),
+    Math.max(0, Math.min(MAP_KM, kmY(py))),
+  ];
+  render();
+});
+
+document.getElementById('vehicle').addEventListener('change', ev => {
+  selected = vehicles.find(v => v.id === ev.target.value) ?? null;
+  chosenPos = null;
+  render();
+});
+
+document.getElementById('sendBtn').addEventListener('click', async () => {
+  if (!selected) return;
+  const pos = chosenPos ?? selected.default_pos;
+  // A live demo button that fires on the first click is one misclick from
+  // sending a sighting nobody meant to send -- so this asks before it does.
+  const ok = confirm(
+    `Send sighting for "${selected.label}" at ${pos[0].toFixed(1)}, ${pos[1].toFixed(1)} km (${grid(pos[0], pos[1])})?`
+  );
+  if (!ok) return;
+
+  const out = document.getElementById('out');
+  out.className = '';
+  out.textContent = 'Sending…';
+  try {
+    const res = await fetch('/api/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicle_id: selected.id, pos }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      out.className = 'err';
+      out.textContent = `Failed: ${typeof body === 'string' ? body : (body?.message ?? res.statusText)}`;
+      return;
+    }
+    out.className = 'ok';
+    out.textContent = `Sent ${body.event_id} / ${body.track_id} at ${body.t}.`;
+  } catch (e) {
+    out.className = 'err';
+    out.textContent = `Failed: ${e}`;
+  }
+});
+
+async function boot() {
+  const [vehicleList, mapInfo] = await Promise.all([
+    fetch('/api/vehicles').then(r => r.json()),
+    fetch('/api/map').then(r => r.json()),
+  ]);
+  vehicles = vehicleList;
+  window.__mapInfo = mapInfo;
+  MAP_KM = mapInfo.size_km[0];
+
+  const select = document.getElementById('vehicle');
+  select.innerHTML = '<option value="">— choose —</option>' +
+    vehicles.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
+
+  render();
+}
+
+boot().catch(e => {
+  document.getElementById('out').className = 'err';
+  document.getElementById('out').textContent = `Could not load the console: ${e}`;
+});
+</script>
+</body>
+</html>

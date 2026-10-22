@@ -137,6 +137,30 @@ sensorFeed:
       requests: { cpu: 10m, memory: 16Mi }
       limits: { memory: 64Mi }
 
+# The sighting console: trigger a pre-authored on-demand vehicle sighting, at
+# an operator-chosen position, by clicking a map -- for a live demo, rather
+# than running a script or memorising an event id.
+#
+# Only meaningful with `sensorFeed.enabled: true` and `scenarioPlayer.ingest:
+# mqtt`: a sighting is published to the same broker `owl-sensor-gen` uses,
+# and only `admit_due` (the `mqtt` ingest path) ever reads the inbox it
+# lands in. Under `seed` ingest a sighting would publish and then sit there,
+# never admitted.
+#
+# The ONE new externally-reachable thing this capability adds: a Route, so a
+# presenter can open it. The broker itself gets no Route either way -- this
+# console is a trusted in-cluster relay, the same pattern as owl-console's
+# MCP proxying, holding the one real MQTT connection on the operator's
+# behalf. See docs/MQTT.md.
+sightingConsole:
+  enabled: false
+  port: 8071
+  # Set by scripts/02-deploy-owl.sh from the cluster's apps domain.
+  host: ""
+  resources:
+    requests: { cpu: 25m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
 console:
   enabled: true
   port: 8070

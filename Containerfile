@@ -1,11 +1,11 @@
-# One Containerfile, nine images.
+# One Containerfile, ten images.
 #
 # Every binary in the workspace shares the same build, so they cannot drift
 # apart in toolchain or base image:
 #
 #   podman build --build-arg BINARY=owl-mcp-fusion -t quay.io/.../owl-mcp-fusion:0.1.0 .
 #
-# scripts/build-images.sh builds all nine.
+# scripts/build-images.sh builds all ten.
 
 # ---------------------------------------------------------------- builder
 #
@@ -47,6 +47,7 @@ COPY crates/owl-scenario-player/Cargo.toml crates/owl-scenario-player/
 COPY crates/owl-sensor-gen/Cargo.toml crates/owl-sensor-gen/
 COPY crates/owl-sentinel-runner/Cargo.toml crates/owl-sentinel-runner/
 COPY crates/owl-console/Cargo.toml crates/owl-console/
+COPY crates/owl-sighting-console/Cargo.toml crates/owl-sighting-console/
 # Not built into any image, but both are workspace members, and cargo
 # refuses to load a workspace whose members are missing -- so `cargo fetch
 # --locked` below fails without them.

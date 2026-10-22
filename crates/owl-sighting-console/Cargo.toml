@@ -1,0 +1,19 @@
+[package]
+name = "owl-sighting-console"
+description = "ABDS OWL sighting console: trigger a pre-authored on-demand vehicle sighting, at an operator-chosen position, by clicking a map."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owl-core.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+rumqttc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

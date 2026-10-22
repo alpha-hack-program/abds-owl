@@ -907,5 +907,96 @@
     "ddil": {
       "description": "Operator removes mcp-fusion from SENTINEL's sandbox network policy; restore afterwards."
     }
+  },
+  "on_demand_events": {
+    "vehicles": [
+      {
+        "label": "Scout vehicle (Class B)",
+        "event": {
+          "id": "OD-1",
+          "t": "05:12Z",
+          "sensor": "UAS-KITE-2",
+          "int": "IMINT",
+          "pos": [20.0, 20.0],
+          "pos_err_km": 0.3,
+          "observation": {"B": 1},
+          "activity": "stationary",
+          "confidence": 0.6,
+          "releasability": "NATIONAL",
+          "compartment": null,
+          "store": "fusion"
+        },
+        "track": {
+          "id": "T-OD1",
+          "label": "On-demand: scout vehicle",
+          "classification": {"B": 1},
+          "associated_reports": ["OD-1"],
+          "pos": [20.0, 20.0],
+          "heading_deg": 0,
+          "speed_kmh": 0,
+          "pid": "PROBABLE_HOSTILE",
+          "pid_basis": "single on-demand IMINT sighting (OD-1)",
+          "as_of": "05:12Z"
+        }
+      },
+      {
+        "label": "Armoured element (Class M)",
+        "event": {
+          "id": "OD-2",
+          "t": "05:12Z",
+          "sensor": "GSR-1",
+          "int": "MASINT",
+          "pos": [24.0, 18.0],
+          "pos_err_km": 0.3,
+          "observation": {"vehicle_movers": 1},
+          "activity": "stationary",
+          "confidence": 0.55,
+          "releasability": "NATIONAL",
+          "compartment": null,
+          "store": "fusion"
+        },
+        "track": {
+          "id": "T-OD2",
+          "label": "On-demand: armoured element",
+          "classification": {"M": 1},
+          "associated_reports": ["OD-2"],
+          "pos": [24.0, 18.0],
+          "heading_deg": 0,
+          "speed_kmh": 0,
+          "pid": "PROBABLE_HOSTILE",
+          "pid_basis": "single on-demand MASINT sighting (OD-2)",
+          "as_of": "05:12Z"
+        }
+      },
+      {
+        "label": "Dismounted squad (Infantry)",
+        "event": {
+          "id": "OD-3",
+          "t": "05:12Z",
+          "sensor": "OP-NORTH",
+          "int": "IMINT",
+          "pos": [28.0, 24.0],
+          "pos_err_km": 0.2,
+          "observation": {"INF": 10},
+          "activity": "stationary",
+          "confidence": 0.6,
+          "releasability": "NATIONAL",
+          "compartment": null,
+          "store": "fusion"
+        },
+        "track": {
+          "id": "T-OD3",
+          "label": "On-demand: dismounted squad",
+          "classification": {"INF": 10},
+          "associated_reports": ["OD-3"],
+          "pos": [28.0, 24.0],
+          "heading_deg": 0,
+          "speed_kmh": 0,
+          "pid": "PROBABLE_HOSTILE",
+          "pid_basis": "single on-demand IMINT sighting (OD-3)",
+          "as_of": "05:12Z"
+        }
+      }
+    ]
   }
 }
