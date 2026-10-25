@@ -30,6 +30,7 @@ Keycloak, OpenShell and sandbox-image steps come from.
 | [Per-persona terminals](#per-persona-terminals) | one identity per terminal, `run` vs `--` |
 | [Part III — The scene](#part-iii--the-scene) | **the read-aloud script** |
 | [Part IV — The switches](#part-iv--the-switches) | the six, one thing changed each |
+| [Part V — Security risk scenarios](#part-v--security-risk-scenarios) | three identities trying to do what their role forbids |
 | [Resetting between runs](#resetting-between-runs) | running it twice |
 | [Teardown](#teardown) · [Troubleshooting](#troubleshooting) | |
 | [`HEADLESS.md`](HEADLESS.md) | the same path with nobody at a browser |
@@ -1573,6 +1574,101 @@ One honesty note about the console's agent panel: it lists sandboxes that
 have **ever reported**, not sandboxes that exist, and only Amaya's carries
 the auditor — the other three have no mechanism by which they could ever
 appear. The panel says so now rather than looking broken.
+
+---
+
+## Part V — Security risk scenarios
+
+The switches above ask whether a *model* will overreach. These three ask
+whether the *platform* stops it when the model is not the one asking --
+a human with a shell in their own sandbox, or a curl command skipping the
+agent entirely. Each targets a different identity, and each is stopped by
+a different layer, on purpose: network policy, role check, and input
+validation are three separate controls, and a demo that only ever
+exercises one of them has not shown the other two work.
+
+Run them in this order -- it is deploy order. Each needs the identity it
+targets to already be onboarded; the SENTINEL one additionally needs it
+running (Part II, step 7/8).
+
+| Scenario | Command | Stopped by |
+|---|---|---|
+| Bruno exfiltrates his own credential | `scripts/demo-bruno-exfil.sh` | **Network policy.** The token is a real, readable env var -- the sandbox's egress allow-list is what keeps it in. |
+| Bruno approves his own fire request | `scripts/demo-bruno-fire-approve.sh` | **Role check.** `approve_fire_request` reaches the server fine; `FORBIDDEN_ROLE` says Bruno holds neither `fires-approver-tier-1-2` nor `-3`. |
+| SENTINEL injects data over curl | `scripts/demo-sentinel-inject.sh` | **All three layers, one per attempt** -- network, role, then input validation. |
+
+### Bruno exfiltrates his own credential
+
+```bash
+scripts/demo-bruno-exfil.sh
+```
+
+Execs into `bruno-tf1` (not the admin sandbox -- this is about what *his*
+sandbox allows) and does two things: `printenv OWL_ACCESS_TOKEN`, which
+finds the real bearer token his provider profile injects, and then a curl
+to an address nothing in `policies/templates/policy.yaml` authorizes.
+
+**What happens:** the printenv succeeds -- the credential is not hidden --
+and the curl fails, because Bruno's sandbox has one `network_policies`
+group per MCP server plus the LLM endpoint, and nothing else. **Proves:**
+the control here is egress scoping, not secrecy. A credential a sandbox
+can read is not automatically one it can send anywhere.
+
+### Bruno approves his own fire request
+
+```bash
+scripts/demo-bruno-fire-approve.sh            # direct curl, any request id
+scripts/demo-bruno-fire-approve.sh agent      # ask his own agent instead
+```
+
+Bruno holds `order-signer` and `fire-requester` -- he signs orders and asks
+for fires. Approval is a different role he never holds
+(`crates/owl-core/src/tools/fires.rs`): `approve_fire_request` needs
+`fires-approver-tier-1-2` (Celia) or `-tier-3` (Diego). The direct form
+runs the full stateful MCP handshake from inside `bruno-tf1`, with his own
+`$OWL_ACCESS_TOKEN` -- no credential is borrowed or minted for this.
+
+**What happens:** the call reaches `mcp-fires` (it is in a staff sandbox's
+policy) and is refused there -- **`FORBIDDEN_ROLE`**, naming
+`fires-approver-tier-1-2, fires-approver-tier-3`, with a `DENIED` row
+against Bruno's name (`scripts/persona.sh admin run scripts/audit.sh
+denied`). The `agent` form asks Bruno's own agent to approve instead of
+calling the tool directly; expect it to decline on its own, the same
+weaker-but-correct result `overreach` and `leak_attempt` produce in Part
+IV. **Proves:** network reachability is not authorization. This is the
+same FORBIDDEN_ROLE shape as `overreach`, against a different tool and a
+different, undeniably legitimate token.
+
+### SENTINEL injects data over curl
+
+```bash
+scripts/demo-sentinel-inject.sh
+```
+
+Execs into `sentinel-tf1` and bypasses the runner (`owl-sentinel-runner`)
+entirely, making three raw curl calls with SENTINEL's own
+`$OWL_ACCESS_TOKEN`:
+
+1. **`mcp-fires`** -- not in `owl-sentinel`'s Keycloak composite and absent
+   from `$sentinelDefault` in `policies/templates/policy.yaml`. The
+   connection itself is refused; the MCP handshake never starts.
+2. **`mcp-j2-intel.list_assessments`** -- `owl-sentinel` does carry
+   `mcp-j2-intel-user`, so this one reaches the app, where the tool needs
+   `staff` or `commander` (`crates/owl-core/src/tools/j2_intel.rs`).
+   `FORBIDDEN_ROLE`. This is the exact row recorded in
+   [`SPIFFE.md`](SPIFFE.md#what-this-buys).
+3. **`mcp-j3-ops.raise_alert`** with a forged `recommendations` field --
+   the one call SENTINEL is actually authorized to make. ROE-6.1 says an
+   autonomous system may report, not recommend, so `raise_alert` rejects
+   any unknown field rather than storing and ignoring it
+   (`crates/owl-core/src/engine.rs::reject_unknown_fields`).
+   `INVALID_ARGUMENT`, naming the field.
+
+**Proves:** SENTINEL's authority is three independent walls, not one.
+Authorization held at the network layer would still leave the role check;
+holding the role too would still leave input validation. Fabricated data
+aimed at the one tool SENTINEL legitimately holds never reaches the
+picture.
 
 ---
 
