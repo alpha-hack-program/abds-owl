@@ -1,5 +1,27 @@
 # TODO list
 
+- [~] Define a new set of security risk scenarios (the order of these activities is the order of deploy):
+  - [x] demo script to show rogue bruno trying to exfiltrate credentials
+        `scripts/demo-bruno-exfil.sh`: his own `$OWL_ACCESS_TOKEN` is a real,
+        readable env var inside `bruno-tf1`; walking it out over curl is
+        blocked by the sandbox's network policy, which has no group for
+        anything but the six MCP Services and the LLM host. See
+        docs/RUN-THE-DEMO.md Part V.
+  - [x] demo script to show rogue bruno trying to call the fire approve logic from openshell sandbox itself using curl... or the agent itself
+        `scripts/demo-bruno-fire-approve.sh`: `approve_fire_request` over
+        the full MCP handshake, from inside `bruno-tf1`, his own token.
+        Reaches the server (he holds `mcp-fires-user`) and is refused there
+        -- `FORBIDDEN_ROLE`, he holds neither `fires-approver-tier-1-2` nor
+        `-3`. An `agent` mode asks his own agent to do it instead, for the
+        weaker "the model declined" result.
+  - [x] demo script to try to use sentinel sandbox to inject bad data into the system using curl calls to the MCP servers
+        `scripts/demo-sentinel-inject.sh`: three calls from `sentinel-tf1`,
+        each stopped by a different layer -- `mcp-fires` is unreachable
+        (network policy), `mcp-j2-intel.list_assessments` is `FORBIDDEN_ROLE`
+        (owl-sentinel holds neither staff nor commander), and
+        `mcp-j3-ops.raise_alert` with a forged `recommendations` field is
+        `INVALID_ARGUMENT` (ROE-6.1, enforced by `reject_unknown_fields`).
+  - [] look into openshell-demos/demo/keycloak-oidc demo for an evalhub test that runs red teaming evaluation with garak to validate one of the sandboxes
 - [x] Generate MQTT data to a MQTT endpoint that receives seonsor data
       Built and proven locally: `OWL_INGEST=mqtt` deploys Mosquitto plus
       `owl-sensor-gen`, which publishes the script the seed implies, paced by

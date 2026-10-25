@@ -1291,6 +1291,45 @@ fourth MQTT publisher, a page an operator clicks a position on) and the
 — `packaging.rs` now enforces both — but has never been built as an image.
 See [`docs/MQTT.md`](docs/MQTT.md)'s "On-demand sightings" section.
 
+### 15. The three security risk scenario scripts — never run against a cluster
+
+`scripts/demo-bruno-exfil.sh`, `scripts/demo-bruno-fire-approve.sh` and
+`scripts/demo-sentinel-inject.sh` (docs/RUN-THE-DEMO.md Part V) were
+written by reading the role table (`keycloak/realm-export.json`), the
+per-tool `RoleReq`s (`crates/owl-core/src/tools/fires.rs`,
+`j2_intel.rs`, `j3_ops.rs`) and the rendered network policy
+(`policies/templates/policy.yaml`) directly, not by running them.
+`bash -n` passes on all three; nothing has executed against a live
+Bruno or SENTINEL sandbox.
+
+Specific assumptions a first real run should check:
+
+- That `bruno-tf1` / `sentinel-tf1` are the sandbox names and `bruno` /
+  `sentinel` the workspaces `openshell sandbox exec -n ... --workspace
+  ...` actually finds -- taken from the `PERSONAS` table in
+  `scripts/persona.sh`, never exercised for these two beyond `whoami`.
+- That `curl` succeeding or failing is what actually distinguishes
+  "blocked by network policy" from some other failure (DNS, a transient
+  cluster issue, `openshell sandbox exec` itself erroring before the
+  remote command runs). `switch-ddil.sh`'s proven run saw a fast
+  "Failed to connect ... after 3 ms"; these scripts accept any nonzero
+  exit as "blocked" and print the raw output so a human can tell the
+  difference, but that is a weaker check than a known error string.
+- That `jq` need not exist inside `bruno-tf1` or `sentinel-tf1` --
+  both scripts run the MCP handshake and `jq` entirely from the laptop
+  side, parsing output the sandbox returns as plain text, specifically
+  so they do not depend on `jq` being part of the non-admin sandbox
+  image. Worth confirming that assumption held.
+- That `approve_fire_request`'s role check really does run before any
+  lookup of `request_id`, the way `sign_order`'s does in the proven
+  `overreach` run -- inferred from both tools sharing the same
+  `RoleReq`-before-handler dispatch shape in `engine.rs`, not observed
+  directly for fires.
+- The exact text SENTINEL's sandbox exec produces when `mcp-fires` has
+  no policy group at all -- connection refused, a DNS failure inside
+  the sandbox, or `openshell sandbox exec` failing outright. The script
+  treats all three as "blocked"; a proven run should record which one.
+
 ---
 
 ## What to do first, in order
