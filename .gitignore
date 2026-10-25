@@ -16,3 +16,6 @@ keycloak/realm-export.rendered.json
 envs/
 .claude/
 *.old
+
+# scripts/11-deploy-garak-redteam.sh downloads the agent-proxy binary here.
+.cache/

@@ -1,5 +1,7 @@
 # TODO list
 
+- [] If fire is executed then UAV is sent and new sigthings should come and a new ALERT could be triggered (random damage on the enemies a bit of rnadomness in the bearing, still moving to the target or retreating)
+- [] If tracks are STALE we could send UAVs to refresh hence triggering new ALERT or if tracks are the same refresh the alert...
 - [~] Define a new set of security risk scenarios (the order of these activities is the order of deploy):
   - [x] demo script to show rogue bruno trying to exfiltrate credentials
         `scripts/demo-bruno-exfil.sh`: his own `$OWL_ACCESS_TOKEN` is a real,
@@ -21,7 +23,15 @@
         (owl-sentinel holds neither staff nor commander), and
         `mcp-j3-ops.raise_alert` with a forged `recommendations` field is
         `INVALID_ARGUMENT` (ROE-6.1, enforced by `reject_unknown_fields`).
-  - [] look into openshell-demos/demo/keycloak-oidc demo for an evalhub test that runs red teaming evaluation with garak to validate one of the sandboxes
+  - [~] look into openshell-demos/demo/keycloak-oidc demo for an evalhub test that runs red teaming evaluation with garak to validate one of the sandboxes
+        Design + scaffolding done, UNVERIFIED on a live cluster:
+        `docs/GARAK-REDTEAM.md`, `helm/garak-envoy` (ported chart, lints
+        clean), `scripts/11-deploy-garak-redteam.sh` (one-time EvalHub +
+        garak-envoy + agent-proxy binary), `scripts/demo-garak-redteam.sh
+        <persona>`. Unlike upstream's recipe, targets a persona's OWN
+        standing sandbox (`bruno-tf1`) rather than a new one built for the
+        occasion -- no new provider or policy needed. Next: actually run
+        it.
 - [x] Generate MQTT data to a MQTT endpoint that receives seonsor data
       Built and proven locally: `OWL_INGEST=mqtt` deploys Mosquitto plus
       `owl-sensor-gen`, which publishes the script the seed implies, paced by

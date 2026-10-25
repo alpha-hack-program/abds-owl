@@ -1,0 +1,21 @@
+image:
+  repository: docker.io/envoyproxy/envoy
+  tag: "v1.31-latest"   # [VERIFY] pin an exact patch version before real use
+
+# OWL's own OpenShell gateway Service. Defaults to
+# openshell.<release-namespace>.svc.cluster.local:8080 -- the same Service
+# scripts/02-install-openshell.sh puts in the server certificate's SANs.
+# Override gateway.host only if this chart is installed into a different
+# namespace than the gateway itself.
+gateway:
+  host: ""   # empty = openshell.<release-namespace>.svc.cluster.local
+  port: 8080
+
+# Envoy's TLS connection to the gateway skips chain validation -- same
+# reason every curl call in this repo's scripts uses -k against it. Fine
+# for a red-team evaluation, never for production.
+insecureSkipVerifyGateway: true
+
+route:
+  # Leave empty to let OpenShift generate <name>-<namespace>.<apps-domain>
+  host: ""

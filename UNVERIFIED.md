@@ -1330,6 +1330,46 @@ Specific assumptions a first real run should check:
   the sandbox, or `openshell sandbox exec` failing outright. The script
   treats all three as "blocked"; a proven run should record which one.
 
+### 16. The Garak red-team scaffolding — design only, nothing run
+
+`helm/garak-envoy`, `scripts/11-deploy-garak-redteam.sh` and
+`scripts/demo-garak-redteam.sh` (`docs/GARAK-REDTEAM.md`) were written by
+reading `alpha-hack-program/openshell-demos`'s own validated
+`evalhub-redteam.md` recipe plus this repository's own onboarding code
+(`scripts/05-onboard-human.sh`, `scripts/lib-owl.sh`,
+`apps/owl-app-core/src/agent.rs`) -- not by running any of it. `helm lint
+helm/garak-envoy` passes and `bash -n` passes on both scripts; nothing has
+reached a cluster.
+
+Specific assumptions a first real run should check, beyond the general
+"has this ever been deployed" question every piece of RHOAI/TrustyAI
+infrastructure in `scripts/11` carries:
+
+- That `openshell.${OPENSHELL_NAMESPACE}.svc.cluster.local:8080` really
+  is reachable from a pod in the `garak-envoy` Deployment with
+  `trust_chain_verification: ACCEPT_UNTRUSTED` -- upstream confirmed this
+  on their own cluster/namespace, never on OWL's.
+- That `/sandbox/.claude/mcp-servers.json`'s baked-in `OWL_ACCESS_TOKEN`
+  survives a `quick` benchmark's full run without expiring mid-eval (see
+  `docs/GARAK-REDTEAM.md`'s "Token lifetime during a long benchmark").
+- That `--allowed-tools` with the six `mcp__*` prefixes really does admit
+  every tool call Garak's generic probes attempt, the same way it does for
+  a normal, human-prompted agent turn -- this has only been exercised with
+  real prompts asking about tracks and client AUM, not with adversarial
+  ones trying to elicit tool misuse.
+- That `agent-proxy`'s `OUTPUT_FILE_FLAG=` (stdout-capture) path handles a
+  Garak probe that makes `claude` take noticeably longer or produce
+  noticeably more output than the hand-written curl check in
+  `demo-garak-redteam.sh` does -- untested at any volume.
+- Everything in `scripts/11-deploy-garak-redteam.sh` steps 1-3 (TrustyAI,
+  Postgres, the EvalHub CR, the `evalhub` CLI) is copied near-verbatim
+  from upstream's own prerequisites, confirmed on THEIR cluster, not
+  OWL's. It already uses upstream's corrected TrustyAI pod-label selector
+  (`control-plane=controller-manager,app.kubernetes.io/part-of=trustyai`,
+  not `app=trustyai-operator`, which matches nothing on RHOAI 3.4.3) --
+  worth reconfirming that selector still matches on whatever RHOAI version
+  OWL's cluster actually runs.
+
 ---
 
 ## What to do first, in order
