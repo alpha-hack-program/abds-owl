@@ -181,6 +181,17 @@ struct MapInfo {
     size_km: [f64; 2],
     area_a: Vec<[f64; 2]>,
     river: Vec<[f64; 2]>,
+    nais: Vec<NaiInfo>,
+}
+
+/// A named area of interest, just enough to draw the same dashed circle
+/// `owl-console` does -- so an operator can see, e.g., NAI-4's ford before
+/// clicking inside it.
+#[derive(Debug, Serialize)]
+struct NaiInfo {
+    id: String,
+    pos: [f64; 2],
+    radius_km: f64,
 }
 
 async fn map_info() -> Json<MapInfo> {
@@ -189,6 +200,16 @@ async fn map_info() -> Json<MapInfo> {
         size_km: s.scenario.map.size_km,
         area_a: s.mission.area_a.polygon.iter().map(|&p| p.into()).collect(),
         river: s.terrain.river.line.iter().map(|&p| p.into()).collect(),
+        nais: s
+            .operation_graphics
+            .named_areas_of_interest
+            .iter()
+            .map(|n| NaiInfo {
+                id: n.id.clone(),
+                pos: n.pos.into(),
+                radius_km: n.radius_km,
+            })
+            .collect(),
     })
 }
 

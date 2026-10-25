@@ -104,6 +104,7 @@
       <span>● amber — staged, not yet sent</span>
       <span>● green, numbered — already sent this session</span>
       <span>↗ arrow — bearing and speed, when given</span>
+      <span>⬡ grey dashed, labelled — NAI</span>
     </div>
     <div id="mapStatus" class="label"></div>
   </section>
@@ -366,6 +367,10 @@ function drawMap() {
     p.push(`<polygon points="${pts}" fill="#5aa9ff10" stroke="#5aa9ff" stroke-width="${px(1.5)}" stroke-dasharray="${px(4)} ${px(3)}"/>`);
     const riverPts = window.__mapInfo.river.map(([a, b]) => `${x(a)},${y(b)}`).join(' ');
     p.push(`<polyline points="${riverPts}" fill="none" stroke="#2f6fb8" stroke-width="${px(2)}"/>`);
+    for (const n of window.__mapInfo.nais ?? []) {
+      p.push(`<circle cx="${x(n.pos[0])}" cy="${y(n.pos[1])}" r="${x(n.radius_km)}" fill="none" stroke="#9aa7b4" stroke-width="${px(1)}" stroke-dasharray="${px(2)} ${px(3)}"/>`);
+      p.push(`<text x="${x(n.pos[0]) + px(2)}" y="${y(n.pos[1]) - x(n.radius_km) - px(2)}" fill="#9aa7b4" font-size="${px(8)}">${esc(n.id)}</text>`);
+    }
   }
 
   // Every vehicle's authored default, dim unless it is the one selected.
