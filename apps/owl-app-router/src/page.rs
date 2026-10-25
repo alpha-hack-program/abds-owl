@@ -108,9 +108,22 @@ mod tests {
             "the anchor the app places its assessment panel against is gone"
         );
         assert!(APP_PANELS.contains("alertsPanel"));
-        // And the free-text box is last, because it is for what there
-        // is no button for.
-        assert!(APP_PANELS.contains("side.append(frag.querySelector('#appAgentPanel'))"));
+        // The chained order: agent (log + COAs, answers the alert
+        // directly) under Alerts, then the console's own Recommendation,
+        // Latest-decision-time, Decide and Fire-requests sections
+        // (relocated, not duplicated), then the free-text box, then
+        // Assessment -- a different beat's control, not where Beat 3's
+        // flow starts or ends.
+        assert!(APP_PANELS.contains(
+            "appAgentPanel, consoleRecommendationPanel, consoleDecisionTimePanel,"
+        ));
+        assert!(APP_PANELS.contains(
+            "consoleDecidePanel, consoleFireRequestsPanel, appAskPanel, appAssessPanel,"
+        ));
+        // Window is reference, and goes at the true end of the column --
+        // after the console's own sections too, which chaining it onto
+        // the array above would not do.
+        assert!(APP_PANELS.contains("side.append(appWindowPanel);"));
     }
 
     /// The agent's answer is markdown **a model wrote**, rendered into

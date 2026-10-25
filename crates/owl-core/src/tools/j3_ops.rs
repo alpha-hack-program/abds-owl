@@ -121,10 +121,27 @@ pub const TOOLS: &[ToolSpec] = &[
                     "rationale": { "type": "string" },
                     "citations": { "type": "array", "items": { "type": "string" } },
                     "unit": { "type": "string" },
+                    "alert_id": {
+                        "type": "string",
+                        "description": "Which alert this COA answers, if any -- lets `list_coas` \
+                                        scope recommendations to the alert on screen rather than \
+                                        always returning the most recent one for the whole unit.",
+                    },
                 }),
                 &["name", "actions", "metrics", "rationale", "citations"],
             )
         },
+    },
+    ToolSpec {
+        name: "list_coas",
+        description: "Drafted courses of action for a unit, newest first. How the commander sees \
+                      what staff recommended -- `draft_coa` stores it, this is what reads it back. \
+                      `alert_id`, if given, returns only COAs drafted for that alert.",
+        roles: RoleReq::AnyOf(STAFF_OR_COMMANDER),
+        schema: || object_schema(
+            serde_json::json!({ "unit": { "type": "string" }, "alert_id": { "type": "string" } }),
+            &["unit"],
+        ),
     },
     ToolSpec {
         name: "draft_order",
@@ -170,6 +187,7 @@ pub async fn call(tool: &str, ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         "ack_alert" => ack_alert(ctx).await,
         "check_position_compliance" => check_position_compliance(ctx),
         "draft_coa" => draft_coa(ctx).await,
+        "list_coas" => list_coas(ctx).await,
         "draft_order" => draft_order(ctx).await,
         "sign_order" => sign_order(ctx).await,
         other => Err(OwlError::not_found("tool", other)),
@@ -487,6 +505,15 @@ async fn ack_alert(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
     let mut record = load_alert(ctx, id).await?;
     record.body["acknowledged_by"] = serde_json::json!(ctx.claims.sub);
     record.body["acknowledged_at"] = serde_json::json!(ctx.now);
+    // This is also how an alert is marked DONE once its decision is acted
+    // on (a fire requested, or a direct order executed): there is only
+    // the one acknowledgement, so it doubles as that status.
+    record.body["status"] = serde_json::json!("DONE");
+    // Without this, the SSE snapshot's change detection (serve.rs, keyed
+    // on `updated_at`) sees the same stamp as before and never re-sends
+    // the alert -- an already-connected console would never learn it had
+    // been acknowledged until something else happened to touch it.
+    record.body["updated_at"] = serde_json::json!(ctx.now);
     ctx.store
         .put_record(record.clone())
         .await
@@ -559,9 +586,11 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         "rationale",
         "citations",
         "unit",
+        "alert_id",
     ])?;
     let name = ctx.str_arg("name")?.to_string();
     let rationale = ctx.str_arg("rationale")?.to_string();
+    let alert_id = ctx.opt_str_arg("alert_id").map(str::to_string);
     let unit = ctx
         .opt_str_arg("unit")
         .map(str::to_string)
@@ -621,6 +650,7 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         "status": "DRAFT",
         "author": ctx.claims.sub,
         "drafted_at": ctx.now,
+        "alert_id": alert_id,
     });
     ctx.store
         .put_record(Record {
@@ -633,6 +663,47 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         .await
         .map_err(|e| OwlError::invalid(format!("could not store the COA: {e}")))?;
     Ok(ToolOutput::new(body))
+}
+
+async fn list_coas(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
+    ctx.reject_unknown_fields(&["unit", "alert_id"])?;
+    let unit = ctx.str_arg("unit")?;
+    let alert_id = ctx.opt_str_arg("alert_id");
+    ctx.claims.require_scope(ctx.seed, unit)?;
+
+    let mut coas: Vec<Record> = ctx
+        .store
+        .list_records(RecordKind::Coa)
+        .await
+        .map_err(|e| OwlError::invalid(format!("lookup failed: {e}")))?
+        .into_iter()
+        .filter(|r| {
+            r.unit
+                .as_deref()
+                .is_some_and(|u| ctx.seed.unit_covers(unit, u) || ctx.seed.unit_covers(u, unit))
+        })
+        .filter(|r| ctx.claims.in_scope(ctx.seed, r.unit.as_deref().unwrap_or("")))
+        // Scopes "what Amaya most recently sent" down to "what she sent
+        // for the alert actually on screen" -- without this, the board
+        // for one alert would show a recommendation drafted for another.
+        .filter(|r| match alert_id {
+            None => true,
+            Some(id) => r.body.get("alert_id").and_then(|v| v.as_str()) == Some(id),
+        })
+        .collect();
+    // `scenario_time` alone ties while the clock is paused -- two drafts
+    // made back to back at the same H-hour would otherwise keep whichever
+    // `list_records` happened to return first (its storage order, not
+    // drafting order), which read as "the newest recommendation never
+    // updates." Break the tie by id, which is allocated in drafting order.
+    coas.sort_by(|a, b| b.scenario_time.cmp(&a.scenario_time).then_with(|| b.id.cmp(&a.id)));
+
+    let bodies: Vec<serde_json::Value> = coas.into_iter().map(|r| r.body).collect();
+    Ok(ToolOutput::new(serde_json::json!({
+        "unit": unit,
+        "count": bodies.len(),
+        "coas": bodies,
+    })))
 }
 
 async fn draft_order(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {

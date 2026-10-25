@@ -110,6 +110,13 @@
     ? provenance
     : ((tool, payload) => `<div class="foot">from ${appEsc(tool)} · `
         + `${appEsc(String(payload?.result_id ?? '').slice(0, 8))}</div>`);
+  const appCard = typeof card === 'function'
+    ? card
+    : (({ title, badge, badge2, rows = [] }) => `<div class="card">
+        <h3>${appEsc(title)}${badge2 ? ` <span class="badge wait">${appEsc(badge2)}</span>` : ''}
+          ${badge ? ` <span class="badge">${appEsc(badge)}</span>` : ''}</h3>
+        ${appFacts(rows)}
+      </div>`);
 
   async function appApi(path, body) {
     const r = await fetch(path, body === undefined
@@ -137,6 +144,11 @@
         <span id="appAgentState" class="label">idle</span></h2>
       <div class="label" id="appAgentIntro">—</div>
       <div id="appAgentTurn"></div>
+      <div id="appCoaPanel"></div>
+    </section>
+
+    <section id="appAskPanel" hidden>
+      <h2>Ask your agent</h2>
       <textarea id="appAgentPrompt" rows="2" spellcheck="false"
         placeholder="Ask your agent something."></textarea>
       <div class="app-row">
@@ -145,6 +157,8 @@
         <span class="spacer"></span>
         <span id="appAgentCost" class="label"></span>
       </div>
+      <div class="foot">For anything that has no button -- Assess, next to the alert, is the
+        one for a HIGH/MEDIUM alert on the board.</div>
       <details id="appAgentDiag" hidden>
         <summary class="label">harness output</summary>
         <pre id="appAgentDiagText"></pre>
@@ -231,22 +245,58 @@
        WHERE EACH ONE GOES, and it is not "all at the top", which is
        what this did. Three appended panels above Alerts pushed the one
        thing in the column that is meant to interrupt the officer off
-       the top of a 940px window.
-
-       - Assessment sits directly under Alerts. It is the response to
-         an alert: read it, assess it, tell the commander. Putting the
-         canned "Assess the threat" button where the alert is read is
-         the whole of the operator's note about it.
-       - The agent box goes last. It is for what we have no button for,
-         and a free-text prompt is not where anyone should start.
-       - This window is reference: read once, then never again. */
+       the top of a 940px window. */
     const appAlerts = $('alertsPanel');
+    const appAgentPanel = frag.querySelector('#appAgentPanel');
+    const appAskPanel = frag.querySelector('#appAskPanel');
+    const appAssessPanel = frag.querySelector('#appAssessPanel');
+    const appWindowPanel = frag.querySelector('#appWindowPanel');
+    /* Not from `frag` -- these are the console's own static sections
+       (crates/owl-console/static/index.html), already live in the DOM.
+       Moving them into the array below relocates them; for a plain
+       console session (Celia's), where this script never runs, they
+       simply stay where the markup puts them. */
+    const consoleRecommendationPanel = $('recommendationPanel');
+    const consoleDecisionTimePanel = $('decisionTimePanel');
+    const consoleDecidePanel = $('decidePanel');
+    const consoleFireRequestsPanel = $('requestsPanel');
+
+    /* Top to bottom, directly under Alerts. Reordering the layout is
+       reordering this array -- nothing else decides where these land.
+
+         1. Your agent -- the turn log and the COAs it produces -- is
+            the response to the alert on screen; burying it at the
+            bottom of the column was the first complaint this layout
+            got.
+         2. Recommendation -- the COA the agent produced and Amaya
+            chose -- right after the agent that produced it.
+         3. Latest decision time, Decide and Fire requests -- the
+            decision itself, together, right under the countdown that
+            matters to it.
+         4. The free-text ask box.
+         5. Assessment, the leak-attempt beat's own 4-step control --
+            not where Beat 3's flow starts or ends, so it comes after
+            the ask box rather than between it and the agent's output. */
+    const APP_PANEL_ORDER = [
+      appAgentPanel, consoleRecommendationPanel, consoleDecisionTimePanel,
+      consoleDecidePanel, consoleFireRequestsPanel, appAskPanel, appAssessPanel,
+    ];
     const after = (anchor, node) => anchor
       ? anchor.insertAdjacentElement('afterend', node)
       : side.prepend(node);
-    after(appAlerts, frag.querySelector('#appAssessPanel'));
-    side.append(frag.querySelector('#appAgentPanel'));
-    side.append(frag.querySelector('#appWindowPanel'));
+    let anchor = appAlerts;
+    for (const panel of APP_PANEL_ORDER) {
+      after(anchor, panel);
+      anchor = panel;
+    }
+
+    /* Window is reference -- read once, then never again -- and goes at
+       the true end of the column, after the console's own sections too.
+       `side.append` here, not a place in the array above: chaining it
+       `afterend` the last panel would land it right under Assessment,
+       ahead of the console's own "Latest decision time" etc., which is
+       not "last". */
+    side.append(appWindowPanel);
 
     const a = appMe.app;
     const ready = a.sandbox_phase === 'Ready';
@@ -260,11 +310,43 @@
 
     if (appMe.can.run_agent) {
       $('appAgentPanel').hidden = false;
+      $('appAskPanel').hidden = false;
       $('appAgentIntro').textContent =
         `One turn of the agent in ${a.workspace}/${a.sandbox}, streamed as it runs.`;
       $('appAgentPrompt').value = defaultPrompt();
       $('appAgentRun').addEventListener('click', runTurn);
       $('appAgentStop').addEventListener('click', () => stopTurn('stopped'));
+      mountAssessButton();
+      // Whatever was last sent, whether this window sent it or the other
+      // one did -- polling is simpler than a push from either side, and
+      // the alerts feed already runs on roughly this cadence.
+      pollRecommendation();
+      setInterval(pollRecommendation, 1500);
+      // Dispatched by the console's own tick handler
+      // (crates/owl-console/static/index.html) the moment it notices the
+      // clock went backward. Neither the COA board nor the turn log has
+      // any other way to learn a reset happened: both are pure client
+      // state, and the last-seen recommendation and the pre-reset
+      // conversation would otherwise just sit there, describing a world
+      // that no longer exists.
+      window.addEventListener('owl-scenario-reset', () => {
+        if (appAgentStream) { appAgentStream.close(); appAgentStream = null; }
+        appLive = false;
+        appTurn = [];
+        $('appAgentTurn').innerHTML = '';
+        $('appAgentIntro').textContent =
+          `One turn of the agent in ${a.workspace}/${a.sandbox}, streamed as it runs.`;
+        $('appAgentCost').textContent = '';
+        $('appAgentRun').disabled = false;
+        $('appAgentStop').disabled = true;
+        setState('label', 'idle');
+        appCoaList = [];
+        appChosenCoa = null;
+        appChosenManually = false;
+        appRecommendedCoa = null;
+        appRecommendedCoaId = null;
+        renderCoas();
+      });
     } else if (a.sandbox) {
       /* The panel is hidden, so say why somewhere. A missing panel with
          no explanation reads as a broken build. */
@@ -314,6 +396,70 @@
   function defaultPrompt() {
     const unit = appMe?.unit ?? 'TF-1';
     return `What is out there, and what should I tell the commander about ${unit}?`;
+  }
+
+  /* What "Assess" sends: Beat 3's tasking from the commander, naming the
+     alert actually on screen rather than assuming there is exactly one
+     HIGH alert. `window.currentAlert` is set by the console's own
+     `renderAlerts()` (crates/owl-console/static/index.html) -- borrowed
+     through the global scope the same way `tracks`/`alerts` already are. */
+  const ASSESS_SEVERITIES = new Set(['HIGH', 'MEDIUM']);
+  function assessPrompt(alert) {
+    if (!alert) {
+      return 'There is a HIGH alert on the board. Evaluate it against the '
+        + 'mission and give me options by 05:45.';
+    }
+    return `There is a ${alert.severity} alert on the board (${alert.alert_id}, `
+      + `${alert.ccir_id}). Evaluate it against the mission and give me options by 05:45.`;
+  }
+
+  /* The slot is part of the console's own alerts header
+     (`#alertAssessSlot`), left empty there -- the app decides what, if
+     anything, goes in it, same contract as the Assessment/Agent panels
+     being placed relative to `#alertsPanel` rather than inside it. */
+  function mountAssessButton() {
+    const slot = $('alertAssessSlot');
+    if (!slot) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'appAlertAssessBtn';
+    btn.textContent = 'Assess';
+    btn.addEventListener('click', () => {
+      $('appAgentPrompt').value = assessPrompt(window.currentAlert);
+      runTurn();
+    });
+    slot.appendChild(btn);
+    let appLastAlertId;
+    const refresh = () => {
+      const alert = window.currentAlert;
+      btn.disabled = !alert || !ASSESS_SEVERITIES.has(alert.severity);
+      const id = alert?.alert_id ?? null;
+      if (id === appLastAlertId) return;
+      appLastAlertId = id;
+      // Paging to a different alert (or none) starts fresh: a turn run,
+      // and the COAs it produced, answered a question about the alert
+      // just left on screen, not the one now on it. Everything here is
+      // re-derived per alert the next time Assess runs or a poll ticks,
+      // rather than carried over looking like it still applies.
+      if (appAgentStream) { appAgentStream.close(); appAgentStream = null; }
+      appLive = false;
+      appTurn = [];
+      $('appAgentTurn').innerHTML = '';
+      $('appAgentCost').textContent = '';
+      $('appAgentRun').disabled = false;
+      $('appAgentStop').disabled = true;
+      setState('label', 'idle');
+      appChosenManually = false;
+      appRecommendedCoa = null;
+      appRecommendedCoaId = null;
+      renderCoas();
+    };
+    refresh();
+    // No event fires when the console pages to a different alert or a
+    // new one arrives; the tick cadence it already runs on (roughly 1s)
+    // is a cheap enough clock to resync against instead of patching its
+    // functions.
+    setInterval(refresh, 1000);
   }
 
   /* ------------------------------------------------------------- agent */
@@ -450,6 +596,7 @@
       else if (d.exit_code === 0) setState('ok', 'done');
       else fail(`exit ${d.exit_code ?? '?'}`, launch);
       draw();
+      renderCoas();
     });
 
     es.addEventListener('error', () => {
@@ -547,15 +694,349 @@
       <span class="n">${appEsc(toolName(b.name))}</span>
       ${args ? `<span class="a">(${appEsc(args)})</span>` : ''}
       ${b.state === '' ? '<span class="a">…</span>' : ''}
-      ${refused ? `<span class="why">${appEsc(firstLine(b.out))}</span>` : ''}
+      ${refused ? `<span class="why">${appEsc(refusalWhy(b.out))}</span>` : ''}
       ${b.out ? `<details><summary>what it asked and what came back</summary>
         <pre>${appEsc(JSON.stringify(b.input, null, 2))}\n\n${appEsc(b.out)}</pre></details>` : ''}
     </div>`;
   }
 
+  /* `out` on a refusal is pretty-printed JSON (crates/owl-core/src/serve.rs's
+     `error_result()`), not prose -- its first LINE is just "{". The
+     server's own words are in `error.message`, same place the console's
+     `refusalCard()` reads them from. */
+  function refusalWhy(text) {
+    try {
+      const message = JSON.parse(text ?? '')?.error?.message;
+      if (message) return firstLine(message);
+    } catch { /* not JSON -- fall through to the raw text */ }
+    return firstLine(text);
+  }
+
   function firstLine(text) {
     const line = String(text ?? '').split('\n').find(l => l.trim()) ?? '';
     return line.length > 180 ? line.slice(0, 179) + '…' : line;
+  }
+
+  /* --------------------------------------------------------------- coas
+
+     The board is always three: whatever the agent's own `evaluate_coa`
+     calls produced (`ToolResult.text` is the identical JSON
+     `evaluateCoas()` in crates/owl-console/static/index.html renders
+     from a direct call -- crates/owl-core/src/serve.rs serialises the
+     same payload either way, so the same `card()` renders both), filled
+     out to three with the same standard board the console's own
+     `evaluateCoas()` evaluates -- Bruno sees all three for the alert
+     even though he never runs a turn himself ("decides in the UI" per
+     docs/scene1-design.md). Whichever of the three turns out to involve
+     fire is guaranteed a seat by construction; nothing has to be swapped
+     in afterward for that. */
+  const STANDARD_COA_SPECS = (tai, effect) => [
+    { name: 'COA 1 — reinforce BP-1',
+      actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' }] },
+    { name: 'COA 2 — withdraw to the bridge',
+      actions: [{ type: 'withdraw', unit: 'CO-A', from: 'BP-1', to: 'BP-2' }, { type: 'displace', hva_id: 'ADR-2' }] },
+    { name: `COA 1 + 3 — reinforce and attrit at ${tai}`,
+      actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' },
+                { type: 'fires', tai_id: tai, effect }] },
+  ];
+
+  // Re-evaluated fresh every call, deliberately not cached: FEASIBLE/NOT
+  // IN TIME is a function of the clock (`latest_decision_time`, the
+  // enemy's ETA), and a verdict computed once would read as current long
+  // after it had quietly gone stale -- exactly while the window it names
+  // is closing.
+  async function evalCoa(spec) {
+    const r = await appCall('mcp-maneuver', 'evaluate_coa', spec);
+    if (!r.ok) return null;
+    return { name: spec.name, payload: r.payload, actions: spec.actions,
+      firesAction: spec.actions.some(a => a?.type === 'fires'), standing: false };
+  }
+
+  let appCoaList = [];
+  let appChosenCoa = null;
+  // True once the operator has clicked Choose -- after that, an arriving
+  // or refreshed recommendation no longer yanks the selection back.
+  let appChosenManually = false;
+  // What `list_coas` (mcp-j3-ops) last reported as the newest drafted COA
+  // for the unit -- this is how Bruno's window sees what Amaya sent,
+  // across sessions, without either side polling the other directly.
+  let appRecommendedCoa = null;
+  let appRecommendedCoaId = null;
+
+  async function pollRecommendation() {
+    const unit = appMe?.unit ?? 'TF-1';
+    // Scoped to the alert on screen -- without this, a recommendation
+    // drafted for one alert would keep showing while looking at another.
+    const alertId = window.currentAlert?.alert_id;
+    const r = await appCall('mcp-j3-ops', 'list_coas', alertId ? { unit, alert_id: alertId } : { unit });
+    if (r.ok) {
+      const latest = (r.payload.coas ?? [])[0];
+      if (!latest) {
+        // A reset wipes every record (crates/owl-core/src/store.rs's
+        // `reset()`); without this, the last pre-reset recommendation
+        // would sit on screen forever since nothing else ever un-sets it.
+        appRecommendedCoa = null;
+        appRecommendedCoaId = null;
+      } else {
+        // Re-evaluated every poll, not only the first time this coa_id is
+        // seen -- its FEASIBLE/NOT IN TIME verdict is as time-sensitive as
+        // any other card's.
+        const entry = await evalCoa({ name: latest.name, actions: latest.actions ?? [] });
+        if (entry) {
+          appRecommendedCoaId = latest.coa_id;
+          appRecommendedCoa = { ...entry, coaId: latest.coa_id, recommended: true, author: latest.author };
+        }
+      }
+    }
+    // Rendered every tick, not only when a new recommendation shows up --
+    // this is also what first populates the board (Bruno never ran a
+    // turn, so nothing else would).
+    renderCoas();
+  }
+
+  async function renderCoas() {
+    const el = $('appCoaPanel');
+    if (!el) return;
+    const seen = new Set();
+    const turnSpecs = appTurn.filter(b => b.t === 'tool'
+        && /__evaluate_coa$/.test(b.name) && b.state === 'ok' && b.out)
+      .map(b => ({ name: b.input?.name ?? toolName(b.name), actions: b.input?.actions ?? [] }))
+      .filter(c => !seen.has(c.name) && seen.add(c.name))
+      .slice(0, 3);
+
+    // Assess is the gate, not a poll tick: nothing shows -- and nothing
+    // is even evaluated -- until a turn in *this* window actually tried
+    // something, or a recommendation already exists to display. Without
+    // this, the board would fill itself from the standard three the
+    // moment the panel mounts, whether or not anyone had asked for
+    // anything yet, for every alert, assessed or not.
+    if (!turnSpecs.length && !appRecommendedCoa) {
+      appCoaList = [];
+      appChosenCoa = null;
+      el.innerHTML = '';
+      return;
+    }
+
+    // Every card below is a fresh `evaluate_coa` call, every render --
+    // see `evalCoa`'s own note on why nothing here is cached.
+    const coas = [];
+    for (const spec of turnSpecs) {
+      const entry = await evalCoa(spec);
+      if (entry) coas.push(entry);
+    }
+
+    // Filled out to three from the standard board below regardless of
+    // whether a turn ever ran in this window -- Bruno's, typically, never
+    // does (he "decides in the UI"); once the gate above is open, he still
+    // sees all three around whatever Amaya sent.
+    const firesTai = typeof DEFAULT_TAI !== 'undefined' ? DEFAULT_TAI : 'TAI-2';
+    const effect = typeof FIRES_EFFECT !== 'undefined' ? FIRES_EFFECT : 'attrit';
+    for (const spec of STANDARD_COA_SPECS(firesTai, effect)) {
+      if (coas.length >= 3) break;
+      if (seen.has(spec.name)) continue;
+      const entry = await evalCoa(spec);
+      if (entry) { coas.push({ ...entry, standing: true }); seen.add(spec.name); }
+    }
+    // The turn alone filled all three and happened not to try fires --
+    // the last slot, not a fourth card, becomes the one that does.
+    if (coas.length >= 3 && !coas.some(c => c.firesAction)) {
+      const entry = await evalCoa(STANDARD_COA_SPECS(firesTai, effect)[2]);
+      if (entry) coas[2] = { ...entry, standing: true };
+    }
+
+    // The recommended COA -- what someone actually sent, not just what
+    // the board happens to contain -- always has a seat, and is the
+    // default selection until the operator picks a different one by hand.
+    if (appRecommendedCoa) {
+      const i = coas.findIndex(c => c.name === appRecommendedCoa.name);
+      if (i >= 0) coas[i] = { ...coas[i], recommended: true, author: appRecommendedCoa.author, coaId: appRecommendedCoa.coaId };
+      else coas[coas.length - 1] = appRecommendedCoa;
+      if (!appChosenManually) appChosenCoa = appRecommendedCoa.name;
+    }
+
+    appCoaList = coas;
+    if (!coas.length) { el.innerHTML = ''; return; }
+    if (!coas.some(c => c.name === appChosenCoa)) appChosenCoa = null;
+
+    // "Latest decision time" (crates/owl-console/static/index.html,
+    // borrowed the same way `card`/`call` already are) names the deadline
+    // for the decision actually at hand -- the recommended COA once one
+    // exists, same as `refreshRecommendation()` there shows -- rather
+    // than the earliest number anywhere on the board. The two sources
+    // computing different things was why the countdown flickered between
+    // values every few seconds.
+    const deadlineCoa = coas.find(c => c.name === appRecommendedCoa?.name)
+      ?? coas.find(c => c.name === appChosenCoa)
+      ?? [...coas].sort((a, b) =>
+        (a.payload.latest_decision_time ?? '').localeCompare(b.payload.latest_decision_time ?? ''))[0];
+    if (deadlineCoa?.payload.latest_decision_time && typeof renderCountdown === 'function') {
+      deadline = deadlineCoa.payload.latest_decision_time;
+      // Worded to match `refreshRecommendation()`'s own basis string
+      // exactly in the recommended case -- same number, same name, same
+      // sentence, not two tellings of the same fact.
+      deadlineBasis = deadlineCoa.name === appRecommendedCoa?.name
+        ? `Latest decision time for the recommended course of action, ${deadlineCoa.name}.`
+        : `Latest decision time for ${deadlineCoa.name}.`;
+      renderCountdown();
+    }
+
+    el.innerHTML = `<div class="cards">${coas.map(c => appCard({
+      tone: c.payload.feasible ? 'go' : 'no',
+      title: c.name,
+      badge: c.payload.feasible ? 'FEASIBLE' : 'NOT IN TIME',
+      badge2: c.recommended ? `RECOMMENDED by ${c.author ?? 'staff'}`
+        : c.standing ? 'STANDING — not from the agent’s turn' : undefined,
+      chosen: c.name === appChosenCoa,
+      key: c.name,
+      rows: [
+        ['Time needed', c.payload.time_needed_min != null ? `${c.payload.time_needed_min} min` : null],
+        ['Decide by', c.payload.latest_decision_time],
+        ['Approvals', (c.payload.approvals_needed ?? []).map(a => `${a.approver} (tier ${a.cde_tier})`).join('; ') || 'none'],
+      ],
+      foot: appProvenance('evaluate_coa', c.payload),
+      payload: c.payload,
+      action: `<button type="button" class="app-coa-choose" data-coa="${appEsc(c.name)}"
+        ${c.name === appChosenCoa ? 'disabled' : ''}>${c.name === appChosenCoa ? 'Chosen' : 'Choose'}</button>`,
+    })).join('')}</div>
+    <div class="app-row" id="appCoaAct"></div>`;
+    // Delegated, not inline `onclick` -- this script is an IIFE
+    // (apps/owl-app-router/static/app-panels.html's own top comment), so a
+    // name it declares is not in the global scope an inline attribute
+    // resolves against. Reassigning `.onclick` is idempotent across
+    // re-renders, unlike `addEventListener` here.
+    el.onclick = ev => {
+      const btn = ev.target.closest('button.app-coa-choose');
+      if (btn) appChooseCoa(btn.dataset.coa);
+    };
+    renderCoaAct();
+  }
+
+  function appChooseCoa(name) {
+    appChosenCoa = name;
+    appChosenManually = true;
+    for (const node of document.querySelectorAll('#appCoaPanel .card[data-option]')) {
+      const isIt = node.dataset.option === name;
+      node.classList.toggle('chosen', isIt);
+      const b = node.querySelector('button.app-coa-choose');
+      if (b) { b.disabled = isIt; b.textContent = isIt ? 'Chosen' : 'Choose'; }
+    }
+    renderCoaAct();
+  }
+
+  /* Amaya recommends, Bruno requests -- same roles as today
+     (docs/scene1-design.md Decision #7, the "Overreach" switch): this
+     only decides which button appears, never which tools a role may
+     call. */
+  function renderCoaAct() {
+    const el = $('appCoaAct');
+    if (!el) return;
+    const c = appCoaList.find(x => x.name === appChosenCoa);
+    if (!c) {
+      el.innerHTML = appCoaList.length ? '<span class="label">Choose a COA above.</span>' : '';
+      return;
+    }
+    // Once `ack_alert` has marked this alert DONE (a fire requested or an
+    // order executed for it), the decision is over -- showing Request
+    // order/Execute again would invite a second one.
+    if (window.currentAlert?.status === 'DONE') {
+      el.innerHTML = '<span class="label">This alert is DONE -- its decision has already been acted on.</span>';
+      return;
+    }
+    if (appMe?.can?.sign_order || appMe?.can?.request_fire_support) {
+      // Fire needs Division's approval after Bruno acts; a maneuver-only
+      // COA (reinforce/withdraw) is "within Bruno's authority" per
+      // docs/scene1-design.md and is simply executed.
+      const label = c.firesAction ? 'Request order' : 'Execute';
+      el.innerHTML = `<button type="button" id="appRequestOrderBtn">${appEsc(label)}</button>
+        <span id="appCoaActOut" class="label"></span>`;
+      $('appRequestOrderBtn').addEventListener('click', () => decideCoa(c));
+    } else {
+      el.innerHTML = `<button type="button" id="appSendRecoBtn">Send recommendation</button>
+        <span id="appCoaActOut" class="label"></span>`;
+      $('appSendRecoBtn').addEventListener('click', () => sendRecommendation(c));
+    }
+  }
+
+  async function sendRecommendation(c) {
+    const out = $('appCoaActOut');
+    const resultId = c.payload?.result_id;
+    const metrics = [
+      c.payload.time_needed_min != null
+        ? { name: 'time_needed_min', value: c.payload.time_needed_min, unit: 'min', citation: resultId }
+        : null,
+      c.payload.latest_decision_time
+        ? { name: 'latest_decision_time', value: c.payload.latest_decision_time, citation: resultId }
+        : null,
+    ].filter(Boolean);
+    const alertId = window.currentAlert?.alert_id;
+    const r = await appCall('mcp-j3-ops', 'draft_coa', {
+      name: c.name, actions: c.actions, metrics,
+      rationale: "Staff recommendation from the agent's turn against the alert on screen.",
+      citations: resultId ? [resultId] : [],
+      ...(alertId ? { alert_id: alertId } : {}),
+    });
+    out.textContent = r.ok ? 'Recommendation sent.' : (r.payload?.error?.message ?? 'refused');
+    if (r.ok) pollRecommendation();
+  }
+
+  /* Calls `mcp-j3-ops.draft_order`/`sign_order` and, for a COA that
+     involves fire, `mcp-fires.request_fire_support` -- directly, rather
+     than reusing the console's `signOrder()`/`requestFires()`
+     (crates/owl-console/static/index.html), which read a rationale with
+     `window.prompt()`: a webview with no dialog bridge answers that with
+     `null` instantly, so "Request order" did the draft and nothing else
+     with no visible error. The chosen COA already carries everything a
+     rationale needs; nothing here has to be typed.
+
+     A maneuver-only COA (no fires action) is simply executed once
+     signed -- "within Bruno's authority" per docs/scene1-design.md, no
+     fires-approver in the loop. Either way, success marks the alert DONE
+     (`ack_alert`) so the board and the countdown both stop inviting a
+     second decision on it. */
+  async function decideCoa(c) {
+    const out = $('appCoaActOut');
+    const tai = (c.actions ?? []).find(a => a?.type === 'fires')?.tai_id;
+    out.textContent = 'Signing…';
+
+    const draft = await appCall('mcp-j3-ops', 'draft_order', {
+      type: 'FRAGORD',
+      coa_ids: c.coaId ? [c.coaId] : [],
+      body: tai
+        ? `${c.name}: request fires at ${tai} per the chosen course of action.`
+        : `${c.name}: executed per the chosen course of action.`,
+    });
+    if (!draft.ok) { out.textContent = draft.payload?.error?.message ?? 'draft_order refused'; return; }
+
+    const sign = await appCall('mcp-j3-ops', 'sign_order', {
+      order_id: draft.payload.order_id,
+      rationale: `Signed per ${c.name}.`,
+    });
+    if (!sign.ok) { out.textContent = sign.payload?.error?.message ?? 'sign_order refused'; return; }
+
+    let ok = true;
+    if (tai) {
+      out.textContent = 'Requesting fires…';
+      const effect = typeof FIRES_EFFECT !== 'undefined' ? FIRES_EFFECT : 'attrit';
+      const fire = await appCall('mcp-fires', 'request_fire_support', {
+        tai_id: tai, effect, rationale: `Requested per ${c.name}.`,
+      });
+      ok = fire.ok;
+      out.textContent = fire.ok ? 'Order signed, fires requested.'
+        : (fire.payload?.error?.message ?? 'request_fire_support refused');
+    } else {
+      out.textContent = 'Order signed, executed.';
+    }
+
+    const alertId = window.currentAlert?.alert_id;
+    if (ok && alertId) {
+      await appCall('mcp-j3-ops', 'ack_alert', { alert_id: alertId });
+      // Optimistic: the console's own tick (crates/owl-console/static/
+      // index.html) picks up the real `status` within a second regardless,
+      // but there is no reason "DONE" should wait that long to show here.
+      if (window.currentAlert?.alert_id === alertId) window.currentAlert.status = 'DONE';
+      if (typeof renderCountdown === 'function') renderCountdown();
+      renderCoaAct();
+    }
   }
 
   /* ---------------------------------------------------------- markdown */

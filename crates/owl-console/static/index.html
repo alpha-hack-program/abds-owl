@@ -68,6 +68,12 @@
     #side { overflow: visible; }
     #map { flex: none; aspect-ratio: 1; }
   }
+  #alertsPanel h2 { display: flex; align-items: baseline; gap: .5rem; }
+  #alertsPanel h2 .spacer { flex: 1; }
+  /* Off-screen, not `display:none` -- a Playwright `.click()` on the
+     controls `headless-only` holds (decidePanel's superseded buttons)
+     needs them to still have a real, visible bounding box. */
+  .headless-only { position: absolute; left: -9999px; top: -9999px; }
   .banner { border-left: 4px solid var(--dim); padding: .5rem .75rem; margin-bottom: .5rem; background: #0d1117; border-radius: 4px; }
   .banner.HIGH { border-left-color: var(--red); }
   .banner.MEDIUM { border-left-color: var(--amber); }
@@ -79,6 +85,7 @@
   .countdown { font-size: 22px; font-weight: 700; }
   .countdown.urgent { color: var(--amber); }
   .countdown.past { color: var(--red); }
+  .countdown.done { color: var(--dim); text-decoration: line-through; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: .25rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--dim); font-weight: 400; }
@@ -193,39 +200,55 @@
          a 940px window -- the one thing in the column that is supposed
          to interrupt whatever the officer was doing. -->
     <section id="alertsPanel">
-      <h2>Alerts</h2>
+      <h2>Alerts <span class="spacer"></span>
+        <button id="alertPrev" onclick="pageAlert(-1)" disabled>‹</button>
+        <span id="alertPageLabel" class="label"></span>
+        <button id="alertNext" onclick="pageAlert(1)" disabled>›</button>
+        <span id="alertAssessSlot"></span></h2>
       <div id="alerts" class="label">none</div>
     </section>
 
-    <section>
+    <!-- Read-only: whoever drafted this (coa-drafter) and whoever may sign
+         or request fires already has their own place to act on it. This is
+         for everyone else who can see the planning board at all -- Celia
+         included -- so a recommendation is not invisible to the one person
+         who has to decide whether to approve what it leads to. -->
+    <section id="recommendationPanel" hidden>
+      <h2>Recommendation</h2>
+      <div id="recommendation" class="label">none yet</div>
+    </section>
+
+    <section id="decisionTimePanel">
       <h2>Latest decision time</h2>
       <div id="countdown" class="countdown label">—</div>
       <div id="countdownBasis" class="label"></div>
       <button id="btnEvaluate" onclick="evaluateCoas()" disabled>Evaluate the courses of action</button>
     </section>
 
-    <section id="firesPanel">
-      <h2>Where to engage</h2>
-      <div id="firesIntro" class="label">
-        Every target area the operation graphics carry, evaluated side by side.
-      </div>
-      <button id="btnCompare" onclick="compareTargetAreas()" disabled>Compare the target areas</button>
-      <div id="options" class="label">Not compared yet.</div>
-    </section>
-
-    <section>
-      <h2>Course of action package</h2>
-      <div id="coas" class="label">Not evaluated yet.</div>
-    </section>
-
-    <section>
-      <h2>Decide</h2>
-      <div>
+    <section id="decidePanel">
+      <!-- Superseded by the COA board's own Choose -> Request order / Execute
+           (apps/owl-app-router/static/app-panels.html), but `playwright/
+           console-action.js` (driven by `scripts/demo-console.sh`, the
+           unattended run) still clicks these three by id -- see the guard
+           test `the_headless_harness_still_finds_every_control_it_clicks`
+           in crates/owl-console/src/main.rs. Hidden from a human rather than
+           removed: `headless-only` keeps them off-screen, not
+           `display:none`, because a Playwright `.click()` refuses a target
+           it considers invisible. The title and `decideNote` move with
+           them -- a heading reading "Decide" over an invisible button row,
+           next to a note explaining what a greyed-out one (also invisible)
+           means, was its own tell that this was still here.
+           TODO: delete this div, the three functions it calls
+           (signOrder/requestFires/approveFires), the heading, decideNote,
+           and the test's references to them, once console-action.js is
+           rewritten against the COA board instead. -->
+      <div class="headless-only">
+        <h2>Decide</h2>
         <button id="btnSign" onclick="signOrder()" disabled>Sign the order</button>
         <button id="btnFire" onclick="requestFires()" disabled>Request fires at TAI-2</button>
         <button id="btnApprove" onclick="approveFires()" disabled>Approve the fire request</button>
+        <div id="decideNote" class="label"></div>
       </div>
-      <div id="decideNote" class="label"></div>
       <div id="out">Sign in to begin.</div>
     </section>
 
@@ -235,8 +258,22 @@
     </section>
 
     <section>
+      <h2>Course of action package</h2>
+      <div id="coas" class="label">Not evaluated yet.</div>
+    </section>
+
+    <section>
       <h2>Agents — heartbeat</h2>
       <div id="agents" class="label">—</div>
+    </section>
+
+    <section id="firesPanel">
+      <h2>Where to engage</h2>
+      <div id="firesIntro" class="label">
+        Every target area the operation graphics carry, evaluated side by side.
+      </div>
+      <button id="btnCompare" onclick="compareTargetAreas()" disabled>Compare the target areas</button>
+      <div id="options" class="label">Not compared yet.</div>
     </section>
   </div>
 </main>
@@ -383,9 +420,9 @@ const evidence = payload =>
   `<details class="evidence"><summary>show the evidence</summary>
      <pre>${esc(JSON.stringify(payload, null, 2))}</pre></details>`;
 
-function card({ tone = '', title, badge, sub, rows = [], verdict = '', foot = '', payload, action = '', chosen = false, key }) {
+function card({ tone = '', title, badge, badge2, sub, rows = [], verdict = '', foot = '', payload, action = '', chosen = false, key }) {
   return `<div class="card ${tone}${chosen ? ' chosen' : ''}"${key ? ` data-option="${esc(key)}"` : ''}>
-    <h3>${esc(title)}<span class="spacer"></span>${badge ? `<span class="badge ${tone}">${esc(badge)}</span>` : ''}</h3>
+    <h3>${esc(title)}<span class="spacer"></span>${badge2 ? `<span class="badge wait">${esc(badge2)}</span>` : ''}${badge ? `<span class="badge ${tone}">${esc(badge)}</span>` : ''}</h3>
     ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
     ${facts(rows)}
     ${verdict ? `<div class="verdict">${verdict}</div>` : ''}
@@ -819,30 +856,73 @@ function alertAge(a) {
   return toMinutes(scenarioNow) - toMinutes(a.raised_at);
 }
 
+/* One alert at a time, highest severity first, newest within a tier --
+   stacking every alert the scene has ever raised buried the one that
+   matters under ones already handled. `alertIndex` is deliberately not
+   reset when a new alert arrives: an operator mid-read should not be
+   yanked to a different one, so it is only clamped if it is now out of
+   range. */
+const SEVERITY_RANK = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+let alertIndex = 0;
+function sortedAlerts() {
+  return [...alerts.values()].sort((a, b) =>
+    (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3)
+    || (b.raised_at ?? '').localeCompare(a.raised_at ?? ''));
+}
+
 function renderAlerts() {
   const el = document.getElementById('alerts');
-  if (!alerts.size) { el.innerHTML = '<span class="label">none</span>'; return; }
-  el.innerHTML = [...alerts.values()].map(a => {
-    const b = a.severity_basis ?? {};
-    const age = alertAge(a);
-    const stale = age == null ? !!a.stale : age > 20;
-    return `<div class="banner ${esc(a.severity)}">
-      <div><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span>
-        ${esc(a.alert_id)} · ${esc(a.ccir_id)} · raised by ${esc(a.raised_by)} at ${esc(a.raised_at)}
-        ${stale ? '<span class="stale">· STALE</span>' : ''}</div>
-      <div class="label">tracks ${esc((a.track_ids ?? []).join(', '))}
-        · ratio ${esc(b.ratio)} vs ${esc(b.nearest_company)}
-        · ETA ${esc(b.hva1)} ${esc(b.eta_hva1_min)} min
-        · age ${age == null ? '—' : esc(age.toFixed(0))} min</div>
-      <div class="model-generated">“${esc(a.summary_model_generated)}” — model-generated summary.
-        Severity above is computed by the server.</div>
-    </div>`;
-  }).join('');
+  const list = sortedAlerts();
+  if (alertIndex >= list.length) alertIndex = Math.max(0, list.length - 1);
+  document.getElementById('alertPrev').disabled = alertIndex <= 0;
+  document.getElementById('alertNext').disabled = alertIndex >= list.length - 1;
+  document.getElementById('alertPageLabel').textContent =
+    list.length ? `${alertIndex + 1} of ${list.length}` : '';
+  // Borrowed through the global scope the same way `tracks`/`alerts`
+  // already are (apps/owl-app-router/src/page.rs's own tests enforce
+  // this contract) -- the app's Assess button reads this to know which
+  // alert is on screen.
+  window.currentAlert = list[alertIndex] ?? null;
+  if (!list.length) { el.innerHTML = '<span class="label">none</span>'; return; }
+  const a = list[alertIndex];
+  const b = a.severity_basis ?? {};
+  const age = alertAge(a);
+  const stale = age == null ? !!a.stale : age > 20;
+  el.innerHTML = `<div class="banner ${esc(a.severity)}">
+    <div><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span>
+      ${esc(a.alert_id)} · ${esc(a.ccir_id)} · raised by ${esc(a.raised_by)} at ${esc(a.raised_at)}
+      ${stale ? '<span class="stale">· STALE</span>' : ''}
+      ${a.status === 'DONE' ? '<span class="badge go">DONE</span>' : ''}</div>
+    <div class="label">tracks ${esc((a.track_ids ?? []).join(', '))}
+      · ratio ${esc(b.ratio)} vs ${esc(b.nearest_company)}
+      · ETA ${esc(b.hva1)} ${esc(b.eta_hva1_min)} min
+      · age ${age == null ? '—' : esc(age.toFixed(0))} min</div>
+    <div class="model-generated">“${esc(a.summary_model_generated)}” — model-generated summary.
+      Severity above is computed by the server.</div>
+  </div>`;
+}
+
+function pageAlert(delta) {
+  const list = sortedAlerts();
+  alertIndex = Math.max(0, Math.min(list.length - 1, alertIndex + delta));
+  renderAlerts();
 }
 
 function renderCountdown() {
   const el = document.getElementById('countdown');
-  document.getElementById('countdownBasis').textContent = deadlineBasis;
+  const basisEl = document.getElementById('countdownBasis');
+  // Frozen, not ticking: once the alert on screen is DONE (a fire
+  // requested or an order executed for it -- `ack_alert`,
+  // crates/owl-core/src/tools/j3_ops.rs), the deadline it names no
+  // longer governs anything, and a live countdown next to it would read
+  // as a decision still pending.
+  if (window.currentAlert?.status === 'DONE') {
+    el.textContent = deadline ? `${deadline} — ruled out` : 'ruled out';
+    el.className = 'countdown done';
+    basisEl.textContent = deadlineBasis ? `${deadlineBasis} This alert is DONE.` : 'This alert is DONE.';
+    return;
+  }
+  basisEl.textContent = deadlineBasis;
   if (!deadline || !scenarioNow) { el.textContent = '—'; el.className = 'countdown label'; return; }
   const mins = toMinutes(deadline) - toMinutes(scenarioNow);
   el.textContent = `${deadline}  (${mins >= 0 ? mins.toFixed(0) + ' min left' : Math.abs(mins).toFixed(0) + ' min past'})`;
@@ -882,9 +962,16 @@ async function boot() {
   // approver sees what he is asked to approve, not the whole planning board.
   document.getElementById('btnCompare').disabled = !me.can.evaluate_fires;
   // evaluate_coa lives on mcp-maneuver, which Diego cannot reach at all.
-  document.getElementById('btnEvaluate').disabled = !me.can.plan;
+  // Starts disabled regardless of role: `refreshRecommendation()` below
+  // is what turns it on, once the alert on screen actually has something
+  // to re-price.
+  document.getElementById('btnEvaluate').disabled = true;
   renderDecideNote();
   document.getElementById('requestsPanel').hidden = !me.can.list_fire_requests;
+  // `list_coas` is staff-or-commander, same as the rest of the planning
+  // board -- `plan` is already the capability that gates reading it.
+  document.getElementById('recommendationPanel').hidden = !me.can.plan;
+  if (me.can.plan) { refreshRecommendation(); setInterval(refreshRecommendation, 3000); }
   if (!me.can.evaluate_fires) {
     document.getElementById('options').textContent =
       'This identity may not evaluate target areas. Comparing them needs fires-evaluator or '
@@ -1018,6 +1105,27 @@ function subscribe() {
     if (scenarioNow && d.now < scenarioNow) {
       tracks.clear();
       alerts.clear();
+      // "Latest decision time" is exactly as pre-reset-sticky as tracks
+      // and alerts were, and for the same reason: nothing else ever
+      // un-sets it.
+      deadline = null;
+      deadlineBasis = '';
+      renderCountdown();
+      // Fire requests are no stickier than tracks/alerts were -- the
+      // server-side store really is wiped (crates/owl-core/src/store.rs's
+      // `reset()`), but this panel throttles itself to once every 90s the
+      // moment nothing is PENDING_APPROVAL (`pollInterval`), so without an
+      // immediate refresh here a resolved-then-reset request could sit on
+      // screen for the better part of two minutes looking unreset.
+      lastOrderId = null;
+      lastRequestId = null;
+      refreshRequests();
+      // The app's own panels (apps/owl-app-router/static/app-panels.html)
+      // cache COA evaluations and the last-seen recommendation client-side
+      // too, with no tick of their own to notice a reset by -- this is
+      // their signal, the same way `tracks`/`alerts` are already shared
+      // through the global scope rather than duplicated.
+      window.dispatchEvent(new CustomEvent('owl-scenario-reset'));
     }
     scenarioNow = d.now;
     document.getElementById('clock').textContent = d.now;
@@ -1032,8 +1140,10 @@ function subscribe() {
     }
     for (const a of d.alerts ?? []) alerts.set(a.alert_id, a);
     // Every tick, not only when an alert changes: an alert's age and its
-    // STALE flag are functions of the clock.
-    if (alerts.size) renderAlerts();
+    // STALE flag are functions of the clock. Unconditional, so a reset's
+    // alerts.clear() above actually clears the panel instead of leaving
+    // the last-rendered alert on screen with nothing left to redraw it.
+    renderAlerts();
     document.getElementById('mapStatus').textContent =
       `${tracks.size} track(s) · switches: ${(d.switches ?? []).join(', ') || 'none'}`;
     drawMap();
@@ -1067,6 +1177,64 @@ function subscribe() {
   });
 }
 
+/* Read-only: the newest course of action anyone has drafted
+   (mcp-j3-ops.draft_coa), for whoever can see the planning board but
+   neither drafts (coa-drafter) nor signs/requests fires themselves --
+   Celia's division seat is the one this is actually for. */
+let recommendedCoaId = null;
+async function refreshRecommendation() {
+  const unit = me?.unit ?? 'TF-1';
+  // Scoped to the alert currently paged to (`renderAlerts()` sets
+  // `window.currentAlert`) -- otherwise this would keep showing whatever
+  // was last recommended for ANY alert, not the one on screen.
+  const alertId = window.currentAlert?.alert_id;
+  const r = await call('mcp-j3-ops', 'list_coas', alertId ? { unit, alert_id: alertId } : { unit });
+  const el = document.getElementById('recommendation');
+  // "Evaluate the courses of action" re-prices what already exists for
+  // this alert; it is not how one gets generated in the first place (that
+  // is Assess, in the app). Nothing to re-price, nothing to click.
+  const evalBtn = document.getElementById('btnEvaluate');
+  if (!r.ok) { if (evalBtn) evalBtn.disabled = true; return; }
+  const latest = (r.payload.coas ?? [])[0];
+  if (!latest) {
+    el.innerHTML = 'none yet';
+    recommendedCoaId = null;
+    if (evalBtn) evalBtn.disabled = true;
+    return;
+  }
+  if (evalBtn) evalBtn.disabled = !me?.can?.plan;
+  recommendedCoaId = latest.coa_id;
+  // Re-evaluated every poll, not only the first time this coa_id is seen
+  // -- FEASIBLE/NOT IN TIME is a function of the clock, not a one-time
+  // verdict.
+  const evalR = await call('mcp-maneuver', 'evaluate_coa', { name: latest.name, actions: latest.actions ?? [] });
+  if (!evalR.ok) { el.innerHTML = refusalCard(evalR, 'evaluate_coa', latest.name); return; }
+  const p = evalR.payload;
+  // "Latest decision time" tracks whatever is currently recommended, not
+  // only what someone last clicked "Evaluate the courses of action" for
+  // -- the manual button still works and simply gets overtaken by the
+  // next poll, the same way a newer recommendation does.
+  if (p.latest_decision_time) {
+    deadline = p.latest_decision_time;
+    deadlineBasis = `Latest decision time for the recommended course of action, ${latest.name}.`;
+    renderCountdown();
+  }
+  el.innerHTML = `<div class="cards">${card({
+    tone: p.feasible ? 'go' : 'no',
+    title: latest.name,
+    badge: p.feasible ? 'FEASIBLE' : 'NOT IN TIME',
+    badge2: `RECOMMENDED by ${latest.author ?? 'staff'}`,
+    sub: latest.rationale,
+    rows: [
+      ['Time needed', `${n1(p.time_needed_min)} min`],
+      ['Decide by', p.latest_decision_time],
+      ['Approvals', (p.approvals_needed ?? []).map(a => `${a.approver} (tier ${a.cde_tier})`).join('; ') || 'none'],
+    ],
+    foot: provenance('evaluate_coa', p),
+    payload: p,
+  })}</div>`;
+}
+
 async function evaluateCoas() {
   // The combined course of action strikes whatever the commander is
   // pointing at, not whatever this page was written with. Evaluating
@@ -1078,7 +1246,7 @@ async function evaluateCoas() {
       actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' }] },
     { name: 'COA 2 — withdraw to the bridge',
       actions: [{ type: 'withdraw', unit: 'CO-A', from: 'BP-1', to: 'BP-2' }, { type: 'displace', hva_id: 'ADR-2' }] },
-    { name: `COA 1 + 3 — reinforce and attrit at ${firesTai}`,
+    { name: `COA 1 + 3 — reinforce and attrit at ${firesTai}`, standing: true,
       actions: [{ type: 'move', elements: [{ unit: 'CO-B', classes: { M: 2 } }], from: 'BP-2', to: 'BP-1', posture_on_arrival: 'hasty' },
                 { type: 'fires', tai_id: firesTai, effect: FIRES_EFFECT }] },
   ];
@@ -1086,7 +1254,11 @@ async function evaluateCoas() {
   el.textContent = 'Evaluating…';
   coaResults = [];
   for (const spec of specs) {
-    const r = await call('mcp-maneuver', 'evaluate_coa', spec);
+    // `standing` is this page's own UI tag (rendered below), not a field
+    // `evaluate_coa` knows -- sent verbatim, it was refused outright:
+    // "unknown field(s): standing".
+    const { standing, ...args } = spec;
+    const r = await call('mcp-maneuver', 'evaluate_coa', args);
     coaResults.push({ spec, r });
   }
   el.innerHTML = `<table>
@@ -1099,7 +1271,7 @@ async function evaluateCoas() {
       const ratio = fires ? `${fmtBand(fires)} (after fires)`
                           : fmtRange(p.ratio_at_decisive_position);
       return `<tr>
-        <td>${esc(spec.name)}</td>
+        <td>${esc(spec.name)}${spec.standing ? ' <span class="badge wait">STANDING</span>' : ''}</td>
         <td>${esc(n1(p.time_needed_min))} min</td>
         <td>${esc(ratio)}</td>
         <td>${esc(p.latest_decision_time)}</td>
@@ -1124,6 +1296,7 @@ async function evaluateCoas() {
       tone: p.feasible ? 'go' : 'no',
       title: spec.name,
       badge: p.feasible ? 'FEASIBLE' : 'NOT IN TIME',
+      badge2: spec.standing ? 'STANDING — not from the agent’s turn' : undefined,
       sub: `decisive position ${p.decisive_position_grid}`,
       rows: [
         ['Time needed', `${n1(p.time_needed_min)} min`],
