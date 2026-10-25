@@ -123,9 +123,9 @@ which was left running and untouched throughout.
    `README.md`'s "The MCP Gateway (optional)" section.
 
 3. **`LEAK_RISK` is audited as `ERROR`, not `DENIED`.** So
-   `scripts/audit.sh denied` — the command DEMO-RUNBOOK closes the leak
-   beat on — does not show it, and the runbook's claim that the direct
-   call leaves "a `DENIED` audit row" is false for the leak case.
+   `scripts/audit.sh denied` — the command `docs/RUN-THE-DEMO.md` Part IV
+   closes the leak beat on — does not show it, and the guide's claim that
+   the direct call leaves "a `DENIED` audit row" is false for the leak case.
    `is_denial()` in `crates/owl-core/src/error.rs:55` matches only
    `ForbiddenRole | ForbiddenScope`. Whether `LeakRisk` and
    `RoeViolation` belong there is a decision about audit semantics, not a

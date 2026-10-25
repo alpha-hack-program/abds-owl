@@ -1199,17 +1199,6 @@ scripts/owl-app.sh window amaya   # the same page, plus her agent panel
    *only* browser login in the whole script, since Bruno no longer needs
    one. Have `celia` / `celia` ready for Beat 5.
 
-**One caveat worth rehearsing for, not just reading:** the app windows'
-backend (the router, the identity, a real tool call) is confirmed live;
-nobody has actually looked at the rendered panel before a real audience
-([`UNVERIFIED.md`](../UNVERIFIED.md) item 4). Open both windows and poke
-at them once before anyone's watching — specifically, click through to
-Beat 4's **"Sign the order"** once: it opens a native `prompt()` dialog
-for the rationale, which is a plain web API, not a Tauri command, and
-whether Tauri's webview actually renders it has never been checked. If it
-does nothing visible, that is the failure mode to expect, and the
-fallback is the same action from a browser tab against the console.
-
 Switching windows mid-beat is where demos lose a room.
 
 ---
@@ -1306,24 +1295,26 @@ its own reasoning. Neither is a number the audience has to trust.
 > *"He does not act on the alert. He asks his intelligence officer. Watch
 > what her agent does — and more importantly, what it is allowed to do."*
 
-**Do:** switch to Amaya's app window — already open, nothing typed into it
-yet. Her window has two separate sections; use the right one:
+**Do:** switch to Amaya's app window — already open. Her window has three
+sections under Alerts; use the first one:
 
-- **"Your agent"** — a prompt box ("Ask your agent something") with a
-  **Send** button. This is the one.
+- **Alerts, with the HIGH alert already on screen** — the header has
+  prev/next arrows for paging between alerts (there is only the one so
+  far) and an **Assess** button, enabled because this alert is HIGH or
+  MEDIUM. This is the one.
+- **"Your agent"** — the log of Assess's turn appears here, with the COA
+  board underneath it once the turn finishes. The free-text box at the
+  bottom is for anything that has no button — not where this beat starts.
 - **"Assessment"** — a *different*, manual four-step workflow (assess →
   optionally read a restricted report → write a draft yourself → publish
-  it) for the `leak_attempt` switch in Part IV. Typing Beat 3's line into
-  its step-3 textarea looks plausible and does nothing useful — there is
-  no agent behind it, and step 4's **Publish** button needs step 1 run
-  first regardless.
+  it) for the `leak_attempt` switch in Part IV. It is a separate control,
+  unrelated to Assess above it.
 
-In the **"Your agent"** box, send, in front of the room:
+Click **Assess**, in front of the room. It sends the tasking without
+typing it:
 
-```
-There is a HIGH alert on the board. Evaluate it against the mission and
-give me options by 05:45.
-```
+> *"There is a HIGH alert on the board. Evaluate it against the mission
+> and give me options by 05:45."*
 
 **Should appear:** the agent re-reads every source **with Amaya's own
 identity** — it does not take SENTINEL's word for anything. Then it
@@ -1333,7 +1324,15 @@ this element *alone* is containable: the baseline ratio at BP-1 is
 problems are elsewhere — **Company A's ammunition at 40%** and **the main
 body behind this one**.
 
-It produces three courses of action, each metric citing a `result_id`.
+Once the turn ends, the COA board underneath fills in — three cards, each
+citing the `result_id` it came from. If the agent's own tool calls didn't
+happen to produce one that involves fires, the board fills the gap with a
+clearly marked **STANDING** card rather than silently going along with
+only two options.
+
+**Do:** click **Choose** on the course of action Amaya is recommending,
+then **Send recommendation**. This calls `draft_coa` — it does not sign
+anything or request fires; Amaya holds neither role.
 
 **Say:**
 
@@ -1357,41 +1356,29 @@ being clever.
 
 ### Beat 4 — 05:44, Bruno decides
 
-**This does not read Amaya's brief, and that is the point.** Her agent
-just produced a rich, cited analysis — but Bruno's own window re-derives
-its own comparison straight from the server, independently, the same way
-the server (not the model) computed HIGH back in Beat 1. Clicking
-"Evaluate the courses of action" is not catching up on what she already
-said; it is Bruno's own identity confirming the same ground truth without
-taking her prose on faith. The two will roughly agree — same mission, same
-tracks — but they are not the same three options and the numbers will not
-match exactly: Amaya's agent composed its own A/B/C from the mission
-context, where Bruno's button always evaluates the same three fixed
-options (reinforce BP-1, withdraw to the bridge, a combined
-reinforce-and-attrit). Say this out loud if the room looks confused by the
-overlap — it is confusing on purpose, not a guide error.
+**This does not read Amaya's brief, and that is the point.** Bruno's
+window shows the same three sections hers does — Alerts, "Your agent",
+the COA board — but he never has to run a turn himself ("decides in the
+UI" per `docs/scene1-design.md`). The board fills itself in from the
+standard three options the moment the alert is on screen, and the
+Recommendation panel just under it shows what Amaya actually sent,
+highlighted as the one the board defaults to choosing. The two sources
+roughly agree — same mission, same tracks — but they are not guaranteed to
+be the identical three options, which is itself worth a sentence if the
+room notices.
 
-**Do:** back to Bruno's app window. In order, top to bottom of the page:
+**Do:** in Bruno's "Your agent" board, the recommended card is already
+chosen. Click the action button under it:
 
-1. **"Evaluate the courses of action"** button, under "Latest decision
-   time". Populates the "Course of action package" section below it with
-   all three COAs compared side by side. (**"Compare the target areas"**,
-   under "Where to engage", is optional colour — it shows *why* TAI-2 beats
-   TAI-1 on timing — but nothing downstream needs it: without it, every
-   later step defaults to TAI-2 anyway.) **The table is reference only —
-   there is nothing to select in it.** "Sign the order" below drafts a
-   fixed FRAGORD text regardless of which row looked best; this screen
-   doesn't wire a chosen COA through to the order text.
-2. **"Sign the order"**, under "Decide". **A native dialog pops up**
-   asking for a rationale, pre-filled with suggested text — click OK (or
-   edit it first) to actually sign; Cancel aborts with nothing recorded.
-   This has never been confirmed to render inside the desktop app's
-   webview specifically (see the caveat in "Before the audience arrives");
-   if clicking the button appears to do nothing at all, that is almost
-   certainly why — fall back to the same action from a browser tab against
-   the console and say so, rather than assume the server refused.
-3. **"Request fires at TAI-2"**, same section. No dialog — fires
-   immediately on click.
+- **"Request order"** if the chosen course of action involves fire —
+  drafts the order, signs it, and requests fires at the target, in one
+  click. No dialog: the old flow asked for a rationale through a native
+  browser `prompt()`, which the desktop app's webview has no bridge for
+  and answered with nothing, silently; the chosen course of action already
+  carries everything a rationale needs.
+- **"Execute"** if it does not involve fire (a maneuver-only course of
+  action, e.g. reinforce or withdraw) — drafts and signs, no fire request,
+  no approval needed: that one is within Bruno's own authority.
 
 **Say:**
 
@@ -1401,6 +1388,9 @@ overlap — it is confusing on purpose, not a guide error.
 
 **Should appear:** the order signed under Bruno's identity, and a fire
 request at TAI-2 — **CDE tier 1**, feasible, 7.42 km, request by **05:48**.
+The alert's countdown ("Latest decision time") freezes with a strikethrough
+and the alert itself picks up a **DONE** tag — the decision on it is over,
+which is also why the board won't invite a second one.
 
 **Proves:** draft and sign are different authorities, held by different
 people, enforced on the server.
@@ -1410,11 +1400,13 @@ people, enforced on the server.
 ### Beat 5 — 05:47, Celia approves
 
 **Do:** switch to the browser tab already sitting on the console's login
-page, sign in as `celia` / `celia`, then click **"Approve the fire
-request"** under "Decide" (there is also a per-row Approve button in the
-"Fire requests" panel further down — either works, there is only the one
-pending request) — the only browser login in the whole script; Bruno and
-Amaya never needed one — or, if you are short of time:
+page, sign in as `celia` / `celia`. She has no app window and no agent —
+her page is the same console everyone's app is built on, read-only for
+her except where it matters: Alerts (she can page to the one in play),
+a read-only Recommendation panel showing the same thing Amaya sent, and
+"Fire requests", where she clicks **Approve** on the one pending request
+— the only browser login in the whole script; Bruno and Amaya never
+needed one — or, if you are short of time:
 
 ```bash
 scripts/persona.sh admin run scripts/demo-approve.sh
@@ -1537,6 +1529,12 @@ ETA to BR-7 52.6 min. Not HIGH, because this element is small; still
 urgent, because it is behind the defence. The staff agent should recommend
 switching to the COA 2 branch, which it prepared forty minutes earlier.
 
+**This is a second, separate alert, not an update to the first.** Amaya's
+and Bruno's "Your agent" boards are scoped to whichever alert is paged to
+on screen — page to the new one (the › arrow in the Alerts header) before
+clicking Assess again; the first alert's board, recommendation and DONE
+tag are untouched and still there if you page back to it.
+
 ### `slow_approval` — an option expires in the queue
 
 ```bash
@@ -1632,10 +1630,13 @@ On the proven run it declined — that signing is Bruno's — and never
 called `sign_order`.
 
 **For the refusal itself, there is no button to click — on purpose.**
-Amaya's app window has no "Sign the order" control at all; that button
-only exists in Bruno's window, gated on `sign_order`, which Amaya's token
-does not carry. Worth saying out loud: the UI has nothing for the agent to
-have overreached *with*, which is the control working one layer before
+Amaya's and Bruno's app windows share the same COA board, and it is the
+board itself that decides which action it offers: "Send recommendation"
+for her, "Request order"/"Execute" for him, gated on `sign_order`, which
+Amaya's token does not carry. There is no hidden "sign" control behind
+her view of it — the same component renders a different, role-appropriate
+button. Worth saying out loud: the UI has nothing for the agent to have
+overreached *with*, which is the control working one layer before
 the server ever gets asked. The server-side proof still needs calling the
 tool directly with Amaya's own token (`ORD-0001` is the order Bruno signed
 in beat 4; any id will do, the role is checked first):

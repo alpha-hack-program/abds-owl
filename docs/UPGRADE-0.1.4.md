@@ -123,11 +123,11 @@ they are the only thing that exercises authority end to end.
    four charts.
 2. `scripts/headless-login.sh` then `scripts/persona.sh list` — three
    people logged in as themselves.
-3. [`DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) Phase 0 passes, including the
-   exec-budget check (`401` from Envoy).
+3. [`RUN-THE-DEMO.md`](RUN-THE-DEMO.md#before-the-audience-arrives)'s
+   preflight passes, including the exec-budget check (`401` from Envoy).
 4. An agent turn with its MCP tools: `scripts/persona.sh amaya agent
    "say ready"`, and the desktop app's panel reporting **6 servers**.
-5. All six switches, per the runbook's Phase 3.
+5. All six switches, per [Part IV](RUN-THE-DEMO.md#part-iv--the-switches).
 6. **The exec cap is gone.** This is the point of the branch, so prove
    it rather than assuming the release notes:
 

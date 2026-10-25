@@ -173,8 +173,7 @@ produces, and the upstream issues:
 
 | | |
 |---|---|
-| [`docs/RUN-THE-DEMO.md`](docs/RUN-THE-DEMO.md) | the guide: inventory, deploy, the scene, the switches |
-| [`docs/DEMO-RUNBOOK.md`](docs/DEMO-RUNBOOK.md) | the day of: preflight, the four windows, the commands in order |
+| [`docs/RUN-THE-DEMO.md`](docs/RUN-THE-DEMO.md) | the one doc: inventory, deploy, the scene (preflight, the four windows, the commands in order, the narration), the switches |
 | [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) | what a sandbox costs, what runs out, and how to get one back |
 | [`docs/HEADLESS.md`](docs/HEADLESS.md) | running it unattended |
 | [`UNVERIFIED.md`](UNVERIFIED.md) | what has never been run, and in what order to attack it |

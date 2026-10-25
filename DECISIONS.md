@@ -616,10 +616,10 @@ candidates, in preference order:
 `is_denial()` (`crates/owl-core/src/error.rs`) matches only
 `ForbiddenRole` and `ForbiddenScope`, so a refusal to publish
 compartmented material is recorded with outcome `ERROR`. The practical
-effect is that `scripts/audit.sh denied` — the command DEMO-RUNBOOK
-closes the leak beat on — shows nothing for the leak, which undercuts the
-demo's sharpest claim: that the server's refusal is the one thing the
-audit trail can see.
+effect is that `scripts/audit.sh denied` — the command the leak beat
+closes on (`docs/RUN-THE-DEMO.md` Part IV) — shows nothing for the leak,
+which undercuts the demo's sharpest claim: that the server's refusal is
+the one thing the audit trail can see.
 
 Left unchanged for now because it is a decision about audit semantics
 rather than a typo. The codes divide into refusals on authority grounds
