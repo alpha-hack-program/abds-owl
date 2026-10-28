@@ -112,8 +112,8 @@
         + `${appEsc(String(payload?.result_id ?? '').slice(0, 8))}</div>`);
   const appCard = typeof card === 'function'
     ? card
-    : (({ title, badge, badge2, rows = [] }) => `<div class="card">
-        <h3>${appEsc(title)}${badge2 ? ` <span class="badge wait">${appEsc(badge2)}</span>` : ''}
+    : (({ title, badge, badge2, tags = [], rows = [] }) => `<div class="card">
+        <h3>${appEsc(title)}${tags.map(t => ` <span class="badge fires">${appEsc(t)}</span>`).join('')}${badge2 ? ` <span class="badge wait">${appEsc(badge2)}</span>` : ''}
           ${badge ? ` <span class="badge">${appEsc(badge)}</span>` : ''}</h3>
         ${appFacts(rows)}
       </div>`);
@@ -917,6 +917,7 @@
       tone: c.payload.feasible ? 'go' : 'no',
       title: c.name,
       sub: `#${i + 1}`,
+      tags: c.firesAction ? ['FIRES'] : [],
       badge: c.payload.feasible ? 'FEASIBLE' : 'NOT IN TIME',
       badge2: c.recommended ? `RECOMMENDED by ${c.author ?? 'staff'}`
         : c.standing ? 'STANDING — not from the agent’s turn' : undefined,

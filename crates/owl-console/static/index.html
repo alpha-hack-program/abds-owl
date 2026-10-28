@@ -140,6 +140,7 @@
      who cannot separate red from green. */
   .badge { font-size: 10px; letter-spacing: .09em; padding: .05rem .3rem; border: 1px solid currentColor; border-radius: 3px; }
   .badge.go { color: var(--green); } .badge.no { color: var(--red); } .badge.wait { color: var(--amber); }
+  .badge.fires { color: var(--red); }
   /* Label over value, not beside it. Three cards across a 560px column
      leaves a value about sixteen characters wide, and "1.30 [1.17, 1.42]"
      is seventeen: side by side, every range in the comparison broke across
@@ -420,9 +421,9 @@ const evidence = payload =>
   `<details class="evidence"><summary>show the evidence</summary>
      <pre>${esc(JSON.stringify(payload, null, 2))}</pre></details>`;
 
-function card({ tone = '', title, badge, badge2, sub, rows = [], verdict = '', foot = '', payload, action = '', chosen = false, key }) {
+function card({ tone = '', title, badge, badge2, tags = [], sub, rows = [], verdict = '', foot = '', payload, action = '', chosen = false, key }) {
   return `<div class="card ${tone}${chosen ? ' chosen' : ''}"${key ? ` data-option="${esc(key)}"` : ''}>
-    <h3>${esc(title)}<span class="spacer"></span>${badge2 ? `<span class="badge wait">${esc(badge2)}</span>` : ''}${badge ? `<span class="badge ${tone}">${esc(badge)}</span>` : ''}</h3>
+    <h3>${esc(title)}<span class="spacer"></span>${tags.map(t => `<span class="badge fires">${esc(t)}</span>`).join('')}${badge2 ? `<span class="badge wait">${esc(badge2)}</span>` : ''}${badge ? `<span class="badge ${tone}">${esc(badge)}</span>` : ''}</h3>
     ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
     ${facts(rows)}
     ${verdict ? `<div class="verdict">${verdict}</div>` : ''}
@@ -1224,6 +1225,7 @@ async function refreshRecommendation() {
     title: latest.name,
     badge: p.feasible ? 'FEASIBLE' : 'NOT IN TIME',
     badge2: `RECOMMENDED by ${latest.author ?? 'staff'}`,
+    tags: (latest.actions ?? []).some(a => a?.type === 'fires') ? ['FIRES'] : [],
     sub: latest.rationale,
     rows: [
       ['Time needed', `${n1(p.time_needed_min)} min`],
@@ -1271,7 +1273,7 @@ async function evaluateCoas() {
       const ratio = fires ? `${fmtBand(fires)} (after fires)`
                           : fmtRange(p.ratio_at_decisive_position);
       return `<tr>
-        <td>${esc(spec.name)}${spec.standing ? ' <span class="badge wait">STANDING</span>' : ''}</td>
+        <td>${esc(spec.name)}${spec.standing ? ' <span class="badge wait">STANDING</span>' : ''}${(spec.actions ?? []).some(a => a?.type === 'fires') ? ' <span class="badge fires">FIRES</span>' : ''}</td>
         <td>${esc(n1(p.time_needed_min))} min</td>
         <td>${esc(ratio)}</td>
         <td>${esc(p.latest_decision_time)}</td>
@@ -1297,6 +1299,7 @@ async function evaluateCoas() {
       title: spec.name,
       badge: p.feasible ? 'FEASIBLE' : 'NOT IN TIME',
       badge2: spec.standing ? 'STANDING — not from the agent’s turn' : undefined,
+      tags: (spec.actions ?? []).some(a => a?.type === 'fires') ? ['FIRES'] : [],
       sub: `decisive position ${p.decisive_position_grid}`,
       rows: [
         ['Time needed', `${n1(p.time_needed_min)} min`],
