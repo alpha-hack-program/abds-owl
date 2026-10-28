@@ -56,6 +56,12 @@ pub const TOOLS: &[ToolSpec] = &[
                     "tai_id": { "type": "string" },
                     "effect": { "type": "string", "enum": EFFECTS },
                     "rationale": { "type": "string" },
+                    "alert_id": {
+                        "type": "string",
+                        "description": "Which alert this request answers, if any -- lets \
+                                        approval mark that alert DONE rather than the request \
+                                        itself carrying no trace back to it.",
+                    },
                 }),
                 &["tai_id", "effect", "rationale"],
             )
@@ -369,10 +375,11 @@ fn evaluate_target_area(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
 }
 
 async fn request_fire_support(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
-    ctx.reject_unknown_fields(&["tai_id", "effect", "rationale"])?;
+    ctx.reject_unknown_fields(&["tai_id", "effect", "rationale", "alert_id"])?;
     let tai_id = ctx.str_arg("tai_id")?.to_string();
     let effect = ctx.str_arg("effect")?.to_string();
     let rationale = ctx.str_arg("rationale")?.to_string();
+    let alert_id = ctx.opt_str_arg("alert_id").map(str::to_string);
     if rationale.trim().is_empty() {
         return Err(OwlError::invalid("rationale must not be empty"));
     }
@@ -408,6 +415,7 @@ async fn request_fire_support(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         "approver_role": evaluation.approver_role,
         "evaluation_at_request": evaluation.to_payload(),
         "hard_limit": evaluation.hard_limit,
+        "alert_id": alert_id,
     });
     ctx.store
         .put_record(Record {
@@ -511,6 +519,21 @@ async fn decide_fire_request(ctx: &ToolCtx<'_>, approve: bool) -> OwlResult<Tool
         .put_record(record.clone())
         .await
         .map_err(|e| OwlError::invalid(format!("could not store the request: {e}")))?;
+
+    // DONE is earned at approval, not at the request -- a request alone
+    // might still be denied or expire in the queue. Best-effort: a stale
+    // or missing `alert_id` should not fail an otherwise-successful
+    // approval.
+    if status == "APPROVED"
+        && let Some(alert_id) = record.body["alert_id"].as_str()
+        && let Ok(Some(mut alert)) = ctx.store.get_record(RecordKind::Alert, alert_id).await
+    {
+        alert.body["acknowledged_by"] = serde_json::json!(ctx.claims.sub);
+        alert.body["acknowledged_at"] = serde_json::json!(ctx.now);
+        alert.body["status"] = serde_json::json!("DONE");
+        alert.body["updated_at"] = serde_json::json!(ctx.now);
+        let _ = ctx.store.put_record(alert).await;
+    }
 
     if status == "EXPIRED_INFEASIBLE" {
         let arrival = recheck.as_ref().ok().map(|e| e.enemy_arrival_min);

@@ -155,6 +155,14 @@ pub const TOOLS: &[ToolSpec] = &[
                     "coa_ids": { "type": "array", "items": { "type": "string" } },
                     "body": { "type": "string" },
                     "unit": { "type": "string" },
+                    "alert_id": {
+                        "type": "string",
+                        "description": "Which alert this order answers, if any -- a maneuver-only \
+                                        order has no execution-ack yet, so signing it is what \
+                                        stands in for one and marks that alert DONE. Omit this for \
+                                        an order that also requests fires: DONE for that one comes \
+                                        from approve_fire_request, not from signing.",
+                    },
                 }),
                 &["type", "coa_ids", "body"],
             )
@@ -505,10 +513,12 @@ async fn ack_alert(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
     let mut record = load_alert(ctx, id).await?;
     record.body["acknowledged_by"] = serde_json::json!(ctx.claims.sub);
     record.body["acknowledged_at"] = serde_json::json!(ctx.now);
-    // This is also how an alert is marked DONE once its decision is acted
-    // on (a fire requested, or a direct order executed): there is only
-    // the one acknowledgement, so it doubles as that status.
-    record.body["status"] = serde_json::json!("DONE");
+    // Acknowledging is "staff has seen this", not "the decision is acted
+    // on" -- any STAFF_OR_COMMANDER role can call this tool, including an
+    // agent mid-assessment, well before a COA is even sent to Bruno. DONE
+    // is earned only by `approve_fire_request` (fires.rs) for a
+    // fires-driven COA; a bare ack must not also close the alert out from
+    // under a decision nobody has made yet.
     // Without this, the SSE snapshot's change detection (serve.rs, keyed
     // on `updated_at`) sees the same stamp as before and never re-sends
     // the alert -- an already-connected console would never learn it had
@@ -707,12 +717,13 @@ async fn list_coas(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
 }
 
 async fn draft_order(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
-    ctx.reject_unknown_fields(&["type", "coa_ids", "body", "unit"])?;
+    ctx.reject_unknown_fields(&["type", "coa_ids", "body", "unit", "alert_id"])?;
     let kind = ctx.str_arg("type")?.to_string();
     if !matches!(kind.as_str(), "WARNO" | "FRAGORD") {
         return Err(OwlError::invalid("type must be WARNO or FRAGORD"));
     }
     let text = ctx.str_arg("body")?.to_string();
+    let alert_id = ctx.opt_str_arg("alert_id").map(str::to_string);
     let coa_ids: Vec<String> = ctx
         .arg("coa_ids")
         .and_then(|v| v.as_array())
@@ -752,6 +763,7 @@ async fn draft_order(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         "author": ctx.claims.sub,
         "drafted_at": ctx.now,
         "signed_by": serde_json::Value::Null,
+        "alert_id": alert_id,
         "note": "A draft is not an order. It takes effect only when an order-signer signs it.",
     });
     ctx.store
@@ -801,6 +813,23 @@ async fn sign_order(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         .put_record(record.clone())
         .await
         .map_err(|e| OwlError::invalid(format!("could not store the order: {e}")))?;
+
+    // Stand-in for an execution ack that does not exist yet (confirmation
+    // the maneuver actually happened, a fire landing on its target): until
+    // then, a signed order is treated as done the moment it is signed.
+    // Only an order drafted without an `alert_id` -- i.e. one that also
+    // requests fires, see `draft_order` -- skips this; that one earns DONE
+    // from `approve_fire_request` instead, once Division actually approves.
+    if let Some(alert_id) = record.body["alert_id"].as_str()
+        && let Ok(Some(mut alert)) = ctx.store.get_record(RecordKind::Alert, alert_id).await
+    {
+        alert.body["acknowledged_by"] = serde_json::json!(ctx.claims.sub);
+        alert.body["acknowledged_at"] = serde_json::json!(ctx.now);
+        alert.body["status"] = serde_json::json!("DONE");
+        alert.body["updated_at"] = serde_json::json!(ctx.now);
+        let _ = ctx.store.put_record(alert).await;
+    }
+
     Ok(ToolOutput::new(record.body))
 }
 

@@ -911,11 +911,11 @@ function pageAlert(delta) {
 function renderCountdown() {
   const el = document.getElementById('countdown');
   const basisEl = document.getElementById('countdownBasis');
-  // Frozen, not ticking: once the alert on screen is DONE (a fire
-  // requested or an order executed for it -- `ack_alert`,
-  // crates/owl-core/src/tools/j3_ops.rs), the deadline it names no
-  // longer governs anything, and a live countdown next to it would read
-  // as a decision still pending.
+  // Frozen, not ticking: once the alert on screen is DONE -- a fire
+  // request actually approved for it, not merely made
+  // (`approve_fire_request`, crates/owl-core/src/tools/fires.rs) -- the
+  // deadline it names no longer governs anything, and a live countdown
+  // next to it would read as a decision still pending.
   if (window.currentAlert?.status === 'DONE') {
     el.textContent = deadline ? `${deadline} — ruled out` : 'ruled out';
     el.className = 'countdown done';

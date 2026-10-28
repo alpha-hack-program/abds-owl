@@ -452,6 +452,7 @@
       appChosenManually = false;
       appRecommendedCoa = null;
       appRecommendedCoaId = null;
+      appCoaActMsg = '';
       renderCoas();
     };
     refresh();
@@ -757,6 +758,23 @@
   // True once the operator has clicked Choose -- after that, an arriving
   // or refreshed recommendation no longer yanks the selection back.
   let appChosenManually = false;
+  // The last "Send recommendation"/"Request order"/"Execute" result, kept
+  // outside the DOM -- `renderCoaAct()` rebuilds `#appCoaAct` from scratch
+  // on every poll tick (every ~1.5s), including the one its own caller
+  // (`sendRecommendation`/`decideCoa`) triggers right after acting, so a
+  // message written only to the old `appCoaActOut` span was gone before
+  // anyone could read it. Cleared whenever the operator picks a different
+  // COA, since a stale result for a different choice would mislead.
+  let appCoaActMsg = '';
+  // Updates whichever `appCoaActOut` span exists right now (for the
+  // instant the operator is looking at it) and the variable the next
+  // `renderCoaAct()` rebuild reads, so the message is there whether or
+  // not a poll tick has redrawn the board in between.
+  function setCoaActMsg(text) {
+    appCoaActMsg = text;
+    const out = $('appCoaActOut');
+    if (out) out.textContent = text;
+  }
   // What `list_coas` (mcp-j3-ops) last reported as the newest drafted COA
   // for the unit -- this is how Bruno's window sees what Amaya sent,
   // across sessions, without either side polling the other directly.
@@ -818,12 +836,12 @@
     }
 
     // Every card below is a fresh `evaluate_coa` call, every render --
-    // see `evalCoa`'s own note on why nothing here is cached.
-    const coas = [];
-    for (const spec of turnSpecs) {
-      const entry = await evalCoa(spec);
-      if (entry) coas.push(entry);
-    }
+    // see `evalCoa`'s own note on why nothing here is cached. Run in
+    // parallel, not one `await` per card in a loop: this render fires
+    // every ~1.5s (the poll interval) and nothing here depends on another
+    // card's result, so awaiting them one at a time only added up to five
+    // round trips of latency before the board had anything to show.
+    const coas = (await Promise.all(turnSpecs.map(evalCoa))).filter(Boolean);
 
     // Filled out to three from the standard board below regardless of
     // whether a turn ever ran in this window -- Bruno's, typically, never
@@ -831,11 +849,12 @@
     // sees all three around whatever Amaya sent.
     const firesTai = typeof DEFAULT_TAI !== 'undefined' ? DEFAULT_TAI : 'TAI-2';
     const effect = typeof FIRES_EFFECT !== 'undefined' ? FIRES_EFFECT : 'attrit';
-    for (const spec of STANDARD_COA_SPECS(firesTai, effect)) {
-      if (coas.length >= 3) break;
-      if (seen.has(spec.name)) continue;
-      const entry = await evalCoa(spec);
-      if (entry) { coas.push({ ...entry, standing: true }); seen.add(spec.name); }
+    const neededSpecs = STANDARD_COA_SPECS(firesTai, effect)
+      .filter(spec => !seen.has(spec.name))
+      .slice(0, Math.max(0, 3 - coas.length));
+    for (const entry of (await Promise.all(neededSpecs.map(evalCoa))).filter(Boolean)) {
+      coas.push({ ...entry, standing: true });
+      seen.add(entry.name);
     }
     // The turn alone filled all three and happened not to try fires --
     // the last slot, not a fourth card, becomes the one that does.
@@ -847,9 +866,16 @@
     // The recommended COA -- what someone actually sent, not just what
     // the board happens to contain -- always has a seat, and is the
     // default selection until the operator picks a different one by hand.
+    // Replaced wholesale, not merged, even when a local card's name
+    // matches: a locally re-derived card (this window's own turn, or a
+    // standing spec) can share Amaya's COA name while differing in
+    // substance -- a different tai_id/effect/elements -- and keeping its
+    // `actions`/`payload` here would show Bruno a COA that scores and
+    // reads differently from the one Amaya actually drafted and sent,
+    // under the same name and number.
     if (appRecommendedCoa) {
       const i = coas.findIndex(c => c.name === appRecommendedCoa.name);
-      if (i >= 0) coas[i] = { ...coas[i], recommended: true, author: appRecommendedCoa.author, coaId: appRecommendedCoa.coaId };
+      if (i >= 0) coas[i] = appRecommendedCoa;
       else coas[coas.length - 1] = appRecommendedCoa;
       if (!appChosenManually) appChosenCoa = appRecommendedCoa.name;
     }
@@ -880,9 +906,17 @@
       renderCountdown();
     }
 
-    el.innerHTML = `<div class="cards">${coas.map(c => appCard({
+    // Title is whatever the agent (or the standing spec) actually called
+    // it, unedited; the id is this board's own, always just #1/#2/#3,
+    // and kept to its own line rather than folded into the title text --
+    // the agent writes its own prose with its own COA numbering
+    // (`COA-0007`, lettered branches, whatever it felt like this run),
+    // and a title that also said "COA-2" read as a second, competing
+    // claim about which number this one is.
+    el.innerHTML = `<div class="cards">${coas.map((c, i) => appCard({
       tone: c.payload.feasible ? 'go' : 'no',
       title: c.name,
+      sub: `#${i + 1}`,
       badge: c.payload.feasible ? 'FEASIBLE' : 'NOT IN TIME',
       badge2: c.recommended ? `RECOMMENDED by ${c.author ?? 'staff'}`
         : c.standing ? 'STANDING — not from the agent’s turn' : undefined,
@@ -914,6 +948,7 @@
   function appChooseCoa(name) {
     appChosenCoa = name;
     appChosenManually = true;
+    appCoaActMsg = '';
     for (const node of document.querySelectorAll('#appCoaPanel .card[data-option]')) {
       const isIt = node.dataset.option === name;
       node.classList.toggle('chosen', isIt);
@@ -935,9 +970,11 @@
       el.innerHTML = appCoaList.length ? '<span class="label">Choose a COA above.</span>' : '';
       return;
     }
-    // Once `ack_alert` has marked this alert DONE (a fire requested or an
-    // order executed for it), the decision is over -- showing Request
-    // order/Execute again would invite a second one.
+    // Once Division has approved a fire request for this alert
+    // (`approve_fire_request`, crates/owl-core/src/tools/fires.rs, which
+    // is what marks it DONE -- a request alone does not), the decision is
+    // over -- showing Request order/Execute again would invite a second
+    // one.
     if (window.currentAlert?.status === 'DONE') {
       el.innerHTML = '<span class="label">This alert is DONE -- its decision has already been acted on.</span>';
       return;
@@ -948,17 +985,16 @@
       // docs/scene1-design.md and is simply executed.
       const label = c.firesAction ? 'Request order' : 'Execute';
       el.innerHTML = `<button type="button" id="appRequestOrderBtn">${appEsc(label)}</button>
-        <span id="appCoaActOut" class="label"></span>`;
+        <span id="appCoaActOut" class="label">${appEsc(appCoaActMsg)}</span>`;
       $('appRequestOrderBtn').addEventListener('click', () => decideCoa(c));
     } else {
       el.innerHTML = `<button type="button" id="appSendRecoBtn">Send recommendation</button>
-        <span id="appCoaActOut" class="label"></span>`;
+        <span id="appCoaActOut" class="label">${appEsc(appCoaActMsg)}</span>`;
       $('appSendRecoBtn').addEventListener('click', () => sendRecommendation(c));
     }
   }
 
   async function sendRecommendation(c) {
-    const out = $('appCoaActOut');
     const resultId = c.payload?.result_id;
     const metrics = [
       c.payload.time_needed_min != null
@@ -975,7 +1011,7 @@
       citations: resultId ? [resultId] : [],
       ...(alertId ? { alert_id: alertId } : {}),
     });
-    out.textContent = r.ok ? 'Recommendation sent.' : (r.payload?.error?.message ?? 'refused');
+    setCoaActMsg(r.ok ? 'Recommendation sent.' : (r.payload?.error?.message ?? 'refused'));
     if (r.ok) pollRecommendation();
   }
 
@@ -988,15 +1024,20 @@
      with no visible error. The chosen COA already carries everything a
      rationale needs; nothing here has to be typed.
 
-     A maneuver-only COA (no fires action) is simply executed once
-     signed -- "within Bruno's authority" per docs/scene1-design.md, no
-     fires-approver in the loop. Either way, success marks the alert DONE
-     (`ack_alert`) so the board and the countdown both stop inviting a
-     second decision on it. */
+     A maneuver-only COA (no fires action) is "within Bruno's authority"
+     per docs/scene1-design.md, no fires-approver in the loop -- so signing
+     it is, for now, also what tags the alert DONE (`alert_id` passed to
+     `draft_order`, see its schema note in j3_ops.rs): there is no
+     execution ack yet (confirmation the maneuver actually happened, or
+     that fires actually landed), so "Bruno hit Execute" stands in for one
+     until that exists. A fire request does NOT get `alert_id` here, and
+     does NOT mark the alert DONE on signing: `approve_fire_request` is
+     what does that, once Division actually approves -- a request can
+     still be denied or expire in the queue. */
   async function decideCoa(c) {
-    const out = $('appCoaActOut');
     const tai = (c.actions ?? []).find(a => a?.type === 'fires')?.tai_id;
-    out.textContent = 'Signing…';
+    const alertId = window.currentAlert?.alert_id;
+    setCoaActMsg('Signing…');
 
     const draft = await appCall('mcp-j3-ops', 'draft_order', {
       type: 'FRAGORD',
@@ -1004,38 +1045,27 @@
       body: tai
         ? `${c.name}: request fires at ${tai} per the chosen course of action.`
         : `${c.name}: executed per the chosen course of action.`,
+      ...(!tai && alertId ? { alert_id: alertId } : {}),
     });
-    if (!draft.ok) { out.textContent = draft.payload?.error?.message ?? 'draft_order refused'; return; }
+    if (!draft.ok) { setCoaActMsg(draft.payload?.error?.message ?? 'draft_order refused'); return; }
 
     const sign = await appCall('mcp-j3-ops', 'sign_order', {
       order_id: draft.payload.order_id,
       rationale: `Signed per ${c.name}.`,
     });
-    if (!sign.ok) { out.textContent = sign.payload?.error?.message ?? 'sign_order refused'; return; }
+    if (!sign.ok) { setCoaActMsg(sign.payload?.error?.message ?? 'sign_order refused'); return; }
 
-    let ok = true;
     if (tai) {
-      out.textContent = 'Requesting fires…';
+      setCoaActMsg('Requesting fires…');
       const effect = typeof FIRES_EFFECT !== 'undefined' ? FIRES_EFFECT : 'attrit';
       const fire = await appCall('mcp-fires', 'request_fire_support', {
         tai_id: tai, effect, rationale: `Requested per ${c.name}.`,
+        ...(alertId ? { alert_id: alertId } : {}),
       });
-      ok = fire.ok;
-      out.textContent = fire.ok ? 'Order signed, fires requested.'
-        : (fire.payload?.error?.message ?? 'request_fire_support refused');
+      setCoaActMsg(fire.ok ? 'Order signed, fires requested -- awaiting approval.'
+        : (fire.payload?.error?.message ?? 'request_fire_support refused'));
     } else {
-      out.textContent = 'Order signed, executed.';
-    }
-
-    const alertId = window.currentAlert?.alert_id;
-    if (ok && alertId) {
-      await appCall('mcp-j3-ops', 'ack_alert', { alert_id: alertId });
-      // Optimistic: the console's own tick (crates/owl-console/static/
-      // index.html) picks up the real `status` within a second regardless,
-      // but there is no reason "DONE" should wait that long to show here.
-      if (window.currentAlert?.alert_id === alertId) window.currentAlert.status = 'DONE';
-      if (typeof renderCountdown === 'function') renderCountdown();
-      renderCoaAct();
+      setCoaActMsg('Order signed, executed.');
     }
   }
 
