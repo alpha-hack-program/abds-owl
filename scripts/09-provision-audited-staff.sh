@@ -34,17 +34,24 @@ STYLE="${AUDITOR_PROVIDER_STYLE:-anthropic}"
 resolve_agent audited
 say "Harness: ${AGENT}"
 
+if [[ "${AGENT}" == "codex" ]]; then
+  IMAGE_VAR=STAFF_AUDIT_IMAGE_CODEX; IMAGE_DIR=staff-audit-codex
+else
+  IMAGE_VAR=STAFF_AUDIT_IMAGE;       IMAGE_DIR=staff-audit
+fi
+
 if [[ -z "${AGENT_IMAGE}" ]]; then
-  if [[ "${AGENT}" == "codex" ]]; then
-    IMAGE_VAR=STAFF_AUDIT_IMAGE_CODEX; IMAGE_DIR=staff-audit-codex
-  else
-    IMAGE_VAR=STAFF_AUDIT_IMAGE;       IMAGE_DIR=staff-audit
-  fi
   die "${IMAGE_VAR} must be set. Build it first:
     podman build --build-arg OWL_OTLP_ENDPOINT=http://owl-audit-collector.${OPENSHELL_NAMESPACE}.svc.cluster.local:4318 \\
       -t quay.io/<you>/owl-${IMAGE_DIR}:0.4.0 -f images/${IMAGE_DIR}/Containerfile .
   The OTLP endpoint is compiled in, so it must name this namespace."
 fi
+
+warn "Assuming ${IMAGE_VAR} was built with OWL_OTLP_ENDPOINT pointing at
+  namespace '${OPENSHELL_NAMESPACE}'. If it was built for a different
+  namespace, this fails silently -- the hook still exits 0, and the only
+  symptom is a compliance score that never arrives. Rebuild and retag if
+  the namespace has changed since that image was built."
 
 case "${STYLE}" in
   anthropic)

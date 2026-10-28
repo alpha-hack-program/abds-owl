@@ -122,6 +122,7 @@ here is the index:
 | The provisioning scripts need `persona.sh admin --`; bare, they use a scope with no gateway | [step 6](docs/RUN-THE-DEMO.md#6-onboard-the-humans) |
 | A hostname or SPIFFE path in the realm export that is not templated works until the namespace changes, then fails with no mention of the namespace | the `/ns/<namespace>/` substitution in `scripts/01` |
 | SENTINEL's profile needs `binaries:` from 0.1.3, and that breaks `switch-ddil.sh` | [`docs/SPIFFE.md`](docs/SPIFFE.md#two-things-that-broke-it-on-014) |
+| `STAFF_AUDIT_IMAGE`'s OTLP endpoint is compiled in per-namespace; reusing it after a namespace change fails silently -- the hook still exits 0, metrics just never arrive | rebuild with `OWL_OTLP_ENDPOINT` for the new namespace; `images/staff-audit/Containerfile` |
 
 ### Execs were a consumable, until 0.1.4
 
