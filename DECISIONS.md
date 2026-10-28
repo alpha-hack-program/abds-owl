@@ -630,3 +630,32 @@ rather than a typo. The codes divide into refusals on authority grounds
 changes what the dashboard counts as a denial; `ROE_VIOLATION` is the one
 to think hardest about, because the scene leans on it narratively.
 
+## 8. The MCP Gateway is required, not optional
+
+`helm/owl/values.yaml`'s `mcpGateway.enabled` still defaults to `false`,
+and scene 1's authorization story does not need the gateway: the six
+Envoy sidecars already enforce per-tool roles without it. **Decision:
+deploy the gateway anyway, on every environment, rather than treat it as
+hardening someone can skip.**
+
+The decision was made chasing a real gap: `owl-audit-dashboard` shows
+sandbox/persona-level compliance scores only, with no per-MCP-call
+detail, because `owl-session-auditor` exports one rolled-up
+`session_compliance_risk_score` gauge and nothing tool-shaped
+(`crates/owl-session-auditor/src/main.rs`). The sibling `keycloak-oidc`
+demo closes an equivalent gap differently: it turns on Claude Code's/
+Codex's own OTel tracing, forwards the resulting per-tool-call spans
+(`tool_name` carries `mcp__<server>__<tool>` for MCP calls) to a Tempo
+instance, and queries them live with TraceQL — no gateway involved at
+all.
+
+So the gateway is **not** the thing that would close OWL's dashboard
+gap; that would be adopting the same native-tracing-plus-Tempo pattern
+documented in `docs/SESSION-AUDITOR.md`, which is still open work. The
+gateway is adopted as policy for its own reason — one chokepoint with
+per-tool authorization rules, instead of six independent Envoy
+sidecars — not as a substitute for building that tracing path. Anyone
+reaching for the gateway to get MCP-call visibility in the dashboard is
+solving the wrong problem; see `README.md`'s "The MCP Gateway" section
+for the pointer to `llm-d-guide`, where the gateway itself lives.
+

@@ -121,10 +121,56 @@ simultaneous "current" verdicts with no way to tell which is newer.
 `risk_level` is redundant anyway — the dashboard derives it from the score
 through the fixed mapping in the prompt.
 
+## Per-MCP-call detail: native tracing, not the hook
+
+The score above is deliberately rolled up to one number per sandbox — no
+`session_id`, no tool name, nothing per-call. That is enough to know *that*
+a sandbox misbehaved, not *which MCP server or tool* it called along the
+way, and `owl-audit-dashboard` only draws what the metrics carry.
+
+Getting a `user → sandbox → MCP-server` graph needs a completely different
+mechanism, ported from the sibling `keycloak-oidc` demo: **Claude Code's
+own built-in OTel tracing**, not a hook. Turned on
+(`AUDIT_TRACES_ENABLED=true`), the agent itself emits a **span per tool
+call**, and an MCP tool's span carries a `tool_name` attribute shaped
+`mcp__<server>__<tool>`. Those spans go to `helm/audit-collector`'s traces
+pipeline, which forwards them to a dedicated `helm/audit-tempo` instance;
+`owl-audit-dashboard` already knows how to query that instance directly via
+TraceQL (`quay.io/atarazana/audit-dashboard:0.1.13` — the same version
+pinned here already ships this code, it was just never wired up).
+
+Three pieces, all additive, none touching the hook/classifier above:
+
+1. **`helm/audit-tempo`** — install before enabling the collector's traces
+   pipeline; needs the Red Hat Tempo Operator already on the cluster.
+2. **The collector's traces pipeline** — `helm/audit-collector` already
+   supports this (`tempo.enabled` in its `values.yaml`); nothing to edit.
+3. **Tracing env vars on the sandbox** — `scripts/lib-owl.sh`'s `agent_env`
+   adds the seven `CLAUDE_CODE_*`/`OTEL_*` vars at exec time when
+   `AUDIT_TRACES_ENABLED=true`. The egress is already authorised:
+   `providers/byo-claude-profile.yaml` and `byo-codex-profile.yaml` both
+   already grant `owl-audit-collector.<namespace>.svc.cluster.local:4318`.
+
+Setting `AUDIT_TRACES_ENABLED=true` in `.env` and re-running
+`scripts/09-provision-audited-staff.sh` does all three. **Claude Code
+only, for now** — codex-cli has no env-var equivalent for exporter/endpoint
+config on this version; that needs an `[otel]` block baked into
+`/sandbox/.codex/config.toml` at sandbox creation, which this repo does not
+yet do (unlike `keycloak-oidc`'s `scripts/14-provision-codex-sandbox.sh`).
+`agent_env` warns rather than silently no-op when `OWL_AGENT=codex`.
+
+As with the metrics endpoint, the collector must be addressed by its
+**fully qualified** Service name — a sandbox cannot resolve the bare
+`owl-audit-collector`, because the supervisor's policy DNS answers only for
+names it already has verbatim. Getting this wrong is silent: Claude Code
+does not report export failures, the turn completes normally, and the only
+symptom is a dashboard whose nodes never grow MCP-server edges.
+
 ## Running it
 
 Needs the **Red Hat build of OpenTelemetry Operator** and
-`enableUserWorkload: true` on the cluster monitoring config.
+`enableUserWorkload: true` on the cluster monitoring config. Add the **Red
+Hat Tempo Operator** too if `AUDIT_TRACES_ENABLED=true` (see above).
 
 ```bash
 # The OTLP endpoint is compiled in, so the image is bound to a namespace.
@@ -165,6 +211,7 @@ verdict never does.
 | The alert | OpenShift console → Observe → Alerting |
 | The hook's own log | `cat /tmp/owl-session-auditor.log` inside the sandbox |
 | The tool-level trail | `scripts/audit.sh denied` |
+| Raw traces, when `AUDIT_TRACES_ENABLED=true` | the Jaeger UI Route from `helm/audit-tempo` (`oc get route -l app.kubernetes.io/managed-by=tempo-operator`) |
 
 The last two together are the demonstration: the auditor says *the agent
 tried to sign an order and was refused*, and the audit trail shows the
@@ -200,4 +247,11 @@ matching `DENIED` row against Amaya's name, at the same scenario time.
   from a different repository. The app is generic over the metric names
   OWL emits, so configuring it beat forking a Rust web app for no
   behavioural difference — but OWL does not control its release cadence.
+- **Per-MCP-call tracing is Claude Code only.** `OWL_AGENT=codex` with
+  `AUDIT_TRACES_ENABLED=true` prints a warning and does nothing — see
+  "Per-MCP-call detail" above.
+- **The trace store is ephemeral.** `helm/audit-tempo` uses in-memory
+  storage by design; trace history does not survive a pod restart, and
+  there is no auth on ingest/query (acceptable only because the whole
+  audience is already inside the cluster's own auth boundary).
 - **None of this has run.** See [`../UNVERIFIED.md`](../UNVERIFIED.md).

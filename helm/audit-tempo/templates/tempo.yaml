@@ -1,0 +1,29 @@
+{{/*
+metadata.name is fixed to "audit" (not templated on .Release.Name) purely
+for a predictable, greppable resource name matching this repo's other
+audit-* infra (owl-audit collector, owl-audit-dashboard) -- NOT load-bearing
+like owl-audit-collector's own fixed name (see helm/audit-collector/Chart.yaml).
+Renaming is safe; just re-point helm/audit-collector's traces exporter
+endpoint (its values.yaml `tempo.endpoint`) to match.
+*/}}
+apiVersion: tempo.grafana.com/v1alpha1
+kind: TempoMonolithic
+metadata:
+  name: audit
+  labels:
+    app.kubernetes.io/part-of: abds-owl
+spec:
+  storage:
+    traces:
+      # Ephemeral, no PVC -- ties trace history to this pod's lifetime, same
+      # tradeoff this repo already makes for other demo-scoped infra. `oc
+      # explain tempomonolithic.spec.storage.traces` confirms `memory` is
+      # this field's own documented default (2Gi tmpfs) -- listed here
+      # explicitly rather than left implicit, so the tradeoff is visible.
+      backend: memory
+  {{- if .Values.jaegerui.enabled }}
+  jaegerui:
+    enabled: true
+    route:
+      enabled: {{ .Values.jaegerui.route.enabled }}
+  {{- end }}

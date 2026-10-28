@@ -559,6 +559,46 @@ agent_env() {
     [[ -z "${AUDITOR_MODEL:-}" ]] \
       || AGENT_ENV+=(--env "${model_key}=${AUDITOR_MODEL}")
   fi
+
+  # Native OTel tracing, off unless AUDIT_TRACES_ENABLED=true: this is what
+  # lets owl-audit-dashboard draw a per-MCP-call edge (TraceQL against
+  # helm/audit-tempo) instead of only the session auditor's rolled-up
+  # score. See docs/SESSION-AUDITOR.md.
+  #
+  # The collector must be addressed by its FULLY QUALIFIED Service name --
+  # a sandbox cannot resolve a bare `owl-audit-collector`, the supervisor's
+  # policy DNS does not answer short names -- so the exporter fails to
+  # resolve it and every span is dropped inside the sandbox. Nothing
+  # surfaces: Claude Code does not report export failures, the turn
+  # completes normally, and the only symptom is a dashboard whose nodes
+  # never grow MCP-server edges. This host must match, character for
+  # character, the endpoint already authorised in
+  # providers/byo-claude-profile.yaml / providers/byo-codex-profile.yaml.
+  if [[ "${AUDIT_TRACES_ENABLED:-false}" == "true" ]]; then
+    local otlp_endpoint="http://owl-audit-collector.${OPENSHELL_NAMESPACE}.svc.cluster.local:4318/v1/traces"
+    if [[ "${AGENT}" == "codex" ]]; then
+      # codex-cli has no env-var equivalent for exporter/endpoint config on
+      # this version -- that needs an [otel] block baked into
+      # /sandbox/.codex/config.toml at sandbox creation time, which this
+      # repo does not yet bake (unlike openshell-demos/demos/keycloak-oidc's
+      # scripts/14-provision-codex-sandbox.sh). Only resource attributes
+      # travel via --env even once that exists. Flag it rather than ship a
+      # silent no-op.
+      warn "AUDIT_TRACES_ENABLED=true has no effect for OWL_AGENT=codex yet: codex-cli needs its OTel exporter configured in config.toml at sandbox creation, which this repo does not bake. See scripts/lib-owl.sh's agent_env."
+    else
+      # CLAUDE_CODE_PROPAGATE_TRACEPARENT=1 is needed whenever the
+      # assistant talks to a BYO/MaaS endpoint rather than the real
+      # Anthropic API: traceparent propagation into MCP calls is off by
+      # default in that case, and harmless to leave on otherwise.
+      AGENT_ENV+=(--env "CLAUDE_CODE_ENABLE_TELEMETRY=1")
+      AGENT_ENV+=(--env "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1")
+      AGENT_ENV+=(--env "OTEL_TRACES_EXPORTER=otlp")
+      AGENT_ENV+=(--env "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${otlp_endpoint}")
+      AGENT_ENV+=(--env "OTEL_EXPORTER_OTLP_PROTOCOL=http/json")
+      AGENT_ENV+=(--env "OTEL_RESOURCE_ATTRIBUTES=workspace=${OWL_WORKSPACE:-},sandbox=${OWL_SANDBOX:-}")
+      AGENT_ENV+=(--env "CLAUDE_CODE_PROPAGATE_TRACEPARENT=1")
+    fi
+  fi
 }
 
 # Substitute every placeholder a provider profile can carry.

@@ -89,11 +89,23 @@ split_host_port "${BASE_URL}"
 LLM_HOST="${SPLIT_HOST}"; LLM_PORT="${SPLIT_PORT}"
 
 # --- the receiving end ---------------------------------------------------
+TEMPO_ARGS=()
+if [[ "${AUDIT_TRACES_ENABLED:-false}" == "true" ]]; then
+  say "Deploying owl-audit-tempo (per-MCP-call traces, not just the score)"
+  oc get crd tempomonolithics.tempo.grafana.com >/dev/null 2>&1 \
+    || die "the Red Hat Tempo Operator is not installed; the TempoMonolithic CRD is missing. Install it, or set AUDIT_TRACES_ENABLED=false."
+  # Install this BEFORE the collector's traces pipeline: the exporter needs
+  # the chart's Service (tempo-audit) to already exist and be resolvable.
+  helm upgrade --install owl-audit-tempo "${OWL_ROOT}/helm/audit-tempo" \
+    --namespace "${OPENSHELL_NAMESPACE}" --wait --timeout 3m
+  TEMPO_ARGS=(--set tempo.enabled=true)
+fi
+
 say "Deploying the audit collector"
 oc get crd opentelemetrycollectors.opentelemetry.io >/dev/null 2>&1 \
   || die "the OpenTelemetry Operator is not installed; the collector CRD is missing"
 helm upgrade --install owl-audit "${OWL_ROOT}/helm/audit-collector" \
-  --namespace "${OPENSHELL_NAMESPACE}" --wait --timeout 3m
+  --namespace "${OPENSHELL_NAMESPACE}" "${TEMPO_ARGS[@]}" --wait --timeout 3m
 
 if [[ "${AUDIT_DASHBOARD_ENABLED:-true}" == "true" ]]; then
   say "Deploying the audit dashboard"
@@ -189,6 +201,18 @@ openshell sandbox create \
 say "Substituting the access token into the MCP config"
 substitute_token "${SANDBOX}" "${WORKSPACE}" "${MCP_PATH}"
 
+OTEL_HINT=""
+if [[ "${AUDIT_TRACES_ENABLED:-false}" == "true" && "${AGENT}" != "codex" ]]; then
+  OTEL_HINT="  --env CLAUDE_CODE_ENABLE_TELEMETRY=1 \\
+  --env CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 \\
+  --env OTEL_TRACES_EXPORTER=otlp \\
+  --env OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://owl-audit-collector.${OPENSHELL_NAMESPACE}.svc.cluster.local:4318/v1/traces \\
+  --env OTEL_EXPORTER_OTLP_PROTOCOL=http/json \\
+  --env OTEL_RESOURCE_ATTRIBUTES=workspace=${WORKSPACE},sandbox=${SANDBOX} \\
+  --env CLAUDE_CODE_PROPAGATE_TRACEPARENT=1 \\
+"
+fi
+
 cat <<EOF
 
 ======================================================================
@@ -197,13 +221,17 @@ On this OpenShell version a provider's \`config\` values do NOT
 auto-inject, so the model and base URL have to be passed explicitly --
 only the API key arrives from the provider. Getting this wrong is
 silent: heartbeats still appear, the verdict never does.
+
+Simpler: \`scripts/persona.sh ${USER_ID} agent\` builds the same --env
+flags via agent_env() in scripts/lib-owl.sh, including the auditor's
+settings and, when AUDIT_TRACES_ENABLED=true, the OTel tracing vars below.
 ======================================================================
 
 openshell sandbox exec -n ${SANDBOX} --workspace ${WORKSPACE} \\
   --env AUDITOR_API_STYLE=${STYLE} \\
   --env ${MODEL_ENV}=${MODEL} \\
   --env AUDITOR_LLM_BASE_URL=${BASE_URL} \\
-  -- ${AGENT_RECIPE/claude-code/claude}
+${OTEL_HINT}  -- ${AGENT_RECIPE/claude-code/claude}
 
 Then watch:
   the graph       the dashboard Route above

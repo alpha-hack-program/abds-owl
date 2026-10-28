@@ -104,6 +104,7 @@ Three things are deliberately absent, and each is load-bearing:
 | Charts | `spiffe/spire` 0.30.3 and `spiffe/spire-crds` 0.6.1 | step 06, SPIFFE path |
 | Operator | Red Hat build of OpenTelemetry | optional, the session auditor |
 | ClusterRoleBinding | `owl-audit-dashboard-…-cluster-monitoring-view` | optional, `AUDIT_DASHBOARD_ENABLED=true` |
+| Operator | Red Hat Tempo Operator | optional, per-MCP-call traces, `AUDIT_TRACES_ENABLED=true` — see [`docs/SESSION-AUDITOR.md`](SESSION-AUDITOR.md) |
 
 SPIRE comes from the upstream hardened charts, installed by `scripts/06`,
 **not** from Red Hat's Zero Trust Workload Identity Manager. That operator
@@ -947,6 +948,12 @@ scripts/09-provision-audited-staff.sh amaya
 This **replaces** Amaya's sandbox — the auditor is baked into the image, so
 it cannot be added to one that already exists. Her workspace, provider and
 refresh token survive. See [`SESSION-AUDITOR.md`](SESSION-AUDITOR.md).
+
+**Want per-MCP-call detail in the dashboard, not just the rolled-up
+score?** Install the Red Hat Tempo Operator, set
+`AUDIT_TRACES_ENABLED=true` in `.env`, and re-run the same command — see
+[`SESSION-AUDITOR.md`](SESSION-AUDITOR.md#per-mcp-call-detail-native-tracing-not-the-hook).
+Claude Code only for now.
 
 **Did it land?**
 

@@ -1,0 +1,7 @@
+# Human-inspectable stopgap only -- a quick way to eyeball traces via a
+# route without building anything. Not a substitute for owl-audit-dashboard,
+# which already queries this instance via TraceQL; that's separate.
+jaegerui:
+  enabled: true
+  route:
+    enabled: true

@@ -67,7 +67,7 @@ cargo test --workspace                       # 290, all green
 cd apps && cargo test                         # 82 -- the desktop app is its own workspace
 cargo clippy --workspace --all-targets -- -D warnings
 for s in scripts/*.sh; do bash -n "$s"; done
-for c in helm/audit-collector helm/audit-dashboard helm/owl helm/garak-envoy policies; do helm lint "$c"; done
+for c in helm/audit-collector helm/audit-dashboard helm/audit-tempo helm/owl helm/garak-envoy policies; do helm lint "$c"; done
 ```
 
 `helm/openshell` is a values overlay, not a chart — `helm lint` on it
@@ -181,6 +181,6 @@ produces, and the upstream issues:
 | [`DECISIONS.md`](DECISIONS.md) | choices made, and why |
 | [`docs/scene1-design.md`](docs/scene1-design.md) | the scene's reasoning |
 | [`docs/SPIFFE.md`](docs/SPIFFE.md) | the preview path |
-| [`docs/SESSION-AUDITOR.md`](docs/SESSION-AUDITOR.md) | scoring an agent's turns |
+| [`docs/SESSION-AUDITOR.md`](docs/SESSION-AUDITOR.md) | scoring an agent's turns, and the per-MCP-call trace graph alongside it |
 | [`docs/MQTT.md`](docs/MQTT.md) | sensor reports over a feed, and why they are admitted on the scenario clock |
 | [`docs/GARAK-REDTEAM.md`](docs/GARAK-REDTEAM.md) | red-teaming a staff sandbox with EvalHub + Garak -- design only, UNVERIFIED |

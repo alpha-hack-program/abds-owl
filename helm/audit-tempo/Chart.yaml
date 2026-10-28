@@ -1,0 +1,30 @@
+apiVersion: v2
+name: owl-audit-tempo
+description: >-
+  A dedicated, OWL-owned Tempo instance that stores the traces
+  helm/audit-collector forwards to it -- native OTel tracing from the
+  STAFF sandboxes, which is what lets owl-audit-dashboard draw a
+  per-MCP-call edge instead of the session auditor's rolled-up score. See
+  docs/SESSION-AUDITOR.md. Ephemeral in-memory storage, no PVC, by design:
+  this is demo-scoped infra that doesn't need to survive restarts, same
+  philosophy as this repo's other ephemeral demo infra. Requires the Red
+  Hat Tempo Operator to already be installed on the cluster -- this chart
+  only creates an instance, not the operator/CRDs.
+
+  Deliberately separate from any other TempoMonolithic a shared cluster may
+  already run for a different consumer -- OWL owns its own trace store,
+  same as it owns its own namespace and realm.
+
+  Unlike helm/audit-collector, this release's name is NOT load-bearing:
+  nothing outside this chart hardcodes a hostname for it at compile time
+  (compare audit-collector/Chart.yaml, where the Service name IS compiled
+  into owl-session-auditor). Renaming is safe as long as
+  audit-collector/templates/collector.yaml's traces exporter endpoint
+  (`tempo.endpoint` in its values.yaml) still points at this chart's
+  Service, `tempo-audit`.
+
+  Adapted from alpha-hack-program/openshell-demos demo/keycloak-oidc
+  audit-tempo (commit 44b1312).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

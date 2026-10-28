@@ -161,13 +161,22 @@ Three properties shape the code:
 3. **Enemy strength is always a range.** `PowerRange` has no constructor that
    drops the uncertainty.
 
-### The MCP Gateway (optional)
+### The MCP Gateway (required)
 
-Off by default (`mcpGateway.enabled: false`) — scene 1 works with sandboxes
-reaching the six Services directly, as the diagram above shows. Turning it on
-routes external, OIDC-authenticated access to OWL's servers through a shared
-RHCL (Kuadrant) MCP Gateway instead: one chokepoint with per-tool
-authorization rules, rather than six independent Envoy sidecars.
+Scene 1's authorization story works with sandboxes reaching the six Services
+directly, as the diagram above shows (`mcpGateway.enabled: false` is still
+the chart default). **Project decision: treat the gateway as required**,
+not optional hardening — see [DECISIONS.md](DECISIONS.md).
+
+One note so this isn't read as more than it is: the gap this repo currently
+has — no per-MCP-call detail in `owl-audit-dashboard` — does **not**
+technically require the gateway to close. The sibling `keycloak-oidc` demo
+gets its `user → sandbox → MCP-server` graph straight from Claude Code's/
+Codex's native OTel trace spans (`mcp__<server>__<tool>` as a span
+attribute), queried live from Tempo via TraceQL, with no gateway in the
+path. Turning on the gateway is a separate, additive hardening step — one
+chokepoint with per-tool authorization rules instead of six independent
+Envoy sidecars — adopted here as policy regardless.
 
 **This repo only registers OWL's own servers against the gateway. It does
 not install the gateway itself.** The `Gateway` object, the two required OLM
