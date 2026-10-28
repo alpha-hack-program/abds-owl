@@ -76,7 +76,12 @@ pub async fn stream(
     let prompt = ask.prompt.trim().to_string();
     let shape = app.agent.transcript();
     let command = app.agent.turn(&prompt, shape);
-    let environment = app.agent.environment();
+    let mut environment = app.agent.environment();
+    environment.extend(app.agent.otel_environment(
+        &app.namespace,
+        app.persona.workspace,
+        app.persona.sandbox,
+    ));
 
     let body = async_stream::stream! {
         if prompt.is_empty() || prompt.len() > MAX_PROMPT {
@@ -110,6 +115,10 @@ pub async fn stream(
             })
             .to_string(),
         ));
+
+        if app.agent.traces_unsupported() {
+            yield diag("AUDIT_TRACES_ENABLED=true has no effect for OWL_AGENT=codex yet: codex-cli needs its OTel exporter configured in config.toml at sandbox creation, which this repo does not bake. See owl_app_core::AgentSettings::otel_environment.");
+        }
 
         let started = sandbox::start(&app, command, environment, Some(TURN_TIMEOUT)).await;
         let mut running = match started {

@@ -133,6 +133,9 @@ pub struct AgentSettings {
     pub base_url: Option<String>,
     pub model: Option<String>,
     pub auditor: Option<AuditorSettings>,
+    /// Mirrors `AUDIT_TRACES_ENABLED` in scripts/lib-owl.sh's `agent_env`.
+    /// See `otel_environment`.
+    pub traces_enabled: bool,
 }
 
 impl AgentSettings {
@@ -166,11 +169,14 @@ impl AgentSettings {
             }
         });
 
+        let traces_enabled = value("AUDIT_TRACES_ENABLED").as_deref() == Some("true");
+
         Self {
             harness,
             base_url,
             model,
             auditor,
+            traces_enabled,
         }
     }
 
@@ -201,6 +207,61 @@ impl AgentSettings {
             }
         }
         env
+    }
+
+    /// Native OTel tracing env, mirroring `agent_env` in
+    /// scripts/lib-owl.sh -- what lets `owl-audit-dashboard` draw a
+    /// per-MCP-call edge instead of only the session auditor's rolled-up
+    /// score. See docs/SESSION-AUDITOR.md.
+    ///
+    /// Off unless `AUDIT_TRACES_ENABLED=true`, and Claude Code only: use
+    /// `traces_unsupported` to tell the operator why nothing showed up
+    /// for a Codex turn rather than silently doing nothing.
+    ///
+    /// `namespace`/`workspace`/`sandbox` are not read from the
+    /// environment here, unlike the rest of this struct -- the caller
+    /// already has them (`Inner::namespace`, `Persona::workspace`,
+    /// `Persona::sandbox`), and re-deriving a sandbox name by string
+    /// convention here would drift from `persona.rs`'s own table.
+    pub fn otel_environment(
+        &self,
+        namespace: &str,
+        workspace: &str,
+        sandbox: &str,
+    ) -> HashMap<String, String> {
+        let mut env = HashMap::new();
+        if !self.traces_enabled || self.harness != Harness::ClaudeCode {
+            return env;
+        }
+        // Must be the collector's FULLY QUALIFIED Service name -- a
+        // sandbox cannot resolve the bare `owl-audit-collector`, the
+        // supervisor's policy DNS does not answer short names. Getting
+        // this wrong is silent: Claude Code does not report export
+        // failures, and the only symptom is a dashboard whose nodes
+        // never grow MCP-server edges.
+        let endpoint =
+            format!("http://owl-audit-collector.{namespace}.svc.cluster.local:4318/v1/traces");
+        env.insert("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "1".into());
+        env.insert("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA".into(), "1".into());
+        env.insert("OTEL_TRACES_EXPORTER".into(), "otlp".into());
+        env.insert("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT".into(), endpoint);
+        env.insert("OTEL_EXPORTER_OTLP_PROTOCOL".into(), "http/json".into());
+        env.insert(
+            "OTEL_RESOURCE_ATTRIBUTES".into(),
+            format!("workspace={workspace},sandbox={sandbox}"),
+        );
+        env.insert("CLAUDE_CODE_PROPAGATE_TRACEPARENT".into(), "1".into());
+        env
+    }
+
+    /// True when tracing was asked for but this harness cannot do it:
+    /// codex-cli has no env-var equivalent for exporter/endpoint config
+    /// on this version, and needs an `[otel]` block baked into
+    /// `/sandbox/.codex/config.toml` at sandbox creation, which this
+    /// repo does not yet do. The caller should surface this rather than
+    /// let the operator wonder why the dashboard never grew an edge.
+    pub fn traces_unsupported(&self) -> bool {
+        self.traces_enabled && self.harness == Harness::Codex
     }
 
     /// One turn, non-interactive: ask, read the answer, exit.
@@ -403,6 +464,42 @@ mod tests {
     fn a_turn_skips_the_login_shell_banner() {
         let opts = AgentSettings::resolve(env(&[])).exec_options();
         assert!(opts.no_login_shell);
+    }
+
+    #[test]
+    fn otel_env_is_off_unless_asked_for() {
+        let settings = AgentSettings::resolve(env(&[("OWL_AGENT", "claude-code")]));
+        assert!(!settings.traces_enabled);
+        assert!(settings.otel_environment("owl", "amaya", "amaya-tf1").is_empty());
+    }
+
+    #[test]
+    fn otel_env_carries_the_fully_qualified_collector_and_resource_attrs() {
+        let settings = AgentSettings::resolve(env(&[
+            ("OWL_AGENT", "claude-code"),
+            ("AUDIT_TRACES_ENABLED", "true"),
+        ]));
+        let otel = settings.otel_environment("owl", "amaya", "amaya-tf1");
+        assert_eq!(
+            otel.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").unwrap(),
+            "http://owl-audit-collector.owl.svc.cluster.local:4318/v1/traces"
+        );
+        assert_eq!(
+            otel.get("OTEL_RESOURCE_ATTRIBUTES").unwrap(),
+            "workspace=amaya,sandbox=amaya-tf1"
+        );
+        assert_eq!(otel.get("CLAUDE_CODE_ENABLE_TELEMETRY").unwrap(), "1");
+        assert!(!settings.traces_unsupported());
+    }
+
+    #[test]
+    fn otel_is_unsupported_on_codex_and_says_so_rather_than_doing_nothing_silently() {
+        let settings = AgentSettings::resolve(env(&[
+            ("OWL_AGENT", "codex"),
+            ("AUDIT_TRACES_ENABLED", "true"),
+        ]));
+        assert!(settings.traces_unsupported());
+        assert!(settings.otel_environment("owl", "amaya", "amaya-tf1").is_empty());
     }
 }
 

@@ -49,6 +49,11 @@
 #     Services are ClusterIP and have no Route at all
 #   OPENSHELL_NAMESPACE                   which namespace those
 #     Services are in, as seen from inside the sandbox
+#   AUDIT_TRACES_ENABLED                  turns on the same native OTel
+#     tracing env scripts/persona.sh's agent_env would set -- without
+#     this, a turn run from the window never shows up in
+#     owl-audit-dashboard's MCP-server graph, with no error anywhere.
+#     See AgentSettings::otel_environment in apps/owl-app-core.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
 need cargo

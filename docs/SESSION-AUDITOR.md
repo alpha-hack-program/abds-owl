@@ -145,19 +145,36 @@ Three pieces, all additive, none touching the hook/classifier above:
    pipeline; needs the Red Hat Tempo Operator already on the cluster.
 2. **The collector's traces pipeline** — `helm/audit-collector` already
    supports this (`tempo.enabled` in its `values.yaml`); nothing to edit.
-3. **Tracing env vars on the sandbox** — `scripts/lib-owl.sh`'s `agent_env`
-   adds the seven `CLAUDE_CODE_*`/`OTEL_*` vars at exec time when
-   `AUDIT_TRACES_ENABLED=true`. The egress is already authorised:
+3. **Tracing env vars on the exec that starts the agent** — gated on
+   `AUDIT_TRACES_ENABLED=true`, in **two independent places that must
+   both be right**, because there are two ways to start a persona's
+   agent and this repo has two copies of `agent_env`'s logic:
+   - `scripts/lib-owl.sh`'s `agent_env`, used by `scripts/persona.sh <p>
+     agent` and by the `--env` line `09-provision-audited-staff.sh`
+     prints.
+   - `AgentSettings::otel_environment` in `apps/owl-app-core/src/agent.rs`
+     (its Rust twin), used by `scripts/owl-app.sh window <persona>` —
+     the desktop app. It does not call `persona.sh` or source `.env`
+     itself; `scripts/owl-app.sh`'s own comment lists which vars it reads.
+   Getting only one of these right shows up as: the dashboard tracks one
+   sandbox node correctly, one MCP server shows up because a single
+   manually-traced turn produced it, and then nothing else ever appears
+   no matter how much real MCP traffic the window's own turns generate —
+   because the window was never tracing in the first place.
+
+   The egress is already authorised either way:
    `providers/byo-claude-profile.yaml` and `byo-codex-profile.yaml` both
    already grant `owl-audit-collector.<namespace>.svc.cluster.local:4318`.
 
 Setting `AUDIT_TRACES_ENABLED=true` in `.env` and re-running
-`scripts/09-provision-audited-staff.sh` does all three. **Claude Code
-only, for now** — codex-cli has no env-var equivalent for exporter/endpoint
-config on this version; that needs an `[otel]` block baked into
-`/sandbox/.codex/config.toml` at sandbox creation, which this repo does not
-yet do (unlike `keycloak-oidc`'s `scripts/14-provision-codex-sandbox.sh`).
-`agent_env` warns rather than silently no-op when `OWL_AGENT=codex`.
+`scripts/09-provision-audited-staff.sh` does 1 and 2, and turns tracing on
+for both exec paths in 3. **Claude Code only, for now** — codex-cli has no
+env-var equivalent for exporter/endpoint config on this version; that needs
+an `[otel]` block baked into `/sandbox/.codex/config.toml` at sandbox
+creation, which this repo does not yet do (unlike `keycloak-oidc`'s
+`scripts/14-provision-codex-sandbox.sh`). Both `agent_env` and
+`AgentSettings::traces_unsupported` surface this rather than silently
+no-op when `OWL_AGENT=codex`.
 
 As with the metrics endpoint, the collector must be addressed by its
 **fully qualified** Service name — a sandbox cannot resolve the bare
