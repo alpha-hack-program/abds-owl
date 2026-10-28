@@ -5,3 +5,15 @@ jaegerui:
   enabled: true
   route:
     enabled: true
+
+# owl-audit-dashboard's TraceQL query never sets `spss` (spans per
+# spanset), so Tempo's own server-side default applies -- and that
+# default is 3. One Claude Code turn is one trace: a turn that calls
+# more than 3 distinct MCP servers has the rest permanently invisible to
+# the dashboard for that trace, not just delayed, no matter how many
+# times it's queried. Raising Tempo's own default (rather than the
+# dashboard, which is pinned and cannot be told to ask for more) fixes
+# this at the source. `max_spans_per_span_set` is this field's own
+# ceiling (100); confirm with `curl .../status/config` under
+# query_frontend.search if either value changes upstream.
+searchDefaultSpansPerSpanSet: 20

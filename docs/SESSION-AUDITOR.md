@@ -183,6 +183,40 @@ names it already has verbatim. Getting this wrong is silent: Claude Code
 does not report export failures, the turn completes normally, and the only
 symptom is a dashboard whose nodes never grow MCP-server edges.
 
+### Even with data flowing, a turn can still look incomplete
+
+One Claude Code turn is one trace. `owl-audit-dashboard`'s TraceQL query
+never sets `spss` (spans per spanset) itself — confirmed by reading
+`query_tempo_search` in the pinned dashboard's own source — so **Tempo's
+own server-side default applies**, and that default is 3
+(`query_frontend.search.default_spans_per_span_set`, confirmed live via
+`curl .../status/config`). A turn that calls more than 3 distinct MCP
+servers has the rest permanently invisible for that trace specifically —
+not delayed, not fixed by polling again — because the query itself never
+asked Tempo for more than 3.
+
+What looks like "the graph only ever shows one or two servers no matter
+how much real MCP traffic this sandbox generates" is this, not a bug in
+the collector or the dashboard's polling. The sandbox's accumulated
+`mcp_servers` list grows over time regardless (a server is never removed
+once seen), so it can look like a slow trickle rather than a hard cap —
+but any *single* turn above the cap is missing data for good.
+
+Fixed here by raising Tempo's own default rather than the dashboard
+(which is pinned and has no way to ask for more):
+`helm/audit-tempo`'s `searchDefaultSpansPerSpanSet` (default `20`, ceiling
+100). Confirmed live: a turn that called five servers in one trace went
+from 3 matched spans to 15 after the change, and the dashboard picked up
+every server from it on the next poll.
+
+A second, independent reason a server can be missing even though it
+really was called: Tempo's ephemeral storage (`backend: memory`, no PVC,
+see `helm/audit-tempo/README.md`) ages traces out permanently. An old
+trace that already fell out of retention is gone from every future query,
+span cap or not. Either way, the complete non-lossy record is
+`scripts/audit.sh` / Postgres's `shared.audit` — the dashboard is a live,
+best-effort view on top, not a replacement for it.
+
 ## Running it
 
 Needs the **Red Hat build of OpenTelemetry Operator** and

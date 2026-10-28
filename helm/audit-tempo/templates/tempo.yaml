@@ -27,3 +27,16 @@ spec:
     route:
       enabled: {{ .Values.jaegerui.route.enabled }}
   {{- end }}
+  {{- if .Values.searchDefaultSpansPerSpanSet }}
+  # Nests one level deeper than it looks like it should: the overlay goes
+  # under extraConfig.tempo, not extraConfig.query_frontend directly --
+  # `oc explain tempomonolithic.spec.extraConfig` confirms `tempo` is the
+  # only field, merged into the operator's generated Tempo config.
+  # Getting this wrong fails at apply time ("field not declared in
+  # schema"), not silently.
+  extraConfig:
+    tempo:
+      query_frontend:
+        search:
+          default_spans_per_span_set: {{ .Values.searchDefaultSpansPerSpanSet }}
+  {{- end }}

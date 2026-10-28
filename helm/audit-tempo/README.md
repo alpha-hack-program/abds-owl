@@ -66,10 +66,11 @@ with TraceQL.
 |---|---|---|
 | `jaegerui.enabled` | `true` | Render the Jaeger UI alongside Tempo -- a quick, human-inspectable way to eyeball traces without building anything. Not a substitute for `owl-audit-dashboard`. |
 | `jaegerui.route.enabled` | `true` | Expose the Jaeger UI via an OpenShift Route. |
+| `searchDefaultSpansPerSpanSet` | `20` | Tempo's own `query_frontend.search.default_spans_per_span_set`, applied via `extraConfig.tempo` (nests one level deeper than `spec.extraConfig.query_frontend` looks like it should -- `oc explain tempomonolithic.spec.extraConfig` confirms `tempo` is the only field). `owl-audit-dashboard`'s TraceQL query never sets `spss` itself, so this server-side default is what actually bounds it. Ceiling is 100 (`max_spans_per_span_set`). |
 
 ## Known limitations
 
-- **Ephemeral by design**: `storage.traces.backend: memory` (this field's own documented default) means trace history doesn't survive a pod restart. Fine for a demo; not a real retention story.
+- **Ephemeral by design**: `storage.traces.backend: memory` (this field's own documented default) means trace history doesn't survive a pod restart. Fine for a demo; not a real retention story. A trace that has already aged out this way is gone for every query, permanently -- not just slow to answer.
 - **No auth on ingest/query** -- the Tempo Operator's own install-time warning is explicit that a `TempoMonolithic` without multi-tenancy provides no authentication or authorization on the ingest or query paths, and is not supported on OpenShift as a production pattern. Acceptable here because the whole audience is already inside the cluster's own auth boundary.
 - `spec.jaegerui.enabled` may be flagged deprecated by newer Tempo Operator versions but still functions today -- produces a working `tempo-audit-jaegerui` Service + Route. Re-check this field's replacement before the Operator version bumps far enough to actually remove it.
 - Single instance, no HA -- same tradeoff as `audit-collector`.
