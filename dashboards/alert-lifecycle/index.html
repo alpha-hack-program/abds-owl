@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Alert lifecycle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<main class="page">
+
+  <header class="page-header">
+    <h1>Alert lifecycle</h1>
+    <p class="subtitle">Each row is one alert. Every alert starts at the left edge when it is generated; bubbles mark the time elapsed since then.</p>
+
+    <div class="kpi-row" id="kpi-row" aria-label="Alert summary">
+      <div class="kpi-tile">
+        <div class="kpi-value" id="kpi-in-progress">&nbsp;</div>
+        <div class="kpi-label">In progress</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-value" id="kpi-awaiting-approval">&nbsp;</div>
+        <div class="kpi-label">Awaiting approval</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-value" id="kpi-executed-approved">&nbsp;</div>
+        <div class="kpi-label">Executed or approved</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-value" id="kpi-denied">&nbsp;</div>
+        <div class="kpi-label">Denied</div>
+      </div>
+    </div>
+  </header>
+
+  <section class="card legend-card">
+    <h2 class="card-eyebrow">Alert stages, grouped by who acts</h2>
+    <div class="legend-grid" id="legend-grid"></div>
+  </section>
+
+  <section class="card timeline-card">
+    <div class="axis-row">
+      <div class="axis-spacer" aria-hidden="true"></div>
+      <div class="axis-track" id="axis-track">
+        <span class="axis-caption">Time since alert generated</span>
+      </div>
+    </div>
+    <div class="alert-rows" id="alert-rows"></div>
+    <p class="footnote">Sample data for layout only. After COA selected, an alert either executes directly or requests approval, which ends as approved or denied. Dashed line and vertical marker = still waiting, marker shows time elapsed so far.</p>
+  </section>
+
+</main>
+
+<!-- Templates -->
+
+<template id="tpl-legend-role">
+  <div class="legend-role">
+    <h3 class="legend-role-name"></h3>
+    <ul class="legend-stage-list"></ul>
+  </div>
+</template>
+
+<template id="tpl-legend-stage">
+  <li class="legend-stage">
+    <span class="legend-dot" aria-hidden="true"></span>
+    <span class="legend-stage-text">
+      <span class="legend-stage-label"></span>
+      <span class="legend-stage-action"></span>
+    </span>
+  </li>
+</template>
+
+<template id="tpl-axis-tick">
+  <div class="axis-tick">
+    <span class="axis-tick-label"></span>
+  </div>
+</template>
+
+<template id="tpl-row">
+  <div class="alert-row">
+    <div class="alert-info">
+      <div class="alert-info-top">
+        <span class="alert-id"></span>
+        <span class="severity-chip"></span>
+      </div>
+      <div class="alert-title"></div>
+      <div class="alert-status"></div>
+    </div>
+    <div class="alert-track">
+      <div class="track-gridlines" aria-hidden="true"></div>
+      <div class="track-line-solid"></div>
+      <div class="track-line-dashed"></div>
+      <div class="track-elapsed-marker"></div>
+      <div class="track-bubbles"></div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-bubble">
+  <div class="bubble">
+    <span class="bubble-icon" aria-hidden="true"></span>
+    <span class="sr-only"></span>
+  </div>
+</template>
+
+<!-- Icon fragments, cloned into bubbles by app.js -->
+<template id="icon-play">
+  <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor"/></svg>
+</template>
+<template id="icon-clock">
+  <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.2 V8 L10.8 9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+</template>
+<template id="icon-check">
+  <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M3.5 8.3 L6.5 11.3 L12.5 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</template>
+<template id="icon-x">
+  <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 4 L12 12 M12 4 L4 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+{
+  "spanMinutes": 40,
+  "now": 52,
+  "stages": [
+    { "key": "generated", "label": "Generated", "role": "Autonomous agent", "action": "Raises the alert", "color": "#8b93a0" },
+    { "key": "coasGenerated", "label": "COAs generated", "role": "J2 Officer", "action": "Runs Assess to produce the COAs", "color": "#5598e7" },
+    { "key": "coaSelected", "label": "COA selected", "role": "Commander", "action": "Chooses a COA", "color": "#256abf" },
+    { "key": "executed", "label": "Executed", "role": "Commander", "action": "Executes the COA", "color": "#199e70", "icon": "play" },
+    { "key": "approvalRequested", "label": "Approval requested", "role": "Commander", "action": "Asks for approval instead", "color": "#fab219", "icon": "clock" },
+    { "key": "approved", "label": "Approved", "role": "Division Commander", "action": "Approves the request", "color": "#0ca30c", "icon": "check" },
+    { "key": "denied", "label": "Denied", "role": "Division Commander", "action": "Denies the request", "color": "#d03b3b", "icon": "x" }
+  ],
+  "alerts": [
+    {
+      "id": "ALT-2041",
+      "title": "Outbound traffic to unrecognised host",
+      "severity": "High",
+      "events": { "generated": 2, "coasGenerated": 11, "coaSelected": 15, "executed": 18 }
+    },
+    {
+      "id": "ALT-2042",
+      "title": "Credential stuffing on VPN gateway",
+      "severity": "Critical",
+      "events": { "generated": 3, "coasGenerated": 8, "coaSelected": 12, "approvalRequested": 16, "approved": 26 }
+    },
+    {
+      "id": "ALT-2043",
+      "title": "Privilege change on service account",
+      "severity": "Medium",
+      "events": { "generated": 4, "coasGenerated": 14, "coaSelected": 20, "approvalRequested": 22, "denied": 40 }
+    },
+    {
+      "id": "ALT-2044",
+      "title": "Malware signature on workstation",
+      "severity": "High",
+      "events": { "generated": 5, "coasGenerated": 9, "coaSelected": 11, "executed": 13 }
+    },
+    {
+      "id": "ALT-2045",
+      "title": "Anomalous database export",
+      "severity": "Critical",
+      "events": { "generated": 20, "coasGenerated": 31, "coaSelected": 34, "approvalRequested": 37 }
+    },
+    {
+      "id": "ALT-2046",
+      "title": "Port scan from internal subnet",
+      "severity": "Low",
+      "events": { "generated": 7, "coasGenerated": 12, "coaSelected": 15, "executed": 21 }
+    },
+    {
+      "id": "ALT-2047",
+      "title": "Endpoint protection disabled",
+      "severity": "Medium",
+      "events": { "generated": 36, "coasGenerated": 48 }
+    },
+    {
+      "id": "ALT-2048",
+      "title": "Impossible travel login",
+      "severity": "High",
+      "events": { "generated": 43, "coasGenerated": 48 }
+    },
+    {
+      "id": "ALT-2049",
+      "title": "New admin account created",
+      "severity": "Medium",
+      "events": { "generated": 49 }
+    }
+  ]
+}
