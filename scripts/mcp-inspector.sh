@@ -38,6 +38,7 @@ HEADER_ARGS=()
 if [[ -n "$USERNAME" ]]; then
   echo "Fetching token for '${USERNAME}' from Keycloak (realm ${KEYCLOAK_REALM})..." >&2
   TOKEN="$(keycloak_token_for "$USERNAME")"
+  echo "THE TOKEN: ${TOKEN}"
   HEADER_ARGS=(--header "Authorization: Bearer ${TOKEN}")
   echo "Authenticated as: ${USERNAME}" >&2
 fi
