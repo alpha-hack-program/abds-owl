@@ -26,7 +26,13 @@ image:
   registry: "quay.io"
   # Replace with your own namespace before pushing.
   repository: "alpha-hack-program/abds-owl"
-  tag: "0.1.4"
+  # Placeholder, not a tag anyone deploys: scripts/04-deploy-owl.sh always
+  # overrides this with OWL_IMAGE_TAG, which scripts/build-images.sh derives
+  # fresh from the git commit on every build (crates/owl-core/tests/
+  # packaging.rs's the_deploy_script_always_overrides_the_charts_placeholder_tag
+  # pins that override). A bare `helm install` with no override deploys
+  # this placeholder and should fail to pull.
+  tag: "untagged"
   pullPolicy: IfNotPresent
 
 # The Envoy sidecar: the actual token/role enforcement point.

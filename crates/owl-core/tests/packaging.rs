@@ -80,20 +80,24 @@ fn build_images_builds_every_binary_crate() {
     );
 }
 
-/// The chart deploys a tag; the build script defaults to one. They drifted
-/// apart once already, which deploys an image nobody built.
+/// `helm/owl/values.yaml`'s `image.tag` is a placeholder: a hand-picked
+/// default once drifted from what `scripts/build-images.sh` actually built
+/// (it said 0.1.0 while the chart deployed 0.1.2), and the fix that
+/// followed -- deriving a fresh tag from the git commit on every build
+/// instead of hand-picking one -- means there is no longer a stable
+/// default for the two to agree on at all. What still has to be true is
+/// that `scripts/04-deploy-owl.sh` always overrides the placeholder with
+/// whatever OWL_IMAGE_TAG actually is: if that override line went missing,
+/// `helm upgrade` would silently fall back to the chart's placeholder and
+/// deploy an image nobody just built, which is the same failure this test
+/// has always guarded against.
 #[test]
-fn the_default_image_tag_matches_the_chart() {
-    let script = read("scripts/build-images.sh");
-    let values = read("helm/owl/values.yaml");
-    let chart_tag = values
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("tag: "))
-        .map(|t| t.trim().trim_matches('"').to_string())
-        .expect("image.tag in helm/owl/values.yaml");
+fn the_deploy_script_always_overrides_the_charts_placeholder_tag() {
+    let deploy = read("scripts/04-deploy-owl.sh");
     assert!(
-        script.contains(&chart_tag),
-        "helm/owl/values.yaml deploys tag {chart_tag}, which scripts/build-images.sh never mentions"
+        deploy.contains(r#"${OWL_IMAGE_TAG:+--set "image.tag=${OWL_IMAGE_TAG}"}"#),
+        "scripts/04-deploy-owl.sh no longer overrides image.tag; \
+         helm/owl/values.yaml's own placeholder would silently apply instead"
     );
 }
 

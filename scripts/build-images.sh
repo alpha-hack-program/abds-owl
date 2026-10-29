@@ -10,11 +10,34 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
 REGISTRY="${OWL_IMAGE_REGISTRY:-quay.io}"
 REPOSITORY="${OWL_IMAGE_REPOSITORY:-alpha-hack-program/abds-owl}"
-# Default must track helm/owl/values.yaml's image.tag. They drifted once
-# -- this said 0.1.0 while the chart deployed 0.1.2 -- and the only
-# reason it did not bite is that .env sets OWL_IMAGE_TAG explicitly.
-# Anyone building without .env would have pushed to the wrong tag.
-TAG="${OWL_IMAGE_TAG:-0.1.4}"
+
+# A hand-picked tag is the one thing `imagePullPolicy: IfNotPresent` cannot
+# recover from: a node that already has <tag> cached from some earlier,
+# unrelated build never notices the registry moved it, and keeps serving
+# the old content forever. That happened -- twice -- with 0.1.5 and 0.1.6,
+# both of which had already been used for something else weeks earlier on
+# this same cluster. So the tag is DERIVED, not chosen, unless the caller
+# sets OWL_IMAGE_TAG explicitly (e.g. to redeploy a known build without
+# rebuilding it). A git commit makes it self-describing too -- `git show
+# <tag>` always says what shipped.
+if [[ -n "${OWL_IMAGE_TAG:-}" ]]; then
+  TAG="${OWL_IMAGE_TAG}"
+  say "OWL_IMAGE_TAG=${TAG} set explicitly; using it as-is."
+else
+  need git
+  GIT_SHA="$(git -C "${OWL_ROOT}" rev-parse --short=12 HEAD)"
+  if [[ -n "$(git -C "${OWL_ROOT}" status --porcelain --untracked-files=no)" ]]; then
+    # Still unique across repeated dirty builds of the same uncommitted
+    # diff -- two builds five minutes apart must not collide either.
+    TAG="${GIT_SHA}-dirty-$(date +%s)"
+    warn "Working tree has uncommitted changes; tagging ${TAG}. Commit first for a reproducible build."
+  else
+    TAG="${GIT_SHA}"
+  fi
+  say "Derived OWL_IMAGE_TAG=${TAG} from the git commit."
+  owl_env_set OWL_IMAGE_TAG "${TAG}"
+  say "Wrote it to ${OWL_ENV_FILE} so scripts/04-deploy-owl.sh deploys exactly this build."
+fi
 
 if command -v podman >/dev/null 2>&1; then ENGINE=podman
 elif command -v docker >/dev/null 2>&1; then ENGINE=docker

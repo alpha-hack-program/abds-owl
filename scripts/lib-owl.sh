@@ -92,6 +92,27 @@ owl_tmpfile() {
   printf '%s' "${path}"
 }
 
+# Set KEY=value in the active env file (OWL_ENV_FILE), replacing an existing
+# *uncommented* assignment or appending a new one.
+#
+# Not `sed -i`: GNU and BSD (macOS) sed take that flag differently, and a
+# script that only runs on one of them is how this repo already lost an
+# afternoon once to mktemp --suffix. This goes through owl_tmpfile and `mv`
+# instead, which behaves the same everywhere.
+owl_env_set() {
+  local key="${1:?owl_env_set needs a key}" value="${2:?owl_env_set needs a value}"
+  local file="${OWL_ENV_FILE}"
+  [[ -f "${file}" ]] || : > "${file}"
+  local tmp; tmp="$(owl_tmpfile env "owl-env-set-${key}")"
+  if grep -q "^${key}=" "${file}"; then
+    awk -v k="${key}" -v v="${value}" -F'=' '$1==k{print k"="v; next}{print}' "${file}" > "${tmp}"
+  else
+    cp "${file}" "${tmp}"
+    printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
+  fi
+  mv "${tmp}" "${file}"
+}
+
 require_env() {
   # local: see the comment on need().
   local key
