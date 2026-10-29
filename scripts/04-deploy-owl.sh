@@ -44,6 +44,8 @@ helm upgrade --install owl "${OWL_ROOT}/helm/owl" \
   ${OWL_SIGHTING_CONSOLE_ENABLED:+--set "sightingConsole.enabled=${OWL_SIGHTING_CONSOLE_ENABLED}"} \
   ${MCP_GATEWAY_ENABLED:+--set "mcpGateway.enabled=${MCP_GATEWAY_ENABLED}"} \
   ${MCP_GATEWAY_REG_NAMESPACE:+--set "mcpGateway.registrationNamespace=${MCP_GATEWAY_REG_NAMESPACE}"} \
+  ${MCP_GATEWAY_SECTION_NAME:+--set "mcpGateway.sectionName=${MCP_GATEWAY_SECTION_NAME}"} \
+  ${MCP_GATEWAY_AUTHZ_SECTION_NAME:+--set "mcpGateway.authzSectionName=${MCP_GATEWAY_AUTHZ_SECTION_NAME}"} \
   --wait --timeout 5m
 
 # The audit stack: the collector that receives the session auditor's
