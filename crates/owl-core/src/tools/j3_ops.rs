@@ -613,6 +613,27 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         .and_then(|v| v.as_array())
         .cloned()
         .ok_or_else(|| OwlError::invalid("actions must be an array"))?;
+
+    // Mirrors mcp-maneuver's own vocabulary (evaluate_coa, maneuver.rs) so a
+    // COA that nothing can ever evaluate is refused here, at draft time,
+    // instead of being stored and then surfacing as a raw REFUSED/evidence
+    // card wherever the newest drafted COA is re-evaluated on every poll
+    // (the Recommendation panel, the COA board) -- an unvalidated action
+    // type is exactly as much a citation-style defect as an unverifiable
+    // number, and draft_coa already refuses those before storing anything.
+    const VALID_ACTION_TYPES: &[&str] = &["move", "withdraw", "displace", "fires"];
+    for action in &actions {
+        match action.get("type").and_then(|v| v.as_str()) {
+            Some(kind) if VALID_ACTION_TYPES.contains(&kind) => {}
+            Some(other) => {
+                return Err(OwlError::invalid(format!(
+                    "unknown action type {other}; expected move, withdraw, displace or fires"
+                )));
+            }
+            None => return Err(OwlError::invalid("every action needs a \"type\"")),
+        }
+    }
+
     let metrics = ctx
         .arg("metrics")
         .and_then(|v| v.as_array())

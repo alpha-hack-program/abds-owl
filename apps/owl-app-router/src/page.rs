@@ -153,6 +153,48 @@ mod tests {
         assert!(!APP_PANELS.contains("<a href"), "the panel must not emit links");
     }
 
+    /// Execute/Request order acts on the one COA the Recommendation panel
+    /// shows (what was actually sent), not on whichever of the COA board's
+    /// three comparison cards happened to be chosen -- it moved from the
+    /// board to the panel for exactly that reason.
+    /// `decideCoa` stays the one implementation either page relies on:
+    /// it is declared once, in the app's own panel script (an IIFE, so it
+    /// has to be deliberately exported), and the console's page calls the
+    /// export rather than a second copy that could drift from it.
+    #[test]
+    fn execute_and_request_order_act_from_the_recommendation_panel_not_the_coa_board() {
+        assert!(
+            CONSOLE_PAGE.contains("appRequestOrderBtn"),
+            "the console's Recommendation panel lost its action button"
+        );
+        assert!(
+            CONSOLE_PAGE.contains("window.decideCoa("),
+            "the Recommendation panel must call the app's own decideCoa, not reimplement it"
+        );
+        assert!(
+            APP_PANELS.contains("window.decideCoa = decideCoa;"),
+            "decideCoa is no longer exported for the Recommendation panel to call"
+        );
+        assert!(
+            !APP_PANELS.contains("appRequestOrderBtn"),
+            "the COA board still renders its own action button; Execute/Request order must live in \
+             Recommendation only"
+        );
+    }
+
+    /// Once an alert is DONE, FEASIBLE/NOT IN TIME must stop being
+    /// re-evaluated against a clock that no longer governs anything --
+    /// both the Recommendation panel and the COA board name the one COA
+    /// actually acted on (ACTIONED) rather than scoring every option,
+    /// including itself, against a now-meaningless deadline.
+    #[test]
+    fn a_done_alert_shows_actioned_and_stood_down_not_a_live_clock_verdict() {
+        for (page, name) in [(CONSOLE_PAGE, "console"), (APP_PANELS, "app panels")] {
+            assert!(page.contains("ACTIONED"), "{name} lost the ACTIONED verdict for a done alert");
+            assert!(page.contains("STOOD DOWN"), "{name} lost the STOOD DOWN verdict for a done alert");
+        }
+    }
+
     /// Nothing the app appends may collide with a name the page already
     /// declares at top level: a duplicate `let` is a SyntaxError that
     /// takes the whole appended script with it, panels and all.

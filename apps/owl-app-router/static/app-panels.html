@@ -25,6 +25,14 @@
   .app-row { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
   .app-row .spacer { flex: 1; }
 
+  /* The console's own `.cards` (index.html) is `auto-fit, minmax(165px,
+     1fr)` -- right for a grid of however-many cards, but in this narrow
+     sidebar it wraps three COAs into two rows, so #3 lands under #1
+     rather than to the right of #2. Exactly three fixed columns keeps
+     #1/#2/#3 (`renderCoas()`'s own labels) left to right in one row,
+     narrower rather than wrapped. */
+  #appCoaPanel .cards { grid-template-columns: repeat(3, 1fr); }
+
   /* ---- the turn ------------------------------------------------------
      What the agent said, as prose, with what it reached for threaded
      through it in order. This replaced a <pre> of the harness's raw
@@ -769,9 +777,14 @@
   // Updates whichever `appCoaActOut` span exists right now (for the
   // instant the operator is looking at it) and the variable the next
   // `renderCoaAct()` rebuild reads, so the message is there whether or
-  // not a poll tick has redrawn the board in between.
+  // not a poll tick has redrawn the board in between. Also mirrored onto
+  // `window`: `refreshRecommendation()` in index.html renders its own
+  // `#appCoaActOut` (there is only ever one in the DOM at a time -- see
+  // its own comment) and needs to seed it the same way on its own
+  // 3-second poll, but `appCoaActMsg` itself is local to this IIFE.
   function setCoaActMsg(text) {
     appCoaActMsg = text;
+    window.appCoaActMsg = text;
     const out = $('appCoaActOut');
     if (out) out.textContent = text;
   }
@@ -906,6 +919,22 @@
       renderCountdown();
     }
 
+    // Once the alert is DONE, FEASIBLE/NOT IN TIME stops being a live
+    // verdict -- the clock it was computed against no longer governs
+    // anything for a decision already made, and a card that happened to
+    // recompute NOT IN TIME after the fact would misreport a done deal as a
+    // missed one. `window.actionedCoaName` (set by `decideCoa`, the moment
+    // an order is actually signed) names the one card the decision was
+    // actually made on; every other card is STOOD DOWN rather than scored
+    // against a window that no longer applies -- overtaken by a decision
+    // made elsewhere, not a failing grade the way NOT IN TIME reads.
+    const done = window.currentAlert?.status === 'DONE';
+    const verdict = c => done
+      ? (c.name === window.actionedCoaName
+          ? { tone: 'go', badge: 'ACTIONED' }
+          : { tone: 'muted', badge: 'STOOD DOWN' })
+      : { tone: c.payload.feasible ? 'go' : 'no', badge: c.payload.feasible ? 'FEASIBLE' : 'NOT IN TIME' };
+
     // Title is whatever the agent (or the standing spec) actually called
     // it, unedited; the id is this board's own, always just #1/#2/#3,
     // and kept to its own line rather than folded into the title text --
@@ -913,12 +942,12 @@
     // (`COA-0007`, lettered branches, whatever it felt like this run),
     // and a title that also said "COA-2" read as a second, competing
     // claim about which number this one is.
-    el.innerHTML = `<div class="cards">${coas.map((c, i) => appCard({
-      tone: c.payload.feasible ? 'go' : 'no',
+    el.innerHTML = `<div class="cards">${coas.map((c, i) => { const v = verdict(c); return appCard({
+      tone: v.tone,
       title: c.name,
       sub: `#${i + 1}`,
       tags: c.firesAction ? ['FIRES'] : [],
-      badge: c.payload.feasible ? 'FEASIBLE' : 'NOT IN TIME',
+      badge: v.badge,
       badge2: c.recommended ? `RECOMMENDED by ${c.author ?? 'staff'}`
         : c.standing ? 'STANDING — not from the agent’s turn' : undefined,
       chosen: c.name === appChosenCoa,
@@ -932,7 +961,7 @@
       payload: c.payload,
       action: `<button type="button" class="app-coa-choose" data-coa="${appEsc(c.name)}"
         ${c.name === appChosenCoa ? 'disabled' : ''}>${c.name === appChosenCoa ? 'Chosen' : 'Choose'}</button>`,
-    })).join('')}</div>
+    }); }).join('')}</div>
     <div class="app-row" id="appCoaAct"></div>`;
     // Delegated, not inline `onclick` -- this script is an IIFE
     // (apps/owl-app-router/static/app-panels.html's own top comment), so a
@@ -950,6 +979,7 @@
     appChosenCoa = name;
     appChosenManually = true;
     appCoaActMsg = '';
+    window.appCoaActMsg = '';
     for (const node of document.querySelectorAll('#appCoaPanel .card[data-option]')) {
       const isIt = node.dataset.option === name;
       node.classList.toggle('chosen', isIt);
@@ -981,13 +1011,13 @@
       return;
     }
     if (appMe?.can?.sign_order || appMe?.can?.request_fire_support) {
-      // Fire needs Division's approval after Bruno acts; a maneuver-only
-      // COA (reinforce/withdraw) is "within Bruno's authority" per
-      // docs/scene1-design.md and is simply executed.
-      const label = c.firesAction ? 'Request order' : 'Execute';
-      el.innerHTML = `<button type="button" id="appRequestOrderBtn">${appEsc(label)}</button>
-        <span id="appCoaActOut" class="label">${appEsc(appCoaActMsg)}</span>`;
-      $('appRequestOrderBtn').addEventListener('click', () => decideCoa(c));
+      // Execute/Request order used to live here, one button per chosen
+      // card among three competing options. It now lives on the
+      // Recommendation panel above, acting on the one COA that panel
+      // actually shows -- what was sent, not whichever of the three cards
+      // here happened to be clicked. This board stays a comparison; the
+      // recommendation is the one thing that is actually enacted.
+      el.innerHTML = '<span class="label">Act on this from Recommendation, above.</span>';
     } else {
       el.innerHTML = `<button type="button" id="appSendRecoBtn">Send recommendation</button>
         <span id="appCoaActOut" class="label">${appEsc(appCoaActMsg)}</span>`;
@@ -1056,6 +1086,14 @@
     });
     if (!sign.ok) { setCoaActMsg(sign.payload?.error?.message ?? 'sign_order refused'); return; }
 
+    // The decision is made the moment this is signed -- whether the fire
+    // request below lands, is denied, or expires in the queue is a separate
+    // question. Global (not an app-panels-local `let`) so index.html's
+    // Recommendation panel, which renders on the same page but is a
+    // separate script, can tell which of the alert's COAs was the one
+    // actually acted on once `window.currentAlert?.status` reaches DONE.
+    window.actionedCoaName = c.name;
+
     if (tai) {
       setCoaActMsg('Requesting fires…');
       const effect = typeof FIRES_EFFECT !== 'undefined' ? FIRES_EFFECT : 'attrit';
@@ -1069,6 +1107,15 @@
       setCoaActMsg('Order signed, executed.');
     }
   }
+
+  // Exposed deliberately: this script is an IIFE, so `decideCoa` is
+  // otherwise invisible outside it, but it is the only place that knows how
+  // to sign an order / request fires. The Recommendation panel
+  // (crates/owl-console/static/index.html's `refreshRecommendation()`,
+  // concatenated onto this same page by apps/owl-app-router/src/page.rs)
+  // calls this rather than reimplementing it, so there is exactly one place
+  // this logic can drift.
+  window.decideCoa = decideCoa;
 
   /* ---------------------------------------------------------- markdown */
 

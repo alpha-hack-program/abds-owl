@@ -499,6 +499,52 @@ async fn a_metric_with_no_citation_is_refused() {
     .await;
 }
 
+// A live transcript drafted "COA-3 Economy of force: hold BP-1, attrit at
+// TAI-2, preserve ADR-2" with an action typed "hold" -- not in
+// evaluate_coa's vocabulary (move/withdraw/displace/fires). Before this
+// check, draft_coa stored it anyway, and the Recommendation panel's
+// unconditional re-evaluation of the newest drafted COA then showed a raw
+// REFUSED/evidence card instead of a course of action.
+#[tokio::test]
+async fn an_action_type_evaluate_coa_does_not_understand_is_refused_at_draft_time() {
+    let e = engine_at(REF).await;
+    err(
+        &e,
+        J3Ops,
+        "draft_coa",
+        json!({
+            "name": "COA-3 Economy of force: hold BP-1, attrit at TAI-2, preserve ADR-2",
+            "actions": [{ "type": "hold", "unit": "CO-A", "pos": "BP-1" }],
+            "metrics": [],
+            "rationale": "Hold the position while fires attrit the follow-on force.",
+            "citations": [],
+        }),
+        &who("amaya"),
+        InvalidArgument,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_action_with_no_type_is_refused() {
+    let e = engine_at(REF).await;
+    err(
+        &e,
+        J3Ops,
+        "draft_coa",
+        json!({
+            "name": "COA X",
+            "actions": [{ "unit": "CO-A" }],
+            "metrics": [],
+            "rationale": "Missing the type field entirely.",
+            "citations": [],
+        }),
+        &who("amaya"),
+        InvalidArgument,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
     let e = engine_at(REF).await;

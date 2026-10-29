@@ -32,6 +32,8 @@
   header .tagline { color: var(--dim); font-size: 12px; }
   header .spacer { flex: 1; }
   #whoami { color: var(--dim); font-size: 12px; }
+  header .navlink { color: var(--blue); font-size: 12px; text-decoration: none; }
+  header .navlink:hover { text-decoration: underline; }
   /* The right column is wider than it was because the options now sit side
      by side in it: at 560px three decision cards fit across, which is what
      makes "TAI-1 or TAI-2 or both" a comparison rather than a list. */
@@ -112,6 +114,7 @@
   }
   .card.go { border-left-color: var(--green); }
   .card.no { border-left-color: var(--red); }
+  .card.muted { border-left-color: var(--dim); }
   .card.wait { border-left-color: var(--amber); }
   .card.chosen { background: #141d29; box-shadow: inset 0 0 0 1px var(--blue); }
   /* Name on one line, verdict on the next.
@@ -140,6 +143,7 @@
      who cannot separate red from green. */
   .badge { font-size: 10px; letter-spacing: .09em; padding: .05rem .3rem; border: 1px solid currentColor; border-radius: 3px; }
   .badge.go { color: var(--green); } .badge.no { color: var(--red); } .badge.wait { color: var(--amber); }
+  .badge.muted { color: var(--dim); }
   .badge.fires { color: var(--red); }
   /* Label over value, not beside it. Three cards across a 560px column
      leaves a value about sixteen characters wide, and "1.30 [1.17, 1.42]"
@@ -166,6 +170,7 @@
   <span id="clock" class="label">--:--Z</span>
   <span id="feed" class="label">feed —</span>
   <span id="whoami">not signed in</span>
+  <a class="navlink" href="/alerts">Alert lifecycle</a>
   <a href="/login"><button id="loginBtn">Sign in</button></a>
   <a href="/logout"><button>Sign out</button></a>
 </header>
@@ -1205,6 +1210,31 @@ async function refreshRecommendation() {
   }
   if (evalBtn) evalBtn.disabled = !me?.can?.plan;
   recommendedCoaId = latest.coa_id;
+
+  // Once the alert is DONE, FEASIBLE/NOT IN TIME stops being a live verdict
+  // -- the clock it was computed against no longer governs anything for a
+  // decision already made (re-evaluating could even refuse, e.g. the enemy
+  // has since arrived, for a COA nobody is still deciding on). Time is
+  // frozen: no further evaluate_coa call, and the card says which COA the
+  // decision actually landed on (`window.actionedCoaName`, set by
+  // `decideCoa` the moment an order is signed) rather than scoring every
+  // one against a window that no longer applies.
+  if (window.currentAlert?.status === 'DONE') {
+    const actioned = latest.name === window.actionedCoaName;
+    el.innerHTML = `<div class="cards">${card({
+      tone: actioned ? 'go' : 'muted',
+      title: latest.name,
+      badge: actioned ? 'ACTIONED' : 'STOOD DOWN',
+      badge2: `RECOMMENDED by ${latest.author ?? 'staff'}`,
+      tags: (latest.actions ?? []).some(a => a?.type === 'fires') ? ['FIRES'] : [],
+      sub: latest.rationale,
+      rows: [],
+      payload: latest,
+    })}</div>`;
+    if (evalBtn) evalBtn.disabled = true;
+    return;
+  }
+
   // Re-evaluated every poll, not only the first time this coa_id is seen
   // -- FEASIBLE/NOT IN TIME is a function of the clock, not a one-time
   // verdict.
@@ -1220,6 +1250,17 @@ async function refreshRecommendation() {
     deadlineBasis = `Latest decision time for the recommended course of action, ${latest.name}.`;
     renderCountdown();
   }
+  // Execute/Request order lives here, not on the COA board's three
+  // comparison cards: this is the one COA someone actually sent, so acting
+  // here acts on what was sent rather than on whichever of three cards was
+  // last clicked. `decideCoa` is app-panels.html's (exposed on `window`
+  // deliberately, see its own comment) -- absent in the plain browser
+  // console, where nobody who can see this panel can act on it anyway.
+  const canAct = (me?.can?.sign_order || me?.can?.request_fire_support) && typeof window.decideCoa === 'function';
+  const actionHtml = canAct
+    ? `<button type="button" id="appRequestOrderBtn">${esc((latest.actions ?? []).some(a => a?.type === 'fires') ? 'Request order' : 'Execute')}</button>
+       <span id="appCoaActOut" class="label">${esc(window.appCoaActMsg ?? '')}</span>`
+    : '';
   el.innerHTML = `<div class="cards">${card({
     tone: p.feasible ? 'go' : 'no',
     title: latest.name,
@@ -1234,7 +1275,13 @@ async function refreshRecommendation() {
     ],
     foot: provenance('evaluate_coa', p),
     payload: p,
+    action: actionHtml,
   })}</div>`;
+  if (canAct) {
+    document.getElementById('appRequestOrderBtn').addEventListener('click', () => window.decideCoa({
+      name: latest.name, actions: latest.actions ?? [], coaId: latest.coa_id, payload: p,
+    }));
+  }
 }
 
 async function evaluateCoas() {

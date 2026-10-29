@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABDS OWL — alert lifecycle</title>
+<style>
+  /* Same palette and "function over styling" house rule as the ops console
+     (index.html): no font CDN, system monospace, the console's own colors
+     plus two added here for stages that need their own hue. */
+  :root {
+    --bg: #11151a; --panel: #1a2029; --line: #2b3440; --text: #e6edf3;
+    --dim: #9aa7b4; --blue: #5aa9ff; --red: #ff6b6b; --amber: #ffb648;
+    --green: #5ad18a; --teal: #4fc8c0;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
+    padding: .6rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .08em; }
+  header .tagline { color: var(--dim); font-size: 12px; }
+  header .spacer { flex: 1; }
+  #whoami { color: var(--dim); font-size: 12px; }
+  header .navlink { color: var(--blue); font-size: 12px; text-decoration: none; }
+  header .navlink:hover { text-decoration: underline; }
+  main { padding: 1rem; display: grid; gap: 1rem; max-width: 1200px; margin: 0 auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 0 0 .5rem; }
+
+  #boot { color: var(--dim); }
+  #boot a { color: var(--blue); }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+  .kpi-tile { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .6rem .75rem; }
+  .kpi-value { font-size: 22px; font-weight: 700; }
+  .kpi-label { color: var(--dim); font-size: 11px; }
+
+  .legend-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+  .legend-role { padding: .5rem .75rem; border-left: 1px solid var(--line); }
+  .legend-role:first-child { border-left: none; }
+  .legend-role h3 { margin: 0 0 .4rem; font-size: 12.5px; }
+  .legend-stage { display: flex; gap: .5rem; align-items: flex-start; margin-bottom: .4rem; }
+  .legend-dot { width: 10px; height: 10px; min-width: 10px; border-radius: 50%; margin-top: 3px; }
+  .legend-stage-label { font-weight: 600; font-size: 12.5px; display: block; }
+  .legend-stage-action { color: var(--dim); font-size: 11.5px; display: block; }
+  .legend-note { color: var(--dim); font-size: 11.5px; margin-top: .5rem; border-top: 1px dashed var(--line); padding-top: .5rem; }
+
+  .axis-row { display: grid; grid-template-columns: 240px 1fr; border-bottom: 1px solid var(--line); padding-bottom: .4rem; margin-bottom: .4rem; }
+  .axis-spacer { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+  .axis-track { position: relative; min-height: 28px; }
+  .axis-tick { position: absolute; top: 0; font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .axis-caption { display: block; margin-top: 18px; font-size: 11px; color: var(--dim); }
+
+  .alert-row { display: grid; grid-template-columns: 240px 1fr; border-bottom: 1px solid var(--line); padding: .5rem 0; }
+  .alert-row:last-child { border-bottom: none; }
+  .alert-info { display: flex; flex-direction: column; gap: .25rem; justify-content: center; padding-right: .75rem; cursor: help; }
+  .alert-info-top { display: flex; align-items: center; gap: .4rem; }
+  .alert-id { font-weight: 600; }
+  .severity-chip { display: inline-flex; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; border: 1px solid transparent; }
+  .severity-chip[data-severity="High"] { color: var(--red); background: rgba(255,107,107,.12); border-color: rgba(255,107,107,.4); }
+  .severity-chip[data-severity="Medium"] { color: var(--amber); background: rgba(255,182,72,.12); border-color: rgba(255,182,72,.4); }
+  .severity-chip[data-severity="Low"] { color: var(--dim); background: rgba(154,167,180,.12); border-color: rgba(154,167,180,.4); }
+  .alert-status { color: var(--dim); font-size: 12.5px; }
+  .alert-status.is-terminal { font-weight: 600; }
+
+  .alert-track { position: relative; height: 48px; }
+  .track-gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+  .track-line-solid, .track-line-dashed { position: absolute; top: 50%; height: 2px; transform: translateY(-50%); }
+  .track-line-solid { background: var(--line); }
+  .track-line-dashed { background-image: linear-gradient(to right, var(--line) 0 6px, transparent 6px 12px); background-size: 12px 2px; background-repeat: repeat-x; }
+  .track-elapsed-marker { position: absolute; top: 8px; bottom: 8px; width: 2px; background: var(--dim); transform: translateX(-1px); }
+  .bubble {
+    position: absolute; top: 50%; width: 20px; height: 20px; border-radius: 50%;
+    transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 2px var(--text); color: var(--bg);
+  }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+
+  footer { color: var(--dim); font-size: 11.5px; padding: .25rem 1rem 1.5rem; max-width: 1200px; margin: 0 auto; }
+  #err { color: var(--red); white-space: pre-wrap; }
+  button { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: .25rem .6rem; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+
+  @media (max-width: 760px) {
+    .kpi-row { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .legend-grid { grid-template-columns: 1fr; }
+    .legend-role { border-left: none; border-top: 1px solid var(--line); }
+    .legend-role:first-child { border-top: none; }
+    .axis-row, .alert-row { grid-template-columns: 1fr; }
+    .axis-spacer { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ABDS OWL</h1>
+  <span class="tagline">alert lifecycle — live from mcp-j3-ops &amp; mcp-fires</span>
+  <span class="spacer"></span>
+  <span id="whoami"></span>
+  <a class="navlink" href="/">Map console</a>
+  <a href="/login"><button id="loginBtn">Sign in</button></a>
+  <button id="refreshBtn" title="Reload now">Refresh</button>
+</header>
+
+<main>
+  <div id="boot">Sign in to begin.</div>
+
+  <div id="content" hidden>
+    <section>
+      <h2>Summary</h2>
+      <div class="kpi-row">
+        <div class="kpi-tile"><div class="kpi-value" id="kpi-in-progress">0</div><div class="kpi-label">In progress</div></div>
+        <div class="kpi-tile"><div class="kpi-value" id="kpi-awaiting-approval">0</div><div class="kpi-label">Awaiting approval</div></div>
+        <div class="kpi-tile"><div class="kpi-value" id="kpi-executed-approved">0</div><div class="kpi-label">Executed or approved</div></div>
+        <div class="kpi-tile"><div class="kpi-value" id="kpi-denied">0</div><div class="kpi-label">Denied</div></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Alert stages, grouped by who acts</h2>
+      <div class="legend-grid" id="legend-grid"></div>
+      <div class="legend-note">
+        "COA selected" is not shown: the commander picks a course of action
+        in conversation, and no tool call records that choice — only what is
+        later signed or requested carries a trace back to the alert.
+      </div>
+    </section>
+
+    <section>
+      <h2>Timeline</h2>
+      <div id="err"></div>
+      <div class="axis-row">
+        <div class="axis-spacer">Alert</div>
+        <div class="axis-track" id="axis-track"><span class="axis-caption">Time since alert generated</span></div>
+      </div>
+      <div id="alert-rows"></div>
+      <div id="empty" style="color: var(--dim)" hidden>No alerts for this unit yet.</div>
+    </section>
+  </div>
+</main>
+
+<footer id="asof"></footer>
+
+<script>
+async function api(path, body) {
+  const r = await fetch(path, body === undefined
+    ? {}
+    : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const text = await r.text();
+  let payload; try { payload = JSON.parse(text); } catch { payload = { text }; }
+  return { ok: r.ok, status: r.status, payload };
+}
+const call = (server, tool, args = {}) => api(`/api/call/${server}/${tool}`, args);
+
+// Stage definitions live here, not scattered through the render code: a
+// renamed or reordered stage is a change to this array alone.
+const STAGES = [
+  { key: 'generated', label: 'Generated', role: 'Autonomous agent (SENTINEL)', action: 'Raises the alert', color: 'var(--dim)' },
+  { key: 'coasGenerated', label: 'COAs generated', role: 'J2 Officer', action: 'Drafts courses of action', color: 'var(--blue)' },
+  { key: 'executed', label: 'Executed', role: 'Commander', action: 'Signs the order', color: 'var(--teal)', icon: 'play' },
+  { key: 'approvalRequested', label: 'Approval requested', role: 'Commander', action: 'Requests fire support', color: 'var(--amber)', icon: 'clock' },
+  { key: 'approved', label: 'Approved', role: 'Division Commander', action: 'Approves the fire request', color: 'var(--green)', icon: 'check' },
+  { key: 'denied', label: 'Denied', role: 'Division Commander', action: 'Denies the fire request', color: 'var(--red)', icon: 'x' },
+];
+const TERMINAL = ['executed', 'approved', 'denied'];
+const STATUS_LABEL = { executed: 'Executed', approved: 'Approved', denied: 'Denied', approvalRequested: 'Awaiting approval' };
+
+const ICONS = {
+  play: '<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true"><path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor"/></svg>',
+  clock: '<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.2 V8 L10.8 9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true"><path d="M3.5 8.3 L6.5 11.3 L12.5 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  x: '<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true"><path d="M4 4 L12 12 M12 4 L4 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+};
+
+// ScenarioTime travels as "HH:MMZ" (owl-core's time.rs), never as an epoch,
+// so relative minutes are computed from the strings, with a day-boundary
+// wrap -- same convention the server's own `minutes_since` follows.
+function hhmmToMinutes(raw) {
+  const m = /^(\d{2}):(\d{2})/.exec(raw || '');
+  return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+}
+function relMinutes(originHHMM, targetHHMM) {
+  const o = hhmmToMinutes(originHHMM), t = hhmmToMinutes(targetHHMM);
+  if (o == null || t == null) return null;
+  let d = t - o;
+  if (d < 0) d += 1440;
+  return d;
+}
+
+function titleCase(s) {
+  return s ? s.charAt(0) + s.slice(1).toLowerCase() : s;
+}
+
+function buildLegend() {
+  const roles = [];
+  const byRole = new Map();
+  for (const stage of STAGES) {
+    if (!byRole.has(stage.role)) { byRole.set(stage.role, { name: stage.role, stages: [] }); roles.push(byRole.get(stage.role)); }
+    byRole.get(stage.role).stages.push(stage);
+  }
+  const grid = document.getElementById('legend-grid');
+  grid.innerHTML = '';
+  for (const role of roles) {
+    const div = document.createElement('div');
+    div.className = 'legend-role';
+    const h3 = document.createElement('h3');
+    h3.textContent = role.name;
+    div.appendChild(h3);
+    for (const stage of role.stages) {
+      const row = document.createElement('div');
+      row.className = 'legend-stage';
+      row.innerHTML = `<span class="legend-dot" style="background:${stage.color}"></span>
+        <span><span class="legend-stage-label">${stage.label}</span><span class="legend-stage-action">${stage.action}</span></span>`;
+      div.appendChild(row);
+    }
+    grid.appendChild(div);
+  }
+}
+
+function buildAxis(spanMinutes) {
+  const track = document.getElementById('axis-track');
+  track.querySelectorAll('.axis-tick').forEach(n => n.remove());
+  for (let m = 0; m <= spanMinutes; m += 10) {
+    const tick = document.createElement('div');
+    tick.className = 'axis-tick';
+    if (m === 0) tick.style.left = '0';
+    else if (m === spanMinutes) { tick.style.right = '0'; tick.style.textAlign = 'right'; }
+    else { tick.style.left = (m / spanMinutes * 100) + '%'; tick.style.transform = 'translateX(-50%)'; }
+    tick.textContent = '+' + m + ' min';
+    track.appendChild(tick);
+  }
+}
+
+// Reduce the three list_* payloads to one timeline per alert. The branch
+// order matters: a fire request, if one exists for this alert_id, always
+// wins over the alert's own DONE/acknowledged_at -- that pair is also set
+// by sign_order for a maneuver-only order, and the two paths are told apart
+// only by whether a fire request exists at all.
+function buildTimeline(alerts, coas, fireRequests) {
+  const coasByAlert = new Map();
+  for (const coa of coas) {
+    const id = coa.alert_id;
+    if (!id) continue;
+    const t = hhmmToMinutes(coa.drafted_at);
+    if (t == null) continue;
+    if (!coasByAlert.has(id) || t < coasByAlert.get(id).t) coasByAlert.set(id, { t, raw: coa.drafted_at });
+  }
+  const fireByAlert = new Map();
+  for (const fr of fireRequests) {
+    const id = fr.alert_id;
+    if (!id) continue;
+    const prev = fireByAlert.get(id);
+    // Prefer a resolved request over a pending one; otherwise the latest request.
+    if (!prev || (prev.status === 'PENDING_APPROVAL' && fr.status !== 'PENDING_APPROVAL')
+      || hhmmToMinutes(fr.requested_at) > hhmmToMinutes(prev.requested_at)) {
+      fireByAlert.set(id, fr);
+    }
+  }
+
+  return alerts.map(alert => {
+    const origin = alert.raised_at;
+    const rel = { generated: 0 };
+    const coa = coasByAlert.get(alert.alert_id);
+    if (coa) rel.coasGenerated = relMinutes(origin, coa.raw);
+
+    const fr = fireByAlert.get(alert.alert_id);
+    let last = coa ? 'coasGenerated' : 'generated';
+    if (fr) {
+      rel.approvalRequested = relMinutes(origin, fr.requested_at);
+      last = 'approvalRequested';
+      if (fr.status === 'APPROVED') { rel.approved = relMinutes(origin, fr.decided_at); last = 'approved'; }
+      else if (fr.status === 'DENIED') { rel.denied = relMinutes(origin, fr.decided_at); last = 'denied'; }
+    } else if (alert.status === 'DONE' && alert.acknowledged_at) {
+      rel.executed = relMinutes(origin, alert.acknowledged_at);
+      last = 'executed';
+    }
+
+    const isTerminal = TERMINAL.includes(last);
+    const elapsed = isTerminal ? rel[last] : alert.age_min;
+    return { alert, rel, last, isTerminal, elapsed: Math.round(elapsed ?? 0) };
+  });
+}
+
+function buildRow(entry, spanMinutes) {
+  const { alert, rel, last, isTerminal, elapsed } = entry;
+  const row = document.createElement('div');
+  row.className = 'alert-row';
+
+  const info = document.createElement('div');
+  info.className = 'alert-info';
+  const severity = titleCase(alert.severity);
+  const statusLabel = STATUS_LABEL[last] || 'In progress';
+  const stage = STAGES.find(s => s.key === last);
+  const description = alert.summary_model_generated || alert.ccir_id || '';
+  info.title = description;
+  info.innerHTML = `
+    <div class="alert-info-top">
+      <span class="alert-id">${alert.alert_id}</span>
+      <span class="severity-chip" data-severity="${severity}">${severity}</span>
+    </div>
+    <div class="alert-status${isTerminal || last === 'approvalRequested' ? ' is-terminal' : ''}"
+         style="${(isTerminal || last === 'approvalRequested') && stage ? `color:${stage.color}` : ''}">
+      ${statusLabel} · ${elapsed} min
+    </div>`;
+  info.querySelector('.alert-info-top').setAttribute('aria-label', `${alert.alert_id}, ${severity}: ${description}`);
+  row.appendChild(info);
+
+  const track = document.createElement('div');
+  track.className = 'alert-track';
+  for (let m = 10; m <= spanMinutes; m += 10) {
+    const gl = document.createElement('div');
+    gl.className = 'track-gridline';
+    gl.style.left = (m / spanMinutes * 100) + '%';
+    track.appendChild(gl);
+  }
+
+  const reached = STAGES.filter(s => typeof rel[s.key] === 'number');
+  const firstPct = reached.length ? (rel[reached[0].key] / spanMinutes * 100) : 0;
+  const lastPct = reached.length ? (rel[reached[reached.length - 1].key] / spanMinutes * 100) : 0;
+
+  const solid = document.createElement('div');
+  solid.className = 'track-line-solid';
+  solid.style.left = firstPct + '%';
+  solid.style.width = Math.max(0, lastPct - firstPct) + '%';
+  track.appendChild(solid);
+
+  if (!isTerminal) {
+    const elapsedPct = Math.min(100, elapsed / spanMinutes * 100);
+    const dashed = document.createElement('div');
+    dashed.className = 'track-line-dashed';
+    dashed.style.left = lastPct + '%';
+    dashed.style.width = Math.max(0, elapsedPct - lastPct) + '%';
+    track.appendChild(dashed);
+    const marker = document.createElement('div');
+    marker.className = 'track-elapsed-marker';
+    marker.style.left = elapsedPct + '%';
+    track.appendChild(marker);
+  }
+
+  for (const s of reached) {
+    const b = document.createElement('div');
+    b.className = 'bubble';
+    b.style.left = (rel[s.key] / spanMinutes * 100) + '%';
+    b.style.background = s.color;
+    b.title = `${s.label} by ${s.role}, +${Math.round(rel[s.key])} min`;
+    b.innerHTML = (s.icon ? ICONS[s.icon] : '') + `<span class="sr-only">${s.label} by ${s.role}, +${Math.round(rel[s.key])} min</span>`;
+    track.appendChild(b);
+  }
+
+  row.appendChild(track);
+  return row;
+}
+
+function renderKpis(entries) {
+  let inProgress = 0, awaiting = 0, executedOrApproved = 0, denied = 0;
+  for (const e of entries) {
+    if (e.last === 'denied') denied++;
+    else if (e.last === 'executed' || e.last === 'approved') executedOrApproved++;
+    else if (e.last === 'approvalRequested') awaiting++;
+    else inProgress++;
+  }
+  document.getElementById('kpi-in-progress').textContent = inProgress;
+  document.getElementById('kpi-awaiting-approval').textContent = awaiting;
+  document.getElementById('kpi-executed-approved').textContent = executedOrApproved;
+  document.getElementById('kpi-denied').textContent = denied;
+}
+
+async function loadAndRender() {
+  const err = document.getElementById('err');
+  err.textContent = '';
+
+  const who = await api('/api/me');
+  if (!who.ok) {
+    document.getElementById('boot').textContent = 'Sign in to begin.';
+    document.getElementById('content').hidden = true;
+    return;
+  }
+  document.getElementById('boot').hidden = true;
+  document.getElementById('content').hidden = false;
+  document.getElementById('whoami').textContent = `${who.payload.sub} (${who.payload.unit || 'no unit'})`;
+
+  const unit = who.payload.unit;
+  if (!unit) {
+    err.textContent = 'This identity has no unit claim, and list_alerts needs one to scope the query.';
+    return;
+  }
+
+  const [alertsR, coasR, firesR] = await Promise.all([
+    call('mcp-j3-ops', 'list_alerts', { unit }),
+    call('mcp-j3-ops', 'list_coas', { unit }),
+    call('mcp-fires', 'list_fire_requests', { unit }),
+  ]);
+
+  const failed = [alertsR, coasR, firesR].find(r => !r.ok);
+  if (failed) {
+    err.textContent = 'Could not load live data: ' + JSON.stringify(failed.payload);
+    return;
+  }
+
+  const alerts = alertsR.payload.alerts || [];
+  const coas = coasR.payload.coas || [];
+  const fireRequests = firesR.payload.fire_requests || [];
+
+  const entries = buildTimeline(alerts, coas, fireRequests);
+  const empty = document.getElementById('empty');
+  const rowsContainer = document.getElementById('alert-rows');
+  rowsContainer.innerHTML = '';
+  empty.hidden = entries.length > 0;
+
+  const maxMinutes = entries.reduce((m, e) => {
+    const stageMax = Math.max(0, ...Object.values(e.rel));
+    return Math.max(m, stageMax, e.elapsed);
+  }, 0);
+  const spanMinutes = Math.max(40, Math.ceil((maxMinutes + 1) / 10) * 10);
+
+  buildAxis(spanMinutes);
+  for (const entry of entries) rowsContainer.appendChild(buildRow(entry, spanMinutes));
+  renderKpis(entries);
+
+  document.getElementById('asof').textContent =
+    `Live from mcp-j3-ops and mcp-fires, unit ${unit}. "COA selected" has no backend record and is not shown. Last loaded ${new Date().toLocaleTimeString()}.`;
+}
+
+buildLegend();
+document.getElementById('refreshBtn').addEventListener('click', loadAndRender);
+loadAndRender();
+setInterval(loadAndRender, 15000);
+</script>
+</body>
+</html>

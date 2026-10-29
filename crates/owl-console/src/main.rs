@@ -20,6 +20,7 @@ use axum::routing::{get, post};
 use owl_core::init_tracing;
 
 pub const INDEX_HTML: &str = include_str!("../static/index.html");
+pub const ALERTS_HTML: &str = include_str!("../static/alerts.html");
 
 #[derive(Clone)]
 pub struct Console {
@@ -88,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/", get(index))
+        .route("/alerts", get(alerts_page))
         .route("/healthz", get(|| async { "ok" }))
         .route("/login", get(oidc::login))
         .route("/callback", get(oidc::callback))
@@ -109,6 +111,10 @@ async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
+async fn alerts_page() -> Html<&'static str> {
+    Html(ALERTS_HTML)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +134,65 @@ mod tests {
             (k == "OWL_AUDIT_DASHBOARD_URL").then(|| "https://dash.example/ ".to_string())
         });
         assert_eq!(url, "https://dash.example/api/graph");
+    }
+
+    /// The alert-lifecycle page reads three real tools, not a mock feed.
+    /// A rename here with none in the markup is a page that calls nothing
+    /// and renders an empty timeline with no error.
+    ///
+    /// The server names are checked against `ServerId::name()` itself, not
+    /// hardcoded strings: this page shipped once calling `j3-ops`/`fires`
+    /// instead of `mcp-j3-ops`/`mcp-fires`, and `/api/call/{server}/{tool}`
+    /// answered 200 with `{"error":"no server called j3-ops"}` rather than
+    /// a 404 a human would notice faster -- a plain string literal here
+    /// would not have caught that, and would not catch the id being
+    /// renamed again either.
+    #[test]
+    fn the_alerts_page_calls_the_three_tools_its_timeline_is_built_from() {
+        let needles = [
+            format!("call('{}', 'list_alerts'", owl_core::ServerId::J3Ops.name()),
+            format!("call('{}', 'list_coas'", owl_core::ServerId::J3Ops.name()),
+            format!("call('{}', 'list_fire_requests'", owl_core::ServerId::Fires.name()),
+            "/api/me".to_string(),
+        ];
+        for needle in &needles {
+            assert!(ALERTS_HTML.contains(needle.as_str()), "alerts.html lost its call to {needle}");
+        }
+    }
+
+    /// The two pages link to each other. Neither route renames the other
+    /// without this failing, which a bare `grep` at review time would not
+    /// catch once the pages are two different files.
+    #[test]
+    fn the_console_and_the_alerts_page_link_to_each_other() {
+        assert!(INDEX_HTML.contains(r#"href="/alerts""#), "the console lost its link to /alerts");
+        assert!(ALERTS_HTML.contains(r#"href="/""#), "the alerts page lost its link back to the console");
+    }
+
+    /// The left column was deliberately cut down to id + severity; the full
+    /// summary moved to a native tooltip rather than being dropped outright.
+    /// A future edit that deletes the tooltip too would silently take the
+    /// alert's description out of the page entirely.
+    #[test]
+    fn the_alert_description_survives_as_a_tooltip_not_inline_text() {
+        assert!(
+            ALERTS_HTML.contains("info.title = description"),
+            "the alert row stopped setting a tooltip for its description"
+        );
+        assert!(
+            !ALERTS_HTML.contains("alert-title"),
+            "the old always-visible description block is back, undoing the column reduction"
+        );
+    }
+
+    /// `COA selected` has no backend record (the commander decides in
+    /// conversation, not through a tool call) -- it must stay out of the
+    /// stage list rather than silently reappearing as a stage nothing ever
+    /// populates.
+    #[test]
+    fn the_alerts_page_does_not_claim_a_coa_selected_stage() {
+        assert!(!ALERTS_HTML.contains("coaSelected"));
+        assert!(ALERTS_HTML.contains("has no backend record"));
     }
 
     /// The page polls these; a rename here with none in the HTML is a map
