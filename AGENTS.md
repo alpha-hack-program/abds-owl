@@ -119,6 +119,7 @@ here is the index:
 | A sandbox stopped working after 4,096 execs on 0.1.2, and the symptom looked exactly like the `ddil` switch. **Fixed in 0.1.4** | [`docs/OPENSHELL-LIMITS.md`](docs/OPENSHELL-LIMITS.md) |
 | A cluster-scoped name without the namespace in it lets a second environment overwrite the first | `CLUSTER_SPIFFEID_NAME` in `scripts/07` |
 | `.env` is sourced over your environment, so `VAR=x scripts/...` is silently ignored | `OWL_ENV_FILE` in `scripts/lib-owl.sh` |
+| `scripts/04-deploy-owl.sh`'s `helm upgrade` has no `--reuse-values`: any value not re-passed via `.env` (`OWL_INGEST=mqtt` for the sighting console, most visibly) silently reverts to the chart's default on the next redeploy, with no error and no code at fault | `OWL_INGEST` in `.env.example`, `scenarioPlayer.ingest`/`sensorFeed.enabled` in `helm/owl/values.yaml` |
 | The provisioning scripts need `persona.sh admin --`; bare, they use a scope with no gateway | [step 6](docs/RUN-THE-DEMO.md#6-onboard-the-humans) |
 | A hostname or SPIFFE path in the realm export that is not templated works until the namespace changes, then fails with no mention of the namespace | the `/ns/<namespace>/` substitution in `scripts/01` |
 | SENTINEL's profile needs `binaries:` from 0.1.3, and that breaks `switch-ddil.sh` | [`docs/SPIFFE.md`](docs/SPIFFE.md#two-things-that-broke-it-on-014) |
