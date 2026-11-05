@@ -94,6 +94,13 @@ pub struct Inner {
     /// The namespace the MCP Services live in, as seen from inside the
     /// sandbox.
     pub namespace: String,
+    /// The shared MCP Gateway's base URL (no `/mcp` suffix), e.g.
+    /// `https://owl-mcp.<apps-domain>`, if the environment names one.
+    /// `None` keeps `mcp::call` on the direct per-server Services, same
+    /// as before this existed -- see `mcp::mcp_url`. Never used for
+    /// `mcp::events`: fusion's own `/events` feed is not an MCP tool and
+    /// the gateway has no route for it, gateway mode or not.
+    pub mcp_gateway_url: Option<String>,
     /// `https://.../api/graph`, or `None` when nothing told us where
     /// the audit dashboard is. `None` is a reason the panel can print,
     /// not a crash.
@@ -154,6 +161,9 @@ pub async fn connect(persona: &str, get: impl Fn(&str) -> Option<String>) -> any
     let namespace = get("OPENSHELL_NAMESPACE")
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "owl".to_string());
+    let mcp_gateway_url = get("OWL_MCP_GATEWAY_URL")
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty());
 
     Ok(App::new(Inner {
         persona: scope.persona,
@@ -162,6 +172,7 @@ pub async fn connect(persona: &str, get: impl Fn(&str) -> Option<String>) -> any
         gateway,
         client,
         namespace,
+        mcp_gateway_url,
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
             .build()?,

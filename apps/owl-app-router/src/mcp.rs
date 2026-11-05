@@ -212,6 +212,29 @@ fn base_url(app: &App, server: &str) -> String {
     )
 }
 
+/// Where a tool call actually goes: the shared MCP Gateway if
+/// `app.mcp_gateway_url` names one, the direct Service otherwise. NOT
+/// used by `events` -- fusion's `/events` feed is not an MCP tool and
+/// the gateway has no route for it either way.
+fn mcp_url(app: &App, server: &str) -> String {
+    match &app.mcp_gateway_url {
+        Some(gw) => gw.clone(),
+        None => base_url(app, server),
+    }
+}
+
+/// This server's tool name on the shared MCP Gateway, e.g.
+/// `mcp_j3_ops_list_coas` -- the gateway disambiguates backends by
+/// tool-name prefix rather than by connection, since every server is
+/// reached through the one shared URL `mcp_url` returns in gateway mode.
+///
+/// A copy of `owl_core::ServerId::gateway_tool_name`, which this
+/// workspace deliberately does not depend on (see `SERVERS` above); the
+/// test at the bottom pins the two together the same way.
+fn gateway_tool_name(server: &str, tool: &str) -> String {
+    format!("mcp_{}_{}", server.trim_start_matches("mcp-").replace('-', "_"), tool)
+}
+
 /// `POST /api/call/{server}/{tool}`, arguments in the body.
 pub async fn call(
     State(app): State<App>,
@@ -557,7 +580,16 @@ async fn call_tool(
         _ => json!({}),
     };
     let token = app.bearer().await?;
-    let url = format!("{}/mcp", base_url(app, server));
+    let url = format!("{}/mcp", mcp_url(app, server));
+    // The gateway disambiguates backends by tool-name prefix, since every
+    // server shares the one URL above in gateway mode; a direct Service
+    // call needs the bare tool name instead. `tool` itself stays the
+    // bare name throughout for error messages and the response payload.
+    let wire_tool = if app.mcp_gateway_url.is_some() {
+        gateway_tool_name(server, tool)
+    } else {
+        tool.to_string()
+    };
 
     let (cmd, env) = initialize_exec(&url, &token);
     // Per exec rather than for the pair. Each curl carries its own
@@ -574,7 +606,7 @@ async fn call_tool(
         None => anyhow::anyhow!("cannot reach {url}: {}", hello.stderr_text()),
     })?;
 
-    let (cmd, env) = call_exec(&url, &token, &session, tool, &args);
+    let (cmd, env) = call_exec(&url, &token, &session, &wire_tool, &args);
     let done = sandbox::collect(app, cmd, env, Some(CALL_TIMEOUT)).await?;
     alive(app, &done)?;
 
@@ -819,6 +851,23 @@ mod tests {
         }
         // And the other way: six there, six here.
         assert!(ENGINE.contains("pub const ALL: [Self; 6]"));
+    }
+
+    /// Pinned against `owl_core::ServerId::gateway_tool_name`'s own
+    /// test, the same way `SERVERS` is pinned against `ServerId::name`:
+    /// this workspace doesn't depend on owl-core, so the two copies can
+    /// only be kept honest by testing both against the same examples.
+    #[test]
+    fn gateway_tool_names_match_owl_cores_copy() {
+        assert_eq!(gateway_tool_name("mcp-fusion", "get_tracks"), "mcp_fusion_get_tracks");
+        assert_eq!(
+            gateway_tool_name("mcp-j2-intel", "assess_threat"),
+            "mcp_j2_intel_assess_threat"
+        );
+        assert_eq!(
+            gateway_tool_name("mcp-fires", "approve_fire_request"),
+            "mcp_fires_approve_fire_request"
+        );
     }
 
     const URL: &str = "http://mcp-fusion.owl.svc.cluster.local:8000/mcp";

@@ -58,6 +58,16 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
 need cargo
 
+# Routes mcp::call -- the manual tool-call panel (list_fire_requests,
+# sign_order, ...) -- through the shared MCP Gateway instead of the six
+# direct Services. See apps/owl-app-router/src/mcp.rs's mcp_url. The AI
+# agent's own turns (agent.rs) are gateway-routed separately, via the
+# sandbox's own uploaded mcp-servers.json (scripts/05-onboard-human.sh),
+# not this variable. `cargo run` inherits this from the shell, same as
+# every other OWL_*/ANTHROPIC_* var lib-owl.sh's `.env` sourcing already
+# exports; no --env flag needed.
+export OWL_MCP_GATEWAY_URL="https://${MCP_GATEWAY_PUBLIC_HOST:-owl-mcp.$(apps_domain)}"
+
 usage() {
   die "usage:
   $0 build                     compile all three, once, for an instant start
