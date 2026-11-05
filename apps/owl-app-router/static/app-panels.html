@@ -801,21 +801,40 @@
     const alertId = window.currentAlert?.alert_id;
     const r = await appCall('mcp-j3-ops', 'list_coas', alertId ? { unit, alert_id: alertId } : { unit });
     if (r.ok) {
-      const latest = (r.payload.coas ?? [])[0];
-      if (!latest) {
+      const candidates = r.payload.coas ?? [];
+      if (!candidates.length) {
         // A reset wipes every record (crates/owl-core/src/store.rs's
         // `reset()`); without this, the last pre-reset recommendation
         // would sit on screen forever since nothing else ever un-sets it.
         appRecommendedCoa = null;
         appRecommendedCoaId = null;
       } else {
-        // Re-evaluated every poll, not only the first time this coa_id is
-        // seen -- its FEASIBLE/NOT IN TIME verdict is as time-sensitive as
-        // any other card's.
-        const entry = await evalCoa({ name: latest.name, actions: latest.actions ?? [] });
-        if (entry) {
-          appRecommendedCoaId = latest.coa_id;
-          appRecommendedCoa = { ...entry, coaId: latest.coa_id, recommended: true, author: latest.author };
+        // Scan newest-first for the first one evaluate_coa still accepts,
+        // rather than only ever looking at [0]. draft_coa now refuses a
+        // malformed action at draft time (see owl-core's
+        // validate_action_shape), but a COA drafted before that existed
+        // can still be sitting in the store as "the newest" -- and before
+        // this loop, that single bad draft blanked the recommendation for
+        // every alert and HID EVERY VALID COA ALREADY SENT, for both
+        // Amaya and Bruno, on every poll and every fresh page load, with
+        // nothing on screen to explain why.
+        let found = null;
+        for (const latest of candidates.slice(0, 5)) {
+          // Re-evaluated every poll, not only the first time this coa_id is
+          // seen -- its FEASIBLE/NOT IN TIME verdict is as time-sensitive as
+          // any other card's.
+          const entry = await evalCoa({ name: latest.name, actions: latest.actions ?? [] });
+          if (entry) {
+            found = { coaId: latest.coa_id, author: latest.author, entry };
+            break;
+          }
+        }
+        if (found) {
+          appRecommendedCoaId = found.coaId;
+          appRecommendedCoa = { ...found.entry, coaId: found.coaId, recommended: true, author: found.author };
+        } else {
+          appRecommendedCoa = null;
+          appRecommendedCoaId = null;
         }
       }
     }

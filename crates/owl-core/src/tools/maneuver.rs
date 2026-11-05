@@ -22,6 +22,75 @@ use crate::world::World;
 /// Two positions closer than this are the same place.
 const SAME_PLACE_KM: f64 = 0.01;
 
+/// The fields a `draft_coa` (mcp-j3-ops) action needs so that `evaluate_coa`
+/// below can later act on it at all -- type-specific presence only, not the
+/// laydown/world lookups that follow once evaluate_coa actually runs, since
+/// those depend on state that can change between a draft and the COA being
+/// sent.
+///
+/// `draft_coa` calls this at draft time so a COA missing a required field
+/// is refused there, by the identity that drafted it, instead of being
+/// stored and surfacing as a raw REFUSED/evidence card wherever the newest
+/// drafted COA is next re-evaluated (the Recommendation panel, the COA
+/// board) -- which is what a withdraw action with no `unit` did on a live
+/// transcript, the same way an empty `actions` array and an unknown action
+/// type already had. One function so the two tools' idea of "a usable
+/// action" cannot drift apart a third time: keep this in step with
+/// `evaluate_coa`'s own per-type field access below.
+pub fn validate_action_shape(action: &serde_json::Value, i: usize) -> OwlResult<()> {
+    let kind = action
+        .get("type")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| OwlError::invalid(format!("action {i} has no type")))?;
+    match kind {
+        "move" => {
+            action
+                .get("to")
+                .ok_or_else(|| OwlError::invalid(format!("move action {i} needs `to`")))?;
+            let elements = action
+                .get("elements")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| {
+                    OwlError::invalid(format!("move action {i} needs a non-empty `elements`"))
+                })?;
+            for element in elements {
+                element
+                    .get("unit")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| OwlError::invalid("each element needs a `unit`"))?;
+            }
+        }
+        "withdraw" => {
+            action
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| OwlError::invalid(format!("withdraw action {i} needs `unit`")))?;
+            action
+                .get("to")
+                .ok_or_else(|| OwlError::invalid(format!("withdraw action {i} needs `to`")))?;
+        }
+        "displace" => {
+            action
+                .get("hva_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| OwlError::invalid(format!("displace action {i} needs `hva_id`")))?;
+        }
+        "fires" => {
+            action
+                .get("tai_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| OwlError::invalid(format!("fires action {i} needs `tai_id`")))?;
+        }
+        other => {
+            return Err(OwlError::invalid(format!(
+                "unknown action type {other}; expected move, withdraw, displace or fires"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "eta",
@@ -394,6 +463,7 @@ fn evaluate_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
     let mut maneuver_durations: Vec<f64> = Vec::new();
 
     for (i, action) in actions.iter().enumerate() {
+        validate_action_shape(action, i)?;
         let kind = action
             .get("type")
             .and_then(|v| v.as_str())

@@ -468,7 +468,7 @@ async fn a_result_id_produced_for_another_identity_is_refused() {
         "draft_coa",
         json!({
             "name": "COA 1",
-            "actions": [{ "type": "move", "to": "BP-1" }],
+            "actions": [{ "type": "withdraw", "unit": "CO-A", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": result_id(&bobs) }],
             "rationale": "Borrowed arithmetic.",
             "citations": [result_id(&bobs)],
@@ -488,7 +488,7 @@ async fn a_metric_with_no_citation_is_refused() {
         "draft_coa",
         json!({
             "name": "COA 1",
-            "actions": [{ "type": "move", "to": "BP-1" }],
+            "actions": [{ "type": "withdraw", "unit": "CO-A", "to": "BP-1" }],
             "metrics": [{ "name": "ratio", "value": 0.8 }],
             "rationale": "Trust me.",
             "citations": [],
@@ -554,6 +554,37 @@ async fn an_empty_actions_array_is_refused_at_draft_time() {
     .await;
 }
 
+// Same transcript, the next recurrence: a COA named "COA 4 (RECOMMENDED) -
+// Withdraw to BP-2, preserve ADR-2, keep reserve at bridge" drafted a
+// withdraw action with no `unit`. draft_coa's own check only validated the
+// `type` field, so this stored too, and evaluate_coa refused it on every
+// re-evaluation with "withdraw action 1 needs `unit`" -- the identical
+// pattern, just a different field. Both tools now share
+// `maneuver::validate_action_shape`, so this is refused here instead of
+// surfacing downstream.
+#[tokio::test]
+async fn a_withdraw_action_with_no_unit_is_refused_at_draft_time() {
+    let e = engine_at(REF).await;
+    err(
+        &e,
+        J3Ops,
+        "draft_coa",
+        json!({
+            "name": "COA 4 (RECOMMENDED) - Withdraw to BP-2, preserve ADR-2, keep reserve at bridge",
+            "actions": [
+                { "type": "displace", "hva_id": "ADR-2" },
+                { "type": "withdraw", "to": "BP-2" },
+            ],
+            "metrics": [],
+            "rationale": "Fall back while the HVA displaces.",
+            "citations": [],
+        }),
+        &who("amaya"),
+        InvalidArgument,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn an_action_with_no_type_is_refused() {
     let e = engine_at(REF).await;
@@ -595,7 +626,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
         "draft_coa",
         json!({
             "name": "still fresh",
-            "actions": [{ "type": "move", "to": "BP-1" }],
+            "actions": [{ "type": "withdraw", "unit": "CO-A", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": citation.clone() }],
             "rationale": "Within the window.",
             "citations": [citation.clone()],
@@ -612,7 +643,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
         "draft_coa",
         json!({
             "name": "stale",
-            "actions": [{ "type": "move", "to": "BP-1" }],
+            "actions": [{ "type": "withdraw", "unit": "CO-A", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": citation.clone() }],
             "rationale": "Out of date.",
             "citations": [citation],
@@ -644,7 +675,7 @@ async fn a_well_formed_coa_package_is_accepted() {
         "draft_coa",
         json!({
             "name": "COA 1 - reinforce BP-1",
-            "actions": [{ "type": "move", "to": "BP-1" }],
+            "actions": [{ "type": "withdraw", "unit": "CO-A", "to": "BP-1" }],
             "metrics": [{
                 "name": "baseline_ratio_at_bp1",
                 "value": 1.30,

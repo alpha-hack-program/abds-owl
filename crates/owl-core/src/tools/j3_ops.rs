@@ -615,24 +615,16 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
         .cloned()
         .ok_or_else(|| OwlError::invalid("actions must be a non-empty array"))?;
 
-    // Mirrors mcp-maneuver's own vocabulary (evaluate_coa, maneuver.rs) so a
-    // COA that nothing can ever evaluate is refused here, at draft time,
-    // instead of being stored and then surfacing as a raw REFUSED/evidence
-    // card wherever the newest drafted COA is re-evaluated on every poll
-    // (the Recommendation panel, the COA board) -- an unvalidated action
-    // type is exactly as much a citation-style defect as an unverifiable
-    // number, and draft_coa already refuses those before storing anything.
-    const VALID_ACTION_TYPES: &[&str] = &["move", "withdraw", "displace", "fires"];
-    for action in &actions {
-        match action.get("type").and_then(|v| v.as_str()) {
-            Some(kind) if VALID_ACTION_TYPES.contains(&kind) => {}
-            Some(other) => {
-                return Err(OwlError::invalid(format!(
-                    "unknown action type {other}; expected move, withdraw, displace or fires"
-                )));
-            }
-            None => return Err(OwlError::invalid("every action needs a \"type\"")),
-        }
+    // The same shape check evaluate_coa (mcp-maneuver) runs before acting on
+    // an action, so a COA missing a field evaluate_coa requires is refused
+    // here, at draft time, by the identity that drafted it -- instead of
+    // being stored and then surfacing as a raw REFUSED/evidence card
+    // wherever the newest drafted COA is next re-evaluated (the
+    // Recommendation panel, the COA board). See
+    // `maneuver::validate_action_shape`'s own comment for why this is one
+    // function rather than two copies of the same rule.
+    for (i, action) in actions.iter().enumerate() {
+        crate::tools::maneuver::validate_action_shape(action, i)?;
     }
 
     let metrics = ctx
