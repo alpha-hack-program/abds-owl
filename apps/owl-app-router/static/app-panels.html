@@ -829,8 +829,15 @@
     const el = $('appCoaPanel');
     if (!el) return;
     const seen = new Set();
+    // Matches both `mcp__maneuver__evaluate_coa` (direct) and the shared
+    // MCP Gateway's `mcp__owl-gateway__mcp_maneuver_evaluate_coa` (one
+    // underscore, not two, before the tool name -- the gateway
+    // disambiguates backends by prefix rather than by connection). A
+    // bare `__evaluate_coa$` only matched the first and silently emptied
+    // this board the moment a sandbox went gateway-only: the agent's own
+    // evaluate_coa calls were still happening, just never recognised.
     const turnSpecs = appTurn.filter(b => b.t === 'tool'
-        && /__evaluate_coa$/.test(b.name) && b.state === 'ok' && b.out)
+        && /(?:^|_)evaluate_coa$/.test(b.name) && b.state === 'ok' && b.out)
       .map(b => ({ name: b.input?.name ?? toolName(b.name), actions: b.input?.actions ?? [] }))
       .filter(c => !seen.has(c.name) && seen.add(c.name))
       .slice(0, 3);
