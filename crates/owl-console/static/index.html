@@ -169,6 +169,11 @@
   <span class="spacer"></span>
   <span id="clock" class="label">--:--Z</span>
   <span id="feed" class="label">feed —</span>
+  <!-- Fire requests are scoped to the alert on screen (refreshRequests()),
+       so a request pending for a DIFFERENT alert has nowhere else to show
+       at all -- this is the one thing visible regardless of which alert
+       Celia or Diego happens to be paged to. -->
+  <span id="fireBell" class="label err" hidden title="A fire request is pending approval for an alert other than the one on screen.">🔔 fire request pending elsewhere</span>
   <span id="whoami">not signed in</span>
   <a class="navlink" href="/alerts">Alert lifecycle</a>
   <a href="/login"><button id="loginBtn">Sign in</button></a>
@@ -1663,15 +1668,40 @@ async function refreshRequests() {
   const el = document.getElementById('requests');
   const r = await call('mcp-fires', 'list_fire_requests', {});
   if (!r.ok) { el.innerHTML = `<div class="cards">${refusalCard(r, 'list_fire_requests')}</div>`; return; }
-  const list = r.payload.fire_requests ?? [];
+  const all = r.payload.fire_requests ?? [];
   // What makes the next poll a fast one. See `pollInterval`: a window
   // with nothing pending has no reason to ask again soon, and in the
   // desktop app asking costs a DNS publication out of a budget of five
-  // hundred.
-  requestPending = list.some(f => f.status === 'PENDING_APPROVAL');
+  // hundred. Keyed off every request, not just the ones shown below --
+  // the fast poll is what keeps the bell itself responsive.
+  requestPending = all.some(f => f.status === 'PENDING_APPROVAL');
+
+  // Scoped to the alert currently paged to (`renderAlerts()` sets
+  // `window.currentAlert`), the same as `refreshRecommendation()` --
+  // without this every fire request across every alert showed at once, no
+  // matter which one was on screen. list_fire_requests has no alert_id
+  // parameter (unlike list_coas), so this filters client-side. A request
+  // with no alert_id at all isn't tied to any particular alert, so it
+  // stays visible regardless of which one is selected rather than
+  // disappearing the moment any alert is paged to.
+  const alertId = window.currentAlert?.alert_id;
+  const list = alertId ? all.filter(f => !f.alert_id || f.alert_id === alertId) : all;
+
+  // The bell: a request pending for an alert OTHER than the one on screen
+  // would otherwise be invisible until someone happened to page to it --
+  // scoping this panel to the current alert is the point, but it must not
+  // let anyone waiting on a decision go unnoticed because of it.
+  const bell = document.getElementById('fireBell');
+  if (bell) {
+    bell.hidden = !(alertId
+      && all.some(f => f.status === 'PENDING_APPROVAL' && f.alert_id && f.alert_id !== alertId));
+  }
+
   if (!list.length) {
-    el.innerHTML = '<span class="label">No fire request has been made yet.</span>'
-      + provenance('list_fire_requests', r.payload);
+    el.innerHTML = `<span class="label">${
+      all.length ? 'No fire request for this alert — see the bell above.'
+                 : 'No fire request has been made yet.'
+    }</span>` + provenance('list_fire_requests', r.payload);
     return;
   }
   el.innerHTML = `<div class="cards">${list.map(f => {
