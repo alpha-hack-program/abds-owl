@@ -283,6 +283,19 @@
             "lightweight.claim": "false",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "mcp-gateway-owl-audience",
+          "description": "RFC 8693 token exchange needs the subject token to already carry the exchanging client, mcp-gateway-owl, in its own aud -- Keycloak's V2 token-exchange refuses to exchange a token that doesn't.",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "mcp-gateway-owl",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -308,6 +321,19 @@
         "email",
         "owl-claims"
       ]
+    },
+    {
+      "clientId": "mcp-gateway-owl",
+      "description": "RFC 8693 token exchange, OWL tenant. Authorino authenticates as this client to exchange a caller's token for one scoped to a backend server -- never used to log in, dedicated so azp=mcp-gateway-owl can't be forged via another client's own grant.",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "secret": "mcp-gateway-owl-demo-secret",
+      "serviceAccountsEnabled": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "standard.token.exchange.enabled": "true"
+      }
     },
     {
       "clientId": "owl-console",

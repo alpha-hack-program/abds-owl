@@ -113,9 +113,12 @@ have it, read `scripts/06` before running it.
 
 ### Keycloak realm `owl`
 
-4 clients (`openshell-cli`, `openshell-gateway`, `owl-console`,
-`owl-sentinel-tf1`), **24 realm roles**, and 5 users — `amaya`, `bruno`,
-`celia`, `diego`, `openshell-admin`. Passwords equal the username.
+6 clients (`openshell-cli`, `openshell-gateway`, `mcp-gateway-owl` — the
+MCP Gateway's RFC 8693 token-exchange client, see
+[`docs/MCP-GATEWAY-TOKEN-EXCHANGE.md`](MCP-GATEWAY-TOKEN-EXCHANGE.md) —
+`owl-console`, `owl-app`, `owl-sentinel-tf1`), **24 realm roles**, and 5
+users — `amaya`, `bruno`, `celia`, `diego`, `openshell-admin`. Passwords
+equal the username.
 
 The 24 roles are the demo: `order-signer`, `fire-requester`,
 `fires-approver-tier-1-2`, `fires-approver-tier-3`, `j2-source-access`,
