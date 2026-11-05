@@ -196,6 +196,31 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+  ## fusion's own /events feed (docs/MQTT.md) is not an MCP tool and the
+  ## gateway has no route for it -- confirmed live, it broke the desktop
+  ## app's map the moment a sandbox's policy went gateway-only, with no
+  ## error anywhere but "link interrupted" and a direct-connect refusal
+  ## underneath. The one thing gateway mode still needs direct.
+  allow_mcp_fusion_events:
+    name: allow_mcp_fusion_events
+    binaries:
+      - path: /usr/bin/curl
+      {{- if $isAdmin }}
+      - path: /usr/bin/jq
+      - path: /bin/bash
+      {{- end }}
+      {{- if eq $agent "codex" }}
+      - path: /usr/bin/codex
+      - path: /usr/local/bin/codex
+      {{- else }}
+      - path: /usr/local/bin/claude
+      {{- end }}
+    endpoints:
+      - host: {{ printf "mcp-fusion.%s.svc.cluster.local" $namespace | quote }}
+        port: 8000
+        protocol: rest
+        access: read-write
+        enforcement: enforce
 {{- else }}
 {{- range $servers }}
   allow_{{ . | replace "-" "_" }}:
