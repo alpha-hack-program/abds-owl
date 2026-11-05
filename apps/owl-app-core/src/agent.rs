@@ -34,20 +34,19 @@ pub enum Harness {
 /// Where scripts/05-onboard-human.sh uploads a human's MCP config.
 pub const MCP_CONFIG_PATH: &str = "/sandbox/.claude/mcp-servers.json";
 
-/// The six servers scripts/05 renders, as Claude Code tool prefixes.
+/// The one server key scripts/05's render_mcp_config (scripts/lib-owl.sh)
+/// writes -- the MCP Gateway, not one entry per backend. The gateway
+/// aggregates all six behind this single connection (tools come back
+/// prefixed per-server, e.g. mcp_j3_ops_get_alert); what a human may
+/// actually do on each is decided by their realm roles via the gateway's
+/// own per-tool authz, not by anything here. See
+/// docs/MCP-GATEWAY-TOKEN-EXCHANGE.md.
 ///
-/// Server-level, not individual tools: the tool list belongs to the MCP
-/// server, and a copy here would refuse whatever was added yesterday.
-/// The keys are the server name with `mcp-` stripped, which is what
-/// `render_mcp_config` in scripts/lib-owl.sh writes.
-pub const MCP_SERVERS: &[&str] = &[
-    "fusion",
-    "j2-intel",
-    "j3-ops",
-    "j4-logistics",
-    "maneuver",
-    "fires",
-];
+/// This constant is a SEPARATE copy of scripts/lib-owl.sh's
+/// mcp_allowed_tools, not a read of MCP_CONFIG_PATH's contents -- this
+/// module only passes that path as a CLI flag value, it never parses the
+/// file. Keep the two in step by hand; nothing enforces it.
+pub const MCP_GATEWAY_SERVER_KEY: &str = "owl-gateway";
 
 /// How the harness should print a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +73,7 @@ pub enum Transcript {
 }
 
 fn allowed_tools() -> String {
-    MCP_SERVERS
-        .iter()
-        .map(|s| format!("mcp__{s}"))
-        .collect::<Vec<_>>()
-        .join(",")
+    format!("mcp__{MCP_GATEWAY_SERVER_KEY}")
 }
 
 impl Harness {
@@ -315,8 +310,8 @@ impl AgentSettings {
             // --allowed-tools: Claude Code's permission prompt has nobody
             //   to answer it under -p, so an unlisted tool is refused --
             //   reported as "the permission request to use
-            //   mcp__fusion__get_tracks was denied", which reads like the
-            //   server refusing and is not.
+            //   mcp__owl-gateway__mcp_j3_ops_get_alert was denied", which
+            //   reads like the server refusing and is not.
             //
             // Deliberately NOT --permission-mode bypassPermissions, which
             // parrot uses: that also auto-approves Bash, Write and Edit.
@@ -528,14 +523,15 @@ mod mcp_flag_tests {
     #[test]
     fn the_tools_are_permitted_but_nothing_else_is() {
         // Under -p nobody can answer Claude Code's permission prompt, so
-        // an unlisted tool is refused. --allowed-tools names the servers
-        // and only the servers: NOT bypassPermissions, which would also
-        // auto-approve Bash, Write and Edit in an identity whose point
-        // is that it cannot do those things.
+        // an unlisted tool is refused. --allowed-tools names the gateway
+        // connection and only the gateway connection: NOT
+        // bypassPermissions, which would also auto-approve Bash, Write
+        // and Edit in an identity whose point is that it cannot do those
+        // things.
         let argv = claude().one_shot("status?");
         let i = argv.iter().position(|a| a == "--allowed-tools").expect("flag");
         let value = &argv[i + 1];
-        assert_eq!(value, "mcp__fusion,mcp__j2-intel,mcp__j3-ops,mcp__j4-logistics,mcp__maneuver,mcp__fires");
+        assert_eq!(value, "mcp__owl-gateway");
         assert!(!argv.iter().any(|a| a.contains("bypassPermissions")), "{argv:?}");
     }
 

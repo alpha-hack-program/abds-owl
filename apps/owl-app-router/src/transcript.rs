@@ -23,7 +23,7 @@
 //!   connected", and this is that answer printed in the window, every
 //!   turn, before the model says anything.
 //! - `assistant` carries `tool_use` blocks: the agent reaching for
-//!   `mcp__j3-ops__sign_order` is visible as it happens.
+//!   `mcp__owl-gateway__mcp_j3_ops_sign_order` is visible as it happens.
 //! - the matching `tool_result` carries `is_error`, so a **refusal**
 //!   -- the thing this whole demo argues about -- is a frame of its
 //!   own rather than a sentence the model may or may not mention.
@@ -257,7 +257,7 @@ mod tests {
     fn init_says_which_servers_the_agent_actually_has() {
         let line = json!({
             "type": "system", "subtype": "init", "model": "deepseek-flash-anthropic",
-            "tools": ["Read", "mcp__fusion__get_tracks"],
+            "tools": ["Read", "mcp__owl-gateway__mcp_fusion_get_tracks"],
             "mcp_servers": [
                 { "name": "fusion", "status": "connected" },
                 { "name": "fires", "status": "failed" },
@@ -323,8 +323,8 @@ mod tests {
             "type": "assistant",
             "message": { "content": [
                 { "type": "text", "text": "Let me look." },
-                { "type": "tool_use", "id": "t1", "name": "mcp__fusion__get_tracks", "input": {} },
-                { "type": "tool_use", "id": "t2", "name": "mcp__j3-ops__get_mission", "input": { "unit": "TF-1" } },
+                { "type": "tool_use", "id": "t1", "name": "mcp__owl-gateway__mcp_fusion_get_tracks", "input": {} },
+                { "type": "tool_use", "id": "t2", "name": "mcp__owl-gateway__mcp_j3_ops_get_mission", "input": { "unit": "TF-1" } },
             ] },
         })
         .to_string();
@@ -334,7 +334,7 @@ mod tests {
             panic!("not a Tool frame");
         };
         assert_eq!(id, "t2");
-        assert_eq!(name, "mcp__j3-ops__get_mission");
+        assert_eq!(name, "mcp__owl-gateway__mcp_j3_ops_get_mission");
         assert_eq!(input["unit"], "TF-1");
     }
 
