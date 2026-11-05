@@ -55,7 +55,7 @@ tools_for() {
   case "$1" in
     mcp-fusion)       echo "get_blue_forces get_sensor_events get_tracks" ;;
     mcp-j2-intel)     echo "assess_threat get_assessment get_enemy_coas get_report_source list_assessments publish_assessment" ;;
-    mcp-j3-ops)       echo "ack_alert check_position_compliance draft_coa draft_order get_alert get_graphics get_mission list_alerts raise_alert sign_order" ;;
+    mcp-j3-ops)       echo "ack_alert check_position_compliance draft_coa draft_order get_alert get_graphics get_mission list_alerts list_coas raise_alert sign_order" ;;
     mcp-j4-logistics) echo "draft_resupply get_combat_power_summary get_supply_status" ;;
     mcp-maneuver)     echo "combat_power_ratio eta evaluate_coa threat_envelope time_distance" ;;
     mcp-fires)        echo "approve_fire_request deny_fire_request evaluate_target_area list_fire_requests request_fire_support" ;;
@@ -83,6 +83,7 @@ role_reqs_for() {
     mcp-j3-ops:raise_alert)                   echo "alert-writer" ;;
     mcp-j3-ops:get_alert)                     echo "staff commander" ;;
     mcp-j3-ops:list_alerts)                   echo "staff commander" ;;
+    mcp-j3-ops:list_coas)                     echo "staff commander" ;;
     mcp-j3-ops:ack_alert)                     echo "staff commander" ;;
     mcp-j3-ops:check_position_compliance)     echo "staff commander" ;;
     mcp-j3-ops:draft_coa)                     echo "coa-drafter" ;;

@@ -37,16 +37,22 @@ gateway, per `README.md`. The gateway itself, and the chart that owns
    a request passed through exchange. `mcp-gateway-owl` has
    `serviceAccountsEnabled=false`, `standardFlowEnabled=false`,
    `directAccessGrantsEnabled=false`: nothing legitimately authenticates as
-   it except Authorino's token-exchange call. The client everyone
-   authenticates with, `openshell-cli`, needs an audience mapper so its
-   tokens already carry `mcp-gateway-owl` in their own `aud` — Keycloak's
-   V2 exchange refuses to exchange a token that doesn't.
-   `keycloak/realm-export.json` now ships both, so a fresh
-   `scripts/01-deploy-keycloak.sh` import has them from the start.
-   `scripts/provision-mcp-gateway-token-exchange.sh` is the idempotent path
-   for a cluster that already imported an older export — safe to re-run,
-   and it also migrates a cluster still on the `openshell-gateway` version
-   (disables exchange there, repoints the CLI's mapper).
+   it except Authorino's token-exchange call. **Every client's** tokens
+   need an audience mapper so they already carry `mcp-gateway-owl` in
+   their own `aud` — Keycloak's V2 exchange refuses to exchange a token
+   that doesn't. The mapper lives on the shared `owl-claims` client
+   scope (every client in this realm gets it as a default scope), not on
+   `openshell-cli` alone — confirmed live the hard way: the first version
+   of this put it only on `openshell-cli` (what sandboxes authenticate
+   with), which left `owl-console`'s real browser logins — a *different*
+   client — unable to exchange at all. No error anywhere: it just failed
+   open, silently, exactly like a wrong secret would (see the section
+   below). `keycloak/realm-export.json` now ships both the client and the
+   scope-level mapper, so a fresh `scripts/01-deploy-keycloak.sh` import
+   has them from the start. `scripts/provision-mcp-gateway-token-exchange.sh`
+   is the idempotent path for a cluster that already imported an older
+   export — safe to re-run, and it also migrates a cluster still on the
+   `openshell-gateway` version or the openshell-cli-only mapper.
 
 2. **A Basic-auth credential secret, `mcp-gateway-exchange-creds-owl`, in
    `kuadrant-system`.** Authorino makes the token-exchange HTTP call
@@ -159,14 +165,22 @@ change:
 | amaya → `mcp-j3-ops.get_alert`, before `auth.tokenExchange.enabled` | `openshell-cli` |
 | amaya → `mcp-j3-ops.get_alert`, after | `mcp-gateway-owl` |
 
-If the first flip-on ever shows `openshell-cli` where you expected
-`mcp-gateway-owl`, check two things before assuming the whole feature is
-off, in this order:
+If a caller's `azp` ever shows their own client (`openshell-cli`,
+`owl-console`, ...) where you expected `mcp-gateway-owl`, check in this
+order before assuming the whole feature is off:
 
 1. **The broker's own pooled session is stale — see the next section.**
    This is overwhelmingly the likely cause the first time, and after any
    later config change too.
-2. Only then, Authorino's own logs in `kuadrant-system` (filtered by
+2. **Is the audience mapper actually reaching this specific caller?**
+   Confirmed live: it is not enough for *some* client's tokens to carry
+   `mcp-gateway-owl` in `aud` — every client that calls through the
+   gateway needs it, independently. The mapper lives on the shared
+   `owl-claims` client scope for exactly this reason (see above); if
+   something ever moves it back onto a single client, every *other*
+   client silently goes back to failing open, with no error, the exact
+   way `owl-console` did the first time this shipped.
+3. Only then, Authorino's own logs in `kuadrant-system` (filtered by
    timestamp or request id; the pod is shared with the keycloak-oidc
    demo's own traffic) for the `oauth-token-exchange` metadata call.
 

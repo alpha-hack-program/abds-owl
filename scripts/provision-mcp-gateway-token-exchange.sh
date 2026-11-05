@@ -125,11 +125,19 @@ else
   printf '    %s not found, nothing to do\n' "${LEGACY_EXCHANGE_CLIENT_ID}"
 fi
 
-say "3/4 audience mapper on ${CLI_CLIENT_ID}, pointed at ${EXCHANGE_CLIENT_ID}"
-CLI_CID="$(client_internal_id "${CLI_CLIENT_ID}")"
-[[ -n "${CLI_CID}" ]] || die "client ${CLI_CLIENT_ID} not found in realm ${KEYCLOAK_REALM}"
+CLAIMS_SCOPE_ID="$("${CURL[@]}" "${API}/client-scopes" "${AUTH[@]}" | jq -r '.[] | select(.name == "owl-claims") | .id')"
+[[ -n "${CLAIMS_SCOPE_ID}" ]] || die "no owl-claims client scope in realm ${KEYCLOAK_REALM} -- import keycloak/realm-export.json first"
 
-mappers_json="$("${CURL[@]}" "${API}/clients/${CLI_CID}/protocol-mappers/models" "${AUTH[@]}")"
+say "3/4 audience mapper on the owl-claims client scope, pointed at ${EXCHANGE_CLIENT_ID}"
+# On the shared owl-claims client SCOPE, not a single client -- confirmed
+# live the hard way: a mapper added only to openshell-cli (what sandboxes
+# authenticate with) left owl-console (what real browser logins use, the
+# ops console's /api/call proxy) unable to exchange at all, failing open
+# silently with azp=owl-console on every call, no error anywhere. Every
+# client in this realm already gets owl-claims as a default scope (same
+# place owl-unit/owl-nation/owl-compartments live, for the identical
+# reason: one definition every client should pick up, not N copies).
+mappers_json="$("${CURL[@]}" "${API}/client-scopes/${CLAIMS_SCOPE_ID}/protocol-mappers/models" "${AUTH[@]}")"
 # Keyed on the audience the mapper actually points at, not its name --
 # Keycloak's protocol-mapper PUT silently ignores a renamed `name` (the id
 # in the URL is what's updated; `name` turns out to behave as a stable
@@ -138,6 +146,12 @@ mappers_json="$("${CURL[@]}" "${API}/clients/${CLI_CID}/protocol-mappers/models"
 # config is repointed.
 done_mapper_id="$(jq -r '.[] | select(.config["included.client.audience"] == "mcp-gateway-owl") | .id' <<<"${mappers_json}")"
 legacy_mapper_id="$(jq -r '.[] | select(.name == "openshell-gateway-audience") | .id' <<<"${mappers_json}")"
+# The first version of this fix put the mapper on openshell-cli directly,
+# which this step's own comment above now explains was the bug. Clean it
+# up if found -- harmless to leave, but it is exactly the per-client copy
+# the scope-level mapper replaces.
+legacy_cli_mapper_id="$("${CURL[@]}" "${API}/clients/$(client_internal_id "${CLI_CLIENT_ID}")/protocol-mappers/models" "${AUTH[@]}" \
+  | jq -r '.[] | select(.name == "mcp-gateway-owl-audience" or .name == "openshell-gateway-audience") | .id')"
 
 mapper_body='{
   "name": "mcp-gateway-owl-audience",
@@ -158,17 +172,23 @@ elif [[ -n "${legacy_mapper_id}" ]]; then
   # Update config in place; keep its existing name (Keycloak won't rename
   # it anyway) rather than resend one that will just be ignored.
   code="$("${CURL[@]}" -o /dev/null -w '%{http_code}' \
-    -X PUT "${API}/clients/${CLI_CID}/protocol-mappers/models/${legacy_mapper_id}" "${AUTH[@]}" \
+    -X PUT "${API}/client-scopes/${CLAIMS_SCOPE_ID}/protocol-mappers/models/${legacy_mapper_id}" "${AUTH[@]}" \
     -H 'Content-Type: application/json' \
     -d "$(jq --arg id "${legacy_mapper_id}" --arg name "openshell-gateway-audience" '. + {id: $id, name: $name}' <<<"${mapper_body}")")"
-  [[ "${code}" == "204" ]] || die "PUT protocol-mappers/${legacy_mapper_id} on ${CLI_CLIENT_ID} returned ${code}"
+  [[ "${code}" == "204" ]] || die "PUT protocol-mappers/${legacy_mapper_id} on owl-claims returned ${code}"
   printf '    repointed openshell-gateway-audience at mcp-gateway-owl\n'
 else
   code="$("${CURL[@]}" -o /dev/null -w '%{http_code}' \
-    -X POST "${API}/clients/${CLI_CID}/protocol-mappers/models" "${AUTH[@]}" \
+    -X POST "${API}/client-scopes/${CLAIMS_SCOPE_ID}/protocol-mappers/models" "${AUTH[@]}" \
     -H 'Content-Type: application/json' -d "${mapper_body}")"
-  [[ "${code}" == "201" ]] || die "POST protocol-mappers on ${CLI_CLIENT_ID} returned ${code}"
+  [[ "${code}" == "201" ]] || die "POST protocol-mappers on owl-claims returned ${code}"
   printf '    added\n'
+fi
+
+if [[ -n "${legacy_cli_mapper_id}" ]]; then
+  "${CURL[@]}" -X DELETE "${API}/clients/$(client_internal_id "${CLI_CLIENT_ID}")/protocol-mappers/models/${legacy_cli_mapper_id}" "${AUTH[@]}" \
+    -o /dev/null
+  printf '    removed the now-redundant per-client mapper on %s\n' "${CLI_CLIENT_ID}"
 fi
 
 say "4/4 basic-auth credential secret ${MCP_GATEWAY_EXCHANGE_SECRET_NAME} in ${MCP_GATEWAY_AUTHORINO_NAMESPACE}"

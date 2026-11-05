@@ -232,6 +232,19 @@
             "multivalued": "true",
             "aggregate.attrs": "true"
           }
+        },
+        {
+          "name": "mcp-gateway-owl-audience",
+          "description": "RFC 8693 token exchange needs the subject token to carry mcp-gateway-owl in its own aud. On the shared scope so every client gets it -- a per-client mapper left owl-console's browser logins unable to exchange.",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "mcp-gateway-owl",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     }
@@ -279,19 +292,6 @@
           "config": {
             "included.client.audience": "openshell-cli",
             "id.token.claim": "true",
-            "access.token.claim": "true",
-            "lightweight.claim": "false",
-            "introspection.token.claim": "true"
-          }
-        },
-        {
-          "name": "mcp-gateway-owl-audience",
-          "description": "RFC 8693 token exchange needs the subject token to already carry the exchanging client, mcp-gateway-owl, in its own aud -- Keycloak's V2 token-exchange refuses to exchange a token that doesn't.",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-audience-mapper",
-          "config": {
-            "included.client.audience": "mcp-gateway-owl",
-            "id.token.claim": "false",
             "access.token.claim": "true",
             "lightweight.claim": "false",
             "introspection.token.claim": "true"
