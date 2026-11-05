@@ -468,7 +468,7 @@ async fn a_result_id_produced_for_another_identity_is_refused() {
         "draft_coa",
         json!({
             "name": "COA 1",
-            "actions": [],
+            "actions": [{ "type": "move", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": result_id(&bobs) }],
             "rationale": "Borrowed arithmetic.",
             "citations": [result_id(&bobs)],
@@ -488,7 +488,7 @@ async fn a_metric_with_no_citation_is_refused() {
         "draft_coa",
         json!({
             "name": "COA 1",
-            "actions": [],
+            "actions": [{ "type": "move", "to": "BP-1" }],
             "metrics": [{ "name": "ratio", "value": 0.8 }],
             "rationale": "Trust me.",
             "citations": [],
@@ -517,6 +517,35 @@ async fn an_action_type_evaluate_coa_does_not_understand_is_refused_at_draft_tim
             "actions": [{ "type": "hold", "unit": "CO-A", "pos": "BP-1" }],
             "metrics": [],
             "rationale": "Hold the position while fires attrit the follow-on force.",
+            "citations": [],
+        }),
+        &who("amaya"),
+        InvalidArgument,
+    )
+    .await;
+}
+
+// A live transcript drafted a COA with `"actions": []` -- the agent's own
+// mistake, not a gateway or schema artifact. draft_coa's schema only
+// required the `actions` field to be present, not non-empty (unlike
+// evaluate_coa's, which does), so it was stored as-is. It then sat as
+// the newest COA for the unit, and every poller that treats "newest" as
+// "the current recommendation" (the Recommendation panel, the COA board)
+// fed it straight to evaluate_coa, which correctly refused it -- but as
+// a raw REFUSED/evidence card the operator saw instead of a course of
+// action, with no indication anything was wrong at the source.
+#[tokio::test]
+async fn an_empty_actions_array_is_refused_at_draft_time() {
+    let e = engine_at(REF).await;
+    err(
+        &e,
+        J3Ops,
+        "draft_coa",
+        json!({
+            "name": "COA-1 Hold forward at BP-1, keep ADR-2 covered",
+            "actions": [],
+            "metrics": [],
+            "rationale": "Nothing to hold with.",
             "citations": [],
         }),
         &who("amaya"),
@@ -566,7 +595,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
         "draft_coa",
         json!({
             "name": "still fresh",
-            "actions": [],
+            "actions": [{ "type": "move", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": citation.clone() }],
             "rationale": "Within the window.",
             "citations": [citation.clone()],
@@ -583,7 +612,7 @@ async fn a_citation_older_than_thirty_scenario_minutes_is_refused() {
         "draft_coa",
         json!({
             "name": "stale",
-            "actions": [],
+            "actions": [{ "type": "move", "to": "BP-1" }],
             "metrics": [{ "name": "enemy_power", "value": 30.0, "citation": citation.clone() }],
             "rationale": "Out of date.",
             "citations": [citation],

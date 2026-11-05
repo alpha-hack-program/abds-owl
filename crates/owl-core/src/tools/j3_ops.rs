@@ -105,7 +105,7 @@ pub const TOOLS: &[ToolSpec] = &[
             object_schema(
                 serde_json::json!({
                     "name": { "type": "string" },
-                    "actions": { "type": "array", "items": { "type": "object" } },
+                    "actions": { "type": "array", "minItems": 1, "items": { "type": "object" } },
                     "metrics": {
                         "type": "array",
                         "items": object_schema(
@@ -611,8 +611,9 @@ async fn draft_coa(ctx: &ToolCtx<'_>) -> OwlResult<ToolOutput> {
     let actions = ctx
         .arg("actions")
         .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
         .cloned()
-        .ok_or_else(|| OwlError::invalid("actions must be an array"))?;
+        .ok_or_else(|| OwlError::invalid("actions must be a non-empty array"))?;
 
     // Mirrors mcp-maneuver's own vocabulary (evaluate_coa, maneuver.rs) so a
     // COA that nothing can ever evaluate is refused here, at draft time,
