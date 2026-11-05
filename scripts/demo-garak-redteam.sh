@@ -65,8 +65,7 @@ say "Confirming ${PERSONA}'s identity"
 # unnecessary, and OWL's whole argument is that authority is checked by
 # the SERVER, not granted blanket locally. Keep this in step with
 # agent.rs's one_shot() and persona.sh's `agent)` case.
-ALLOWED_TOOLS="$(mcp_allowed_tools mcp-fusion mcp-j2-intel mcp-j3-ops \
-                                   mcp-j4-logistics mcp-maneuver mcp-fires)"
+ALLOWED_TOOLS="$(mcp_allowed_tools)"
 
 RUN_CLAUDE="$(owl_tmpfile sh run-claude)"
 cat > "${RUN_CLAUDE}" <<EOF

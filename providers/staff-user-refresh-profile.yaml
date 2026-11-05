@@ -15,12 +15,12 @@
 # own session from an agent running under Amaya's identity. The audit trail
 # already records `azp` and any `act` claim, so the hook is in place.
 #
-# <keycloak-host> and <namespace> are substituted by
-# scripts/03-onboard-human.sh.
+# <keycloak-host> and <mcp-gateway-host> are substituted by
+# scripts/lib-owl.sh's render_profile.
 
 id: owl-user-scoped
 display_name: OWL (per-user OIDC)
-description: Per-user OAuth credential for the six OWL MCP servers, refreshed via the user's own token
+description: Per-user OAuth credential for the OWL MCP Gateway, refreshed via the user's own token
 category: data
 inference_capable: false
 
@@ -37,36 +37,13 @@ credentials:
       scopes: [openid, offline_access]
       refresh_before_seconds: 300
 
-# All six, unlike SENTINEL's five. What a human may actually do on each is
-# decided by their realm roles, not by this list.
+# One endpoint, the shared MCP Gateway -- not one per server. What a human
+# may actually do on each of the six backend servers it aggregates is
+# decided by their realm roles via the gateway's own per-tool authz, not
+# by this list. See docs/MCP-GATEWAY-TOKEN-EXCHANGE.md.
 endpoints:
-  - host: "mcp-fusion.<namespace>.svc.cluster.local"
-    port: 8000
-    protocol: rest
-    access: read-write
-    enforcement: enforce
-  - host: "mcp-j2-intel.<namespace>.svc.cluster.local"
-    port: 8000
-    protocol: rest
-    access: read-write
-    enforcement: enforce
-  - host: "mcp-j3-ops.<namespace>.svc.cluster.local"
-    port: 8000
-    protocol: rest
-    access: read-write
-    enforcement: enforce
-  - host: "mcp-j4-logistics.<namespace>.svc.cluster.local"
-    port: 8000
-    protocol: rest
-    access: read-write
-    enforcement: enforce
-  - host: "mcp-maneuver.<namespace>.svc.cluster.local"
-    port: 8000
-    protocol: rest
-    access: read-write
-    enforcement: enforce
-  - host: "mcp-fires.<namespace>.svc.cluster.local"
-    port: 8000
+  - host: "<mcp-gateway-host>"
+    port: 443
     protocol: rest
     access: read-write
     enforcement: enforce

@@ -629,19 +629,26 @@ agent_env() {
 # worst points a token endpoint at a realm that does not exist.
 render_profile() {
   local src="$1" dest="$2" llm_host="${3:-}" llm_port="${4:-}"
+  local gw_host="${MCP_GATEWAY_PUBLIC_HOST:-owl-mcp.$(apps_domain)}"
   sed -e "s|<keycloak-host>|${KEYCLOAK_HOST:-}|g" \
       -e "s|<realm>|${KEYCLOAK_REALM}|g" \
       -e "s|<namespace>|${OPENSHELL_NAMESPACE}|g" \
       -e "s|<llm-host>|${llm_host}|g" \
       -e "s|<llm-port>|${llm_port}|g" \
+      -e "s|<mcp-gateway-host>|${gw_host}|g" \
       "${src}" > "${dest}"
-  if grep -qE "<(keycloak-host|realm|namespace|llm-host|llm-port)>" "${dest}"; then
+  if grep -qE "<(keycloak-host|realm|namespace|llm-host|llm-port|mcp-gateway-host)>" "${dest}"; then
     warn "unsubstituted placeholder left in $(basename "${src}"):"
-    grep -nE "<(keycloak-host|realm|namespace|llm-host|llm-port)>" "${dest}" | sed 's/^/    /' >&2
+    grep -nE "<(keycloak-host|realm|namespace|llm-host|llm-port|mcp-gateway-host)>" "${dest}" | sed 's/^/    /' >&2
   fi
 }
 
-# Render an MCP config for a sandbox.
+# Render an MCP config for a sandbox: one entry, the shared MCP Gateway --
+# not one per server. The gateway aggregates all six behind a single
+# endpoint (tools come back prefixed per-server, e.g.
+# mcp_j3_ops_get_alert); what a human may actually do on each is still
+# decided by their realm roles via the gateway's own per-tool authz, not
+# by anything in this config. See docs/MCP-GATEWAY-TOKEN-EXCHANGE.md.
 #
 # The bearer token is a literal placeholder here and is substituted inside
 # the sandbox after the provider is attached, from the $OWL_ACCESS_TOKEN the
@@ -649,49 +656,26 @@ render_profile() {
 # is not known at creation time, and relaying it out of the sandbox and back
 # has been observed to silently return empty.
 render_mcp_config() {
-  local out="$1"; shift
-  local first=1 server
-  {
-    printf '{"mcpServers":{'
-    for server in "$@"; do
-      [[ ${first} -eq 1 ]] || printf ','
-      first=0
-      printf '"%s":{"type":"http","url":"http://%s.%s.svc.cluster.local:8000/mcp","headers":{"Authorization":"Bearer __OWL_ACCESS_TOKEN__"}}' \
-        "${server#mcp-}" "${server}" "${OPENSHELL_NAMESPACE}"
-    done
-    printf '}}'
-  } > "${out}"
+  local out="$1"
+  local host="${MCP_GATEWAY_PUBLIC_HOST:-owl-mcp.$(apps_domain)}"
+  printf '{"mcpServers":{"owl-gateway":{"type":"http","url":"https://%s/mcp","headers":{"Authorization":"Bearer __OWL_ACCESS_TOKEN__"}}}}' \
+    "${host}" > "${out}"
 }
 
-# The `--allowed-tools` value for a set of MCP servers.
-#
-# Claude Code's permission prompt has nobody to answer it under `-p`, so
-# an unlisted tool is simply DENIED -- the model reports "the permission
-# request to use mcp__fusion__get_tracks was denied", which reads like a
-# server refusing and is not.
-#
-# Server-level prefixes, not individual tools: the tool list is the MCP
-# server's to publish, and a hand-copied list here would refuse whatever
-# somebody added yesterday. The narrow thing being asserted is WHICH
-# SERVERS, which is the same thing the config, the policy's egress
-# allow-list and the realm roles each say in their own way.
+# The `--allowed-tools` value for the gateway connection render_mcp_config
+# writes -- one server key, "owl-gateway", covering every backend tool the
+# gateway aggregates. Claude Code's permission prompt has nobody to answer
+# it under `-p`, so an unlisted tool is simply DENIED -- the model reports
+# "the permission request to use mcp__owl-gateway__... was denied", which
+# reads like a server refusing and is not.
 #
 # Deliberately NOT --permission-mode bypassPermissions, which upstream's
 # equivalent uses. That would also auto-approve Bash, Write and Edit.
 # This demo's whole argument is that authority is checked server-side;
 # handing the agent blanket local approval to make the demo work would
 # be arguing the opposite in the implementation.
-#
-# The keys must match what render_mcp_config writes, which is the server
-# name with `mcp-` stripped -- so `mcp-j2-intel` becomes `j2-intel` and
-# the tool prefix is `mcp__j2-intel`.
 mcp_allowed_tools() {
-  local server out=""
-  for server in "$@"; do
-    [[ -z "${out}" ]] || out+=","
-    out+="mcp__${server#mcp-}"
-  done
-  printf '%s' "${out}"
+  printf 'mcp__owl-gateway'
 }
 
 # Substitute the credential placeholder into an uploaded MCP config.

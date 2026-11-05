@@ -207,8 +207,9 @@ case "${1:-whoami}" in
     # mcp__fusion__get_tracks was denied" -- which reads like the server
     # refusing and is not. SENTINEL's runner has always passed it.
     #
-    # The six are the servers scripts/05 renders into the config. They
-    # are listed here rather than read from the sandbox because
+    # mcp__owl-gateway is the one server key scripts/05 renders into the
+    # config now -- the gateway aggregates all six backends behind it.
+    # Stated explicitly here rather than read from the sandbox because
     # --allowed-tools is an argument, not something the sandbox can
     # supply, and because an identity's tool surface is worth stating
     # where a reader can see it.
@@ -217,8 +218,7 @@ case "${1:-whoami}" in
       MCP_ARGS=(
         --mcp-config /sandbox/.claude/mcp-servers.json
         --strict-mcp-config
-        --allowed-tools "$(mcp_allowed_tools mcp-fusion mcp-j2-intel mcp-j3-ops \
-                                             mcp-j4-logistics mcp-maneuver mcp-fires)"
+        --allowed-tools "$(mcp_allowed_tools)"
       )
     fi
     shift

@@ -78,13 +78,13 @@ openshell provider refresh rotate "owl-${USER_ID}" \
 say "Creating the ${AGENT} LLM provider"
 create_agent_provider "${WORKSPACE}"
 
-# All six servers. What this human may actually do on each is decided by
-# their realm roles, not by this list.
-SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
+# Gateway-routed, not one entry per server. What this human may actually
+# do on each of the six is decided by their realm roles via the gateway's
+# own per-tool authz, not by anything rendered here.
 MCP_CONFIG="$(owl_tmpfile json mcp)"
 POLICY="$(owl_tmpfile yaml policy)"
 trap 'rm -f "${PROFILE}" "${MCP_CONFIG}" "${POLICY}"' EXIT
-render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+render_mcp_config "${MCP_CONFIG}"
 
 # The policy is passed at creation, not set afterwards. On OpenShell 0.1.2 a
 # sandbox created with providers but no policy has no usable policy at all
@@ -94,7 +94,9 @@ helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
   --set "openshellNamespace=${OPENSHELL_NAMESPACE}" \
   --set role=staff \
   --set "agent=${AGENT}" \
-  --set "llmHost=${AGENT_LLM_HOST}" > "${POLICY}"
+  --set "llmHost=${AGENT_LLM_HOST}" \
+  --set "mcpGatewayHost=${MCP_GATEWAY_PUBLIC_HOST:-owl-mcp.$(apps_domain)}" \
+  --set mcpGatewayPort=443 > "${POLICY}"
 
 SANDBOX="${USER_ID}-tf1"
 say "Creating sandbox ${SANDBOX} in workspace ${WORKSPACE}"

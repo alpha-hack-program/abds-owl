@@ -149,8 +149,7 @@ openshell provider create \
 warn "Deleting and recreating ${SANDBOX}: the auditor is baked into the image."
 openshell sandbox delete "${SANDBOX}" --workspace "${WORKSPACE}" 2>/dev/null || true
 
-SERVERS=(mcp-fusion mcp-j2-intel mcp-j3-ops mcp-j4-logistics mcp-maneuver mcp-fires)
-render_mcp_config "${MCP_CONFIG}" "${SERVERS[@]}"
+render_mcp_config "${MCP_CONFIG}"
 # auditor.enabled grants the auditor binary its own egress: the
 # classification endpoint and the collector, scoped to it and curl rather
 # than to the agent.
@@ -161,7 +160,9 @@ helm template "owl-${USER_ID}" "${OWL_ROOT}/policies" \
   --set "llmHost=${AGENT_LLM_HOST}" \
   --set auditor.enabled=true \
   --set "auditor.llmHost=${LLM_HOST}" \
-  --set "auditor.llmPort=${LLM_PORT}" > "${POLICY}"
+  --set "auditor.llmPort=${LLM_PORT}" \
+  --set "mcpGatewayHost=${MCP_GATEWAY_PUBLIC_HOST:-owl-mcp.$(apps_domain)}" \
+  --set mcpGatewayPort=443 > "${POLICY}"
 
 if [[ "${AGENT}" == "codex" ]]; then
   MCP_PATH=/sandbox/.codex/mcp-servers.json
