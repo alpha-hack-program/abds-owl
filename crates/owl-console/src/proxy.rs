@@ -303,7 +303,16 @@ pub async fn call(
             .into_response();
     };
 
-    match call_tool(base, &token, &tool, args).await {
+    // The gateway disambiguates backends by tool-name prefix, since every
+    // server is reached through the one shared connection; a direct
+    // Service call needs the bare tool name instead.
+    let wire_tool = if console.mcp_gateway {
+        id.gateway_tool_name(&tool)
+    } else {
+        tool.clone()
+    };
+
+    match call_tool(base, &token, &wire_tool, args).await {
         Ok((payload, is_error)) => {
             // A tool refusal is the interesting case, not an accident: show
             // the code and the message, and keep the HTTP status honest.

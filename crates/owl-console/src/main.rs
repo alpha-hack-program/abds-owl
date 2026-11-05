@@ -34,9 +34,18 @@ pub struct Console {
     /// shape of limit here — fusion sends a frame a second, so silence means
     /// a dead link, which is what the DDIL switch is meant to look like.
     pub stream_http: reqwest::Client,
-    /// Base URLs of the six MCP servers, by short name.
+    /// Base URLs of the six MCP servers, by short name -- all six the
+    /// same shared Gateway URL when OWL_MCP_GATEWAY_URL is set, otherwise
+    /// one in-cluster Service per server.
     pub servers: Arc<std::collections::BTreeMap<String, String>>,
-    /// Fusion's SSE feed, which the map subscribes to.
+    /// Set iff `servers` points at the shared Gateway rather than direct
+    /// Services -- proxy::call needs this to know whether to translate a
+    /// tool name into the gateway's `mcp_<server>_<tool>` form before
+    /// calling it. See ServerId::gateway_tool_name.
+    pub mcp_gateway: bool,
+    /// Fusion's SSE feed, which the map subscribes to. Always the direct
+    /// Service, even in gateway mode: /events is fusion's own bespoke
+    /// endpoint, not an MCP tool, and the gateway has no route for it.
     pub events_url: String,
     /// The audit dashboard's graph endpoint: which agents are still beating.
     pub agents_url: String,
@@ -68,10 +77,22 @@ async fn main() -> anyhow::Result<()> {
         std::env::var(env_key)
             .unwrap_or_else(|_| format!("http://{short}.{namespace}.svc.cluster.local:8000"))
     };
-    let servers: std::collections::BTreeMap<String, String> = owl_core::ServerId::ALL
-        .iter()
-        .map(|s| (s.name().to_string(), url_for(s.name())))
-        .collect();
+    // fusion's direct URL is needed for /events regardless of gateway
+    // mode, so resolve it before the servers map can be overwritten.
+    let fusion_direct_url = url_for(owl_core::ServerId::Fusion.name());
+
+    let gateway_url = std::env::var("OWL_MCP_GATEWAY_URL").ok().filter(|s| !s.is_empty());
+    let mcp_gateway = gateway_url.is_some();
+    let servers: std::collections::BTreeMap<String, String> = match &gateway_url {
+        Some(gw) => owl_core::ServerId::ALL
+            .iter()
+            .map(|s| (s.name().to_string(), gw.clone()))
+            .collect(),
+        None => owl_core::ServerId::ALL
+            .iter()
+            .map(|s| (s.name().to_string(), url_for(s.name())))
+            .collect(),
+    };
 
     let console = Console {
         oidc: Arc::new(oidc::Oidc::from_env()?),
@@ -82,9 +103,10 @@ async fn main() -> anyhow::Result<()> {
             .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(30))
             .build()?,
-        events_url: format!("{}/events", servers["mcp-fusion"]),
+        events_url: format!("{fusion_direct_url}/events"),
         agents_url: resolve_agents_url(&namespace, |k| std::env::var(k).ok()),
         servers: Arc::new(servers),
+        mcp_gateway,
     };
 
     let app = Router::new()

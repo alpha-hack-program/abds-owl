@@ -132,6 +132,12 @@ spec:
               value: {{ .Values.console.clientId | quote }}
             - name: OWL_OIDC_REDIRECT_URI
               value: "https://{{ .Values.console.host }}/callback"
+            {{- if .Values.mcpGateway.consoleHost }}
+            - name: OWL_MCP_GATEWAY_URL
+              # No /mcp suffix -- call_tool (proxy.rs) appends it, the same
+              # way url_for's direct Service URLs never carry it either.
+              value: "https://{{ .Values.mcpGateway.consoleHost }}"
+            {{- end }}
             - name: NATION
               value: {{ .Values.nation | quote }}
             - name: RUST_LOG

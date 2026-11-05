@@ -65,6 +65,20 @@ impl ServerId {
         self.tools().iter().find(|t| t.name == name)
     }
 
+    /// This server's tool name on the shared MCP Gateway, e.g.
+    /// `mcp_j2_intel_assess_threat` -- the gateway disambiguates backends
+    /// by tool-name prefix after parsing the JSON-RPC body, confirmed
+    /// against the live MCPServerRegistration objects' own PREFIX column
+    /// (`mcp_j2_intel_`, `mcp_j3_ops_`, ...). `name()` with the `mcp-`
+    /// stripped and remaining `-` turned into `_`.
+    pub fn gateway_tool_name(self, tool: &str) -> String {
+        format!(
+            "mcp_{}_{}",
+            self.name().trim_start_matches("mcp-").replace('-', "_"),
+            tool
+        )
+    }
+
     pub const ALL: [Self; 6] = [
         Self::Fusion,
         Self::J2Intel,
@@ -486,5 +500,21 @@ mod tests {
         assert_eq!(ServerId::Fusion.envoy_role(), "mcp-fusion-user");
         assert_eq!(ServerId::J2Intel.envoy_role(), "mcp-j2-intel-user");
         assert_eq!(ServerId::Fires.envoy_role(), "mcp-fires-user");
+    }
+
+    #[test]
+    fn gateway_tool_names_match_the_registrations_live_prefix() {
+        assert_eq!(
+            ServerId::Fusion.gateway_tool_name("get_tracks"),
+            "mcp_fusion_get_tracks"
+        );
+        assert_eq!(
+            ServerId::J2Intel.gateway_tool_name("assess_threat"),
+            "mcp_j2_intel_assess_threat"
+        );
+        assert_eq!(
+            ServerId::Fires.gateway_tool_name("approve_fire_request"),
+            "mcp_fires_approve_fire_request"
+        );
     }
 }

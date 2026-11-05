@@ -231,6 +231,17 @@ mcpGateway:
   # misleading upstream error). Harmless to leave on — rmcp only enforces
   # the match when the header is present.
   stripProtocolVersionHeader: true
+  # Empty: owl-console calls each of the six MCP servers' own Service
+  # directly, as it always has. Set to the gateway's public host (e.g.
+  # owl-mcp.<apps-domain>) to route its tool calls — approve_fire_request,
+  # sign_order, everything proxy.rs serves — through the gateway instead,
+  # so the backend sees an exchanged, server-scoped token (azp=
+  # mcp-gateway-owl) rather than the operator's own owl-console session
+  # token. Independent of mcpGateway.enabled above, which only governs
+  # sandbox access; this is console-only and off by default. fusion's own
+  # /events feed (not an MCP tool) always stays direct either way — the
+  # gateway has no route for it. See docs/MCP-GATEWAY-TOKEN-EXCHANGE.md.
+  consoleHost: ""
 
 resources:
   requests: { cpu: 50m, memory: 64Mi }
