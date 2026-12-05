@@ -24,6 +24,7 @@ Keycloak, OpenShell and sandbox-image steps come from.
 |---|---|
 | [What this deploys](#what-this-deploys) | the inventory, before you start |
 | [Running alongside the keycloak-oidc demo](#running-alongside-the-keycloak-oidc-demo) | coexistence, and the realm that matters |
+| [Running the demo from a release](#running-the-demo-from-a-release) | for a colleague: prebuilt binaries and an `owl-env` bundle, no Rust |
 | [Part 0 — Prerequisites](#part-0--prerequisites) | tools, the `openshell` CLI, switching clusters |
 | [Part I — Platform](#part-i--platform) | Keycloak, OpenShell, the gateway |
 | [Part II — OWL](#part-ii--owl) | images, deploy, onboard, SENTINEL, the auditor |
@@ -206,6 +207,204 @@ Keycloak instance itself (`KEYCLOAK_SKIP_DEPLOY=1`), the admin
 credentials, the model endpoints and keys, and the MCP Gateway if you use
 it — OWL's registrations are named for OWL's servers, so they sit beside
 the banking demo's rather than replacing them.
+
+---
+
+## Running the demo from a release
+
+For a colleague who will **run** the scene against an existing cluster and
+does not build anything. No Rust toolchain is needed. Everything the
+cluster side needs (Keycloak, OpenShell, the images, onboarding) has
+already been done by whoever owns the cluster; this is the client side.
+
+Two platforms are supported: **Fedora x86_64** and **macOS on Apple
+Silicon**. Anything else (Intel Mac, Debian/Ubuntu, Linux aarch64) is
+unsupported here — build from source, see
+[Getting the `openshell` CLI](#getting-the-openshell-cli).
+
+**You need two things from the person who owns the cluster:** the
+release tag to use (`TAG` below) and **the bundle file** (`*.owl-bundle`).
+The bundle holds live credentials — see [What the bundle is](#what-the-bundle-is).
+
+### 0. Clone the repository
+
+The scripts, the seed and `docs/` come from a checkout, at the **same tag**
+as the binaries. `owl-env` also finds its way around by walking up to the
+checkout, so run it from inside.
+
+```bash
+TAG=v0.1.0                       # as given to you
+git clone --branch "$TAG" https://github.com/alpha-hack-program/abds-owl.git
+cd abds-owl
+```
+
+**Do not create a `.env`.** The bundle brings one. If one already exists,
+`owl-env import` refuses to replace it unless it is saved in a slot.
+
+### 1. Download and verify the binaries
+
+```bash
+# Fedora x86_64
+TARGET=x86_64-unknown-linux-gnu
+# macOS Apple Silicon
+TARGET=aarch64-apple-darwin
+
+BASE=https://github.com/alpha-hack-program/abds-owl/releases/download/$TAG
+mkdir -p ~/owl-release && cd ~/owl-release
+curl -fLO "$BASE/owl-$TAG-$TARGET.tar.gz"
+curl -fLO "$BASE/SHA256SUMS"
+
+# Verify only the file you downloaded.
+grep " owl-$TAG-$TARGET.tar.gz\$" SHA256SUMS | sha256sum -c -      # Fedora
+grep " owl-$TAG-$TARGET.tar.gz\$" SHA256SUMS | shasum -a 256 -c -  # macOS (no sha256sum)
+```
+
+It must print `OK`. Anything else: stop, do not extract.
+
+Put the binaries on `PATH`:
+
+```bash
+tar xzf "owl-$TAG-$TARGET.tar.gz"
+mkdir -p ~/.local/bin
+cp "owl-$TAG-$TARGET"/owl-* ~/.local/bin/
+export PATH="$HOME/.local/bin:$PATH"       # and add it to your shell profile
+owl-env --version
+```
+
+That is `owl-env`, `owl-console`, and the desktop app's `owl-app-shell`,
+`owl-app-serve` and `owl-app-probe`. `scripts/owl-app.sh` finds them on
+`PATH`; without a Rust toolchain it needs nothing else.
+
+The binaries are unsigned. Downloaded with `curl` they run as they are. If
+you fetched them in a browser, macOS quarantines them:
+`xattr -d com.apple.quarantine ~/.local/bin/owl-*`.
+
+**Fedora only: the desktop window** (`owl-app-shell`) links the system's
+web view, which a minimal install lacks. Everything else works without it.
+
+```bash
+sudo dnf install -y webkit2gtk4.1 gtk3 libsoup3
+```
+
+### 2. Install `openshell`
+
+Use the version in `OPENSHELL_CHART_VERSION` in `.env.example` (0.1.4 at the
+time of writing); the CLI and the gateway must match.
+Release assets for 0.1.4 were checked: the three below exist, and each
+tarball holds one file, `openshell`. (The upstream repository has since
+moved to `ai-openshell/openshell`; the old `NVIDIA/OpenShell` URLs redirect.)
+
+```bash
+OPENSHELL_VERSION=0.1.4
+U=https://github.com/NVIDIA/OpenShell/releases/download/v$OPENSHELL_VERSION
+cd ~/owl-release
+curl -fLO "$U/openshell-checksums-sha256.txt"
+```
+
+**Fedora x86_64 — recommended: the static tarball.** It has no dependency
+on the Fedora release, needs no root, and sits beside other versions. The
+RPM is built for Fedora 44 (`fc44`) and is the better choice only if that
+is what you run.
+
+```bash
+curl -fLO "$U/openshell-x86_64-unknown-linux-musl.tar.gz"
+grep " openshell-x86_64-unknown-linux-musl.tar.gz\$" openshell-checksums-sha256.txt | sha256sum -c -
+tar xzf openshell-x86_64-unknown-linux-musl.tar.gz -C ~/.local/bin openshell
+
+# or, on Fedora 44:
+sudo dnf install -y "$U/openshell-$OPENSHELL_VERSION-1.fc44.x86_64.rpm"
+```
+
+**macOS Apple Silicon:**
+
+```bash
+curl -fLO "$U/openshell-aarch64-apple-darwin.tar.gz"
+grep " openshell-aarch64-apple-darwin.tar.gz\$" openshell-checksums-sha256.txt | shasum -a 256 -c -
+tar xzf openshell-aarch64-apple-darwin.tar.gz -C ~/.local/bin openshell
+```
+
+```bash
+openshell --version        # openshell 0.1.4
+```
+
+### 3. Other tools the scripts use
+
+| | Fedora | macOS |
+|---|---|---|
+| `bash` | 5.x, present | 3.2, present — the scripts are written for it, **do not** install a newer one to "fix" something |
+| `jq`, `curl` | `sudo dnf install jq curl` | `brew install jq`; `curl` is present |
+| `oc` | the client for your cluster, from its web console ("Command line tools") | same; or `brew install openshift-cli` |
+| `node`, `npm` | `sudo dnf install nodejs` | `brew install node` |
+| `helm`, `podman`, a Rust toolchain | **not needed** | **not needed** |
+
+`oc` and `node` are needed by `scripts/headless-login.sh`, which is the
+only step below that uses them. **No GNU coreutils are needed on macOS**:
+the scripts avoid GNU-only flags on purpose (`owl_tmpfile` instead of
+`mktemp --suffix`, `find -newer` instead of `stat -c`, and so on).
+
+### 4. Import the bundle
+
+From inside the checkout:
+
+```bash
+owl-env import ~/Downloads/<name>.owl-bundle
+owl-env status
+```
+
+`import` puts everything where *this* machine keeps it, whatever the
+sender's username, home or OS: `.env` in the checkout, the personas'
+trees under `~/.local/state/abds-owl`, openshell's config under
+`~/.config/openshell`, and the kubeconfig under `~/.kube`. It then makes the
+bundle the active slot. It **replaces** `~/.config/openshell`,
+`~/.local/state/openshell` and `~/.local/state/abds-owl` if you have them.
+Your own `~/.kube/config` is **never** replaced: if the bundle's differs, it
+is written next to yours as `config-<slot>` and `import` prints the
+`export KUBECONFIG=...` line.
+
+`owl-env status` is the check. **Expect it to report stale logins.** OIDC
+and kubeconfig tokens expire in hours, so a bundle a day old has dead
+ones; `status` says so, per persona, and names the fix.
+
+### 5. Renew the logins if they are stale
+
+```bash
+scripts/headless-login.sh          # admin, amaya and bruno; no browser
+owl-env status                     # should now be clean
+```
+
+The first run installs Playwright and downloads Chromium (a few hundred
+MB). On Fedora, if Chromium will not start, see [`HEADLESS.md`](HEADLESS.md).
+This needs a working `oc` against the cluster. If the kubeconfig token in the bundle has
+expired too, `oc whoami` fails: ask for a fresh bundle, or `oc login` yourself.
+
+### 6. Check, then run the scene
+
+```bash
+scripts/persona.sh list
+scripts/persona.sh amaya whoami
+```
+
+then continue at [the scene](#part-iii--the-scene) (the commands are in
+[Per-persona terminals](#per-persona-terminals)). The desktop window is
+`scripts/owl-app.sh window amaya`.
+
+### What the bundle is
+
+`owl-env export <slot>` writes **one file with the whole slot, logins
+included**: `.env` with its model API keys and admin passwords, every
+persona's OIDC tokens, the gateway's mTLS private key, the kubeconfig.
+This is deliberate and for **this demo only** (see
+[`../DECISIONS.md`](../DECISIONS.md)). It is mode `0600`, and `owl-env`
+refuses to write it inside a git work tree, but it is not encrypted.
+Move it the way you would move a password: if you want it encrypted in
+transit, that is outside the tool —
+
+```bash
+age -p -o demo.owl-bundle.age demo.owl-bundle      # and: age -d -o demo.owl-bundle demo.owl-bundle.age
+gpg -c demo.owl-bundle                             # and: gpg -d demo.owl-bundle.gpg > demo.owl-bundle
+```
+
+Delete it, and `owl-env rm <slot>`, when you are done.
 
 ---
 

@@ -3,6 +3,47 @@
 What was built but never run, and why. Read this before trusting anything in
 `helm/`, `scripts/`, `spire/`, `providers/` or `policies/`.
 
+## Running from a release (CI, binaries, `owl-env` bundles) — never run
+
+Written 2026-12-05 on an **Intel Mac**, so none of the below has been
+exercised on its real target. In the order to attack it:
+
+1. **The workflows have never run on GitHub.** `.github/workflows/ci.yml`
+   and `release.yml` were checked for YAML validity and their commands run
+   locally on macOS x86_64, nothing more. Push a branch before tagging;
+   expect a first-run fix or two.
+2. **The Linux binaries on a real Fedora.** They are built on
+   `ubuntu-22.04` (glibc 2.35) and a CI step fails if they need more, which
+   is an argument and not a run. Start `owl-env`, `owl-console` and
+   `owl-app-shell` on Fedora x86_64 and confirm the app finds
+   `webkit2gtk4.1`, `gtk3` and `libsoup3`.
+3. **The Tauri build in CI**, on both runners. Not attempted here, so it
+   is not known whether it needs more system libraries than the list in
+   `release.yml`. The `aarch64-apple-darwin` build was never run at all.
+4. **`owl-env export`/`import` across two real machines.** Tested with the
+   real binary on two separate fake home directories on one macOS machine,
+   and in unit tests that model macOS to Fedora, macOS to macOS and Fedora
+   to macOS. Never on Linux, and never on two machines.
+5. **That `scripts/` work for a colleague on macOS.** `persona.sh list`
+   was run under bash 3.2 and the scripts were grepped for GNU-only flags
+   and bash 4 features (none found). `headless-login.sh`, `clock.sh`, the
+   `demo-*` scripts and `owl-app.sh window` were not run on a machine
+   without a Rust toolchain. `owl-app.sh` now uses binaries on `PATH`;
+   that was checked with a stub binary, not the real ones.
+6. **Staleness of the logins in a day-old bundle.** `status` now reads the
+   refresh token's own `exp` and points at `scripts/headless-login.sh`.
+   It has been tested with synthetic tokens; it has not seen a real
+   Keycloak refresh token. A refresh token with no `exp` (an offline
+   token) is reported as renewable, which may be wrong. Nothing checks
+   the **kubeconfig** token's expiry, and `headless-login.sh` needs a
+   working `oc`.
+7. **The upstream asset names** were checked against the v0.1.4 release
+   (rpm, musl tarball, darwin tarball and the checksum file, whose
+   digests matched). A later release may rename them.
+
+The bundle carries live tokens **by decision**, for the demo only; see
+[`DECISIONS.md`](DECISIONS.md) section 9.
+
 ## Verified on 0.1.4, blue/green (sandbox341, 2026-10-14)
 
 The upgrade branch. A second environment, namespace `owl-v4`, realm

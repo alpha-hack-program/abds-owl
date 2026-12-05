@@ -659,3 +659,20 @@ reaching for the gateway to get MCP-call visibility in the dashboard is
 solving the wrong problem; see `README.md`'s "The MCP Gateway" section
 for the pointer to `llm-d-guide`, where the gateway itself lives.
 
+
+---
+
+## 9. The `owl-env` bundle carries live tokens, on purpose
+
+`owl-env export` writes the whole slot as one file: `.env` with its model
+keys and passwords, every persona's OIDC tokens, the gateway's mTLS private
+key and the kubeconfig. There is no `--no-logins` mode, no redaction and no
+encryption, so that a colleague can run the demo from a single file. That
+is acceptable **for this demo only**, because the tokens expire within
+hours and the cluster is disposable. Real use would need a different design
+(per-user credentials issued to the recipient, nothing long-lived in a file
+that gets copied around). The tool prints one line saying so on export, writes
+the file `0600`, refuses to write it inside a git work tree, and the docs
+suggest `age` or `gpg` for transport; it does none of that itself.
+The *manifest* inside the bundle still follows the allow-list rule: facts,
+never secrets, and no path from the sender's machine.
