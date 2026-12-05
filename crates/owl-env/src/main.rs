@@ -53,6 +53,7 @@
 //! and `OPENSHELL_GATEWAY_ENDPOINT` from the environment, so it follows
 //! whatever is captured here.
 
+mod bundle;
 mod diff;
 mod facts;
 mod fmt;
@@ -179,6 +180,32 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Write a slot to one portable file, logins included
+    ///
+    /// The file holds live credentials: .env with its keys, the gateway's
+    /// mTLS private key, every persona's OIDC tokens and the kubeconfig.
+    /// Paths are stored relative to home, XDG config, XDG state and the
+    /// repository, so it can be imported on another machine or OS.
+    Export {
+        /// Slot name
+        name: String,
+        /// Where to write it (default: ~/<name>.owl-bundle)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Install an exported bundle on this machine and make it the active slot
+    ///
+    /// Works on a fresh machine with no .env. Refuses to replace a .env
+    /// that is not saved in any slot, unless --force.
+    Import {
+        /// A file written by `owl-env export`
+        file: PathBuf,
+        /// Slot name to keep it under (default: the name it was exported with)
+        name: Option<String>,
+        /// Overwrite an existing slot of that name, and an unsaved .env
+        #[arg(long)]
+        force: bool,
+    },
     /// Delete a slot
     Rm {
         /// Slot name
@@ -219,6 +246,12 @@ fn main() -> ExitCode {
         Command::Use { name, force, dry_run } => {
             cmd_use(&layout, name, *force, *dry_run, cli.json)
         }
+        Command::Export { name, output } => {
+            cmd_export(&layout, name, output.as_deref(), cli.json)
+        }
+        Command::Import { file, name, force } => {
+            cmd_import(&layout, file, name.as_deref(), *force, cli.json)
+        }
         Command::Rm { name } => cmd_rm(&layout, name),
     };
 
@@ -254,8 +287,125 @@ fn active_slot(layout: &Layout) -> Option<String> {
 
 fn set_active(layout: &Layout, name: &str) -> Result<()> {
     let marker = active_marker(layout);
-    fsutil::write_file_private(&marker, &format!("{name}\n"))
+    fsutil::write_file_private(&marker, format!("{name}\n"))
         .with_context(|| format!("cannot record the active slot in {}", marker.display()))
+}
+
+// -------------------------------------------------------- export and import
+
+fn cmd_export(layout: &Layout, name: &str, output: Option<&Path>, json: bool) -> Result<ExitCode> {
+    let dir = slot_dir(layout, name)?;
+    let manifest = read_manifest(&dir)
+        .with_context(|| format!("slot {name} is not readable; `owl-env list` shows what is"))?;
+    let anchors = slot::Anchors::from_env(&layout.repo);
+
+    let out = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| anchors.home.join(format!("{name}.owl-bundle")));
+    slot::refuse_inside_git(&out, "the bundle")?;
+
+    let bundle = bundle::pack(&dir, &manifest, &anchors)?;
+    fsutil::write_file_private(&out, serde_json::to_vec(&bundle)?)?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&bundle.manifest)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!(
+        "exported slot {}  {}  ->  {}  ({} file{})",
+        fmt::bold(name),
+        fmt::dim(&manifest.summary()),
+        fmt::tilde(&out),
+        bundle.files.len(),
+        fmt::plural(bundle.files.len()),
+    );
+    println!(
+        "  {} this bundle contains live credentials (API keys, OIDC tokens, a private key)",
+        fmt::yellow("!")
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_import(
+    layout: &Layout,
+    file: &Path,
+    name: Option<&str>,
+    force: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let bundle = bundle::read(file)?;
+    let name = name.unwrap_or(&bundle.manifest.slot).to_string();
+    let destination = slot_dir(layout, &name)?;
+    let targets = layout.targets();
+
+    if destination.exists() && !force {
+        bail!(
+            "slot {name} already exists at {}. Pass --force to overwrite it, or give the \
+             import another name.",
+            fmt::tilde(&destination)
+        );
+    }
+    // Same promise as `use`: a .env that exists nowhere else is not
+    // replaced silently. A fresh machine has none, so needs no --force.
+    if !force && live_env_is_unsaved(layout, &targets, bundle::env_bytes(&bundle).as_deref()) {
+        bail!(
+            "the .env here is not saved in any slot, and importing would overwrite it.\n  \
+             Save it first:  owl-env save <name>\n  \
+             Or discard it:  owl-env import {} --force",
+            file.display()
+        );
+    }
+
+    let anchors = slot::Anchors::from_env(&layout.repo);
+    let staging = destination.with_file_name(format!(".{name}.importing"));
+    fsutil::remove(&staging)?;
+    fsutil::create_dir_private(&staging)?;
+    let unpacked = bundle::unpack(&bundle, &staging, &name, &anchors, &targets).map(|mut m| {
+        // Recorded as this shell's scope, so `use` does not warn about a
+        // scope the sender had.
+        m.xdg_scope = slot::xdg_scope();
+        m
+    });
+    let manifest = match unpacked.and_then(|m| write_manifest(&staging, &m).map(|()| m)) {
+        Ok(m) => m,
+        Err(e) => {
+            fsutil::remove(&staging)?;
+            return Err(e);
+        }
+    };
+    fsutil::remove(&destination)?;
+    std::fs::rename(&staging, &destination)
+        .with_context(|| format!("cannot move {} into place", staging.display()))?;
+
+    if !json {
+        println!(
+            "imported slot {}  {}  (exported on {})",
+            fmt::bold(&name),
+            fmt::dim(&manifest.summary()),
+            bundle.from_os
+        );
+    }
+    // The .env guard was settled above; `use` need not repeat it.
+    let code = cmd_use(layout, &name, true, false, json)?;
+    if !json {
+        println!(
+            "  {}",
+            fmt::cyan(
+                "→ logins in a bundle go stale: `owl-env status` says which, and \
+                 scripts/headless-login.sh renews them"
+            )
+        );
+        for item in manifest.items.iter().filter(|i| i.name.starts_with("kube/")) {
+            if item.source.ends_with(&format!("-{name}")) {
+                println!(
+                    "  {} kubeconfig kept beside yours, not over it: export KUBECONFIG={}",
+                    fmt::yellow("!"),
+                    item.source
+                );
+            }
+        }
+    }
+    Ok(code)
 }
 
 // -------------------------------------------------------------------- status
@@ -599,21 +749,13 @@ fn cmd_use(
     // Refuse to discard an unstashed .env: it is the one item that exists
     // nowhere else, and losing a set of model keys to a slot switch would
     // be a bad afternoon.
-    if !force
-        && let Some(env_target) = targets.iter().find(|t| t.name == "env")
-        && env_target.path.exists()
-    {
-        let already_saved = active_slot(layout)
-            .map(|active| layout.store.join(active))
-            .is_some_and(|dir| slot_file_matches(&dir, &env_target.path));
-        if !already_saved {
-            bail!(
-                "the .env in use does not match any saved slot, and `use` would overwrite it.\n  \
-                 See what would change:  owl-env use {name} --dry-run\n  \
-                 Save it first:          owl-env save <name>\n  \
-                 Or discard it:          owl-env use {name} --force"
-            );
-        }
+    if !force && live_env_is_unsaved(layout, &targets, None) {
+        bail!(
+            "the .env in use does not match any saved slot, and `use` would overwrite it.\n  \
+             See what would change:  owl-env use {name} --dry-run\n  \
+             Save it first:          owl-env save <name>\n  \
+             Or discard it:          owl-env use {name} --force"
+        );
     }
 
     warn_on_scope_change(&manifest);
@@ -648,13 +790,7 @@ fn cmd_use(
         // working setup including where its pieces lived; putting one
         // somewhere else is how you get a half-restored state.
         let destination = PathBuf::from(&item.source);
-        fsutil::remove(&destination)?;
-        match item.kind {
-            ItemKind::File => fsutil::copy_file_private(&stored, &destination)?,
-            ItemKind::Dir => {
-                fsutil::copy_dir_private(&stored, &destination)?;
-            }
-        }
+        fsutil::restore_item(item.kind, &stored, &destination)?;
         if json {
             continue;
         }
@@ -693,6 +829,26 @@ fn cmd_use(
     warn_on_cluster_mismatch(&manifest, &targets);
     println!("  {}", fmt::cyan("→ verify with: owl-env status"));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Would replacing the live `.env` lose it? True when one exists that is
+/// neither saved as the active slot's copy nor (for `import`) identical to
+/// the one about to be installed. A machine with no `.env` is never unsaved.
+fn live_env_is_unsaved(layout: &Layout, targets: &[Target], incoming: Option<&[u8]>) -> bool {
+    let Some(env) = targets.iter().find(|t| t.name == "env") else {
+        return false;
+    };
+    if !env.path.exists() {
+        return false;
+    }
+    if let Some(incoming) = incoming
+        && std::fs::read(&env.path).is_ok_and(|live| live == incoming)
+    {
+        return false;
+    }
+    !active_slot(layout)
+        .map(|active| layout.store.join(active))
+        .is_some_and(|dir| slot_file_matches(&dir, &env.path))
 }
 
 /// Does the stored `env` match what is in place? Used to tell whether the

@@ -42,6 +42,11 @@ pub struct OidcBundle {
     /// Access-token expiry as a unix timestamp, from the bundle's own
     /// field when present, else from the JWT's `exp`.
     pub expires_at: Option<i64>,
+    /// When the refresh token dies, if it is a JWT with an `exp`. This is
+    /// what decides whether a login is merely expired (the CLI renews it)
+    /// or stale (only a new login helps). Keycloak's SSO idle timeout is
+    /// short, so a bundle opened the next day usually has a dead one.
+    pub refresh_expires_at: Option<i64>,
     /// Who the access token actually belongs to.
     ///
     /// The most useful single fact in the report: an `oc-bruno` tree
@@ -69,11 +74,17 @@ impl OidcBundle {
                     .and_then(as_unix_timestamp)
             });
 
+        let refresh_expires_at = string_field(&value, &["refresh_token", "refreshToken"])
+            .as_deref()
+            .and_then(jwt_claims)
+            .and_then(|c| c.get("exp").and_then(as_unix_timestamp));
+
         Ok(OidcBundle {
             issuer: string_field(&value, &["issuer", "iss"]),
             client_id: string_field(&value, &["client_id", "clientId"]),
             has_refresh_token: string_field(&value, &["refresh_token", "refreshToken"]).is_some(),
             expires_at,
+            refresh_expires_at,
             subject: claims
                 .as_ref()
                 .and_then(|c| string_field(c, &["preferred_username", "email", "name", "sub"])),

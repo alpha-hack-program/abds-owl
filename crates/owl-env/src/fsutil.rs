@@ -39,7 +39,7 @@ pub fn create_dir_private(path: &Path) -> Result<()> {
 }
 
 /// Write a file owner-only.
-pub fn write_file_private(path: &Path, contents: &str) -> Result<()> {
+pub fn write_file_private(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         create_dir_private(parent)?;
     }
@@ -88,6 +88,16 @@ pub fn copy_dir_private(from: &Path, to: &Path) -> Result<usize> {
         }
     }
     Ok(copied)
+}
+
+/// Put one stored item back at `destination`, replacing whatever is there.
+/// Shared by `use` and `import`, so both restore with the same modes.
+pub fn restore_item(kind: crate::slot::ItemKind, stored: &Path, destination: &Path) -> Result<()> {
+    remove(destination)?;
+    match kind {
+        crate::slot::ItemKind::File => copy_file_private(stored, destination),
+        crate::slot::ItemKind::Dir => copy_dir_private(stored, destination).map(|_| ()),
+    }
 }
 
 /// Remove a path, whether it is a file or a directory. Missing is fine.

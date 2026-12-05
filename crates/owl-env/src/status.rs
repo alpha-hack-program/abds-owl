@@ -557,6 +557,17 @@ fn expected_subject_for(scope: &str) -> &str {
     }
 }
 
+/// How to renew one persona's login. The three scene personas have a
+/// headless path; anything else needs the browser one.
+fn relogin_hint(scope: &str) -> String {
+    match scope {
+        "admin" | "amaya" | "bruno" => {
+            format!("scripts/headless-login.sh {scope}  (no browser; or 03-connect-gateway.sh by hand)")
+        }
+        _ => "scripts/03-connect-gateway.sh, to log in again".to_string(),
+    }
+}
+
 fn check_token(
     persona: &crate::slot::Persona,
     gateway: &str,
@@ -582,8 +593,11 @@ fn check_token(
     };
 
     // An expired access token is routine: the CLI refreshes it on next
-    // use, as long as a refresh token is there. Without one it is a real
-    // problem, so the two are reported differently.
+    // use, as long as a live refresh token is there. A dead one -- or none
+    // -- means the login is stale and only a new login helps, which is the
+    // normal state of a login that arrived in a bundle a day old.
+    let relogin = relogin_hint(scope);
+    let refresh_left = bundle.refresh_expires_at.map(fmt::seconds_until);
     match bundle.expires_at.map(fmt::seconds_until) {
         Some(left) if left > 0 => report.push(
             scope,
@@ -591,18 +605,29 @@ fn check_token(
             Level::Ok,
             format!("{} left", fmt::human_duration(left)),
         ),
-        Some(left) if bundle.has_refresh_token => report.push(
+        Some(left) if bundle.has_refresh_token && refresh_left.is_none_or(|r| r > 0) => report
+            .push(
+                scope,
+                "access token",
+                Level::Info,
+                format!("expired {} ago (refreshes on next use)", fmt::human_duration(left)),
+            ),
+        Some(left) if bundle.has_refresh_token => report.push_fix(
             scope,
-            "access token",
-            Level::Info,
-            format!("expired {} ago (refreshes on next use)", fmt::human_duration(left)),
+            "login",
+            Level::Fail,
+            format!(
+                "stale: access token expired {} ago and so did its refresh token",
+                fmt::human_duration(left)
+            ),
+            relogin,
         ),
         Some(left) => report.push_fix(
             scope,
-            "access token",
+            "login",
             Level::Fail,
-            format!("expired {} ago, and there is no refresh token", fmt::human_duration(left)),
-            "scripts/03-connect-gateway.sh, to log in again",
+            format!("stale: expired {} ago, and there is no refresh token", fmt::human_duration(left)),
+            relogin,
         ),
         None => report.push(scope, "access token", Level::Info, "expiry unknown"),
     }
@@ -930,6 +955,81 @@ mod tests {
         assert_eq!(report.worst(), Level::Fail);
         assert_eq!(report.count(Level::Warn), 1);
         assert_eq!(report.scopes(), ["a"]);
+    }
+
+    /// An unsigned JWT with just an `exp`, which is all `status` reads.
+    fn jwt(exp: i64) -> String {
+        use base64::Engine;
+        let enc = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+        format!("{}.{}.sig", enc("{}"), enc(&format!("{{\"exp\":{exp}}}")))
+    }
+
+    /// Run `check_token` for one persona holding the given token file.
+    fn token_report(scope: &str, token_json: String) -> Report {
+        let dir = TempDir::new(&format!("token-{scope}"));
+        let gw = dir.path.join("state/openshell/gateways/owl");
+        std::fs::create_dir_all(&gw).unwrap();
+        std::fs::write(gw.join("oidc_token.json"), token_json).unwrap();
+        let persona = crate::slot::Persona {
+            id: scope.into(),
+            root: dir.path.clone(),
+            config_home: dir.path.join("config"),
+            state_home: dir.path.join("state"),
+        };
+        let mut report = Report::default();
+        check_token(&persona, "owl", scope, &mut report);
+        report
+    }
+
+    fn now() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+
+    #[test]
+    fn a_login_whose_refresh_token_died_is_stale_and_points_at_headless_login() {
+        // What a bundle looks like the day after it was exported.
+        let report = token_report(
+            "amaya",
+            format!(
+                r#"{{"access_token":"{}","refresh_token":"{}"}}"#,
+                jwt(now() - 86_400),
+                jwt(now() - 80_000)
+            ),
+        );
+        assert_eq!(report.worst(), Level::Fail);
+        let check = report.checks.iter().find(|c| c.item == "login").expect("a login row");
+        assert!(check.detail.contains("stale"), "{}", check.detail);
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("scripts/headless-login.sh amaya"), "{fix}");
+    }
+
+    #[test]
+    fn an_expired_access_token_with_a_live_refresh_token_is_not_stale() {
+        let report = token_report(
+            "bruno",
+            format!(
+                r#"{{"access_token":"{}","refresh_token":"{}"}}"#,
+                jwt(now() - 60),
+                jwt(now() + 1_800)
+            ),
+        );
+        assert_ne!(report.worst(), Level::Fail);
+        assert!(report.checks.iter().any(|c| c.detail.contains("refreshes on next use")));
+    }
+
+    #[test]
+    fn no_refresh_token_at_all_is_stale_too() {
+        let report = token_report("admin", format!(r#"{{"access_token":"{}"}}"#, jwt(now() - 60)));
+        assert_eq!(report.worst(), Level::Fail);
+        let fix = report.checks.iter().find_map(|c| c.fix.as_deref()).unwrap();
+        assert!(fix.contains("scripts/headless-login.sh admin"), "{fix}");
+    }
+
+    #[test]
+    fn a_persona_with_no_headless_path_is_sent_to_the_browser_login() {
+        let report = token_report("celia", format!(r#"{{"access_token":"{}"}}"#, jwt(now() - 60)));
+        let fix = report.checks.iter().find_map(|c| c.fix.as_deref()).unwrap();
+        assert!(fix.contains("03-connect-gateway.sh") && !fix.contains("headless"), "{fix}");
     }
 
     /// A temp directory standing in for the repository, holding a `.env`.

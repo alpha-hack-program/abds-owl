@@ -446,6 +446,108 @@ pub fn xdg_scope() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The four places a slot item can be expressed relative to, so a bundle
+/// can be re-resolved on a machine with a different user, home directory
+/// or OS.
+///
+/// Where openshell keeps its state was checked in its source (v0.1.4,
+/// `openshell-core/src/paths.rs`): `$XDG_CONFIG_HOME`, else `~/.config`;
+/// `$XDG_STATE_HOME`, else `~/.local/state`. The only `cfg(target_os)`
+/// branch is Windows. So macOS does NOT use `~/Library/Application
+/// Support` for it, and the defaults are the same on macOS and Linux --
+/// which is why a bundle can move between them by re-rooting alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Anchor {
+    Home,
+    XdgConfig,
+    XdgState,
+    OwlRoot,
+}
+
+#[derive(Debug, Clone)]
+pub struct Anchors {
+    pub home: PathBuf,
+    pub xdg_config: PathBuf,
+    pub xdg_state: PathBuf,
+    pub owl_root: PathBuf,
+}
+
+impl Anchors {
+    /// Resolve from the process environment. Used once, at startup;
+    /// everything downstream takes an `Anchors`, so tests supply their own.
+    pub fn from_env(owl_root: &Path) -> Anchors {
+        let home = home_dir();
+        Anchors {
+            xdg_config: xdg_dir("XDG_CONFIG_HOME", &home, ".config"),
+            xdg_state: xdg_dir("XDG_STATE_HOME", &home, ".local/state"),
+            home,
+            owl_root: owl_root.to_path_buf(),
+        }
+    }
+
+    fn base(&self, anchor: Anchor) -> &Path {
+        match anchor {
+            Anchor::Home => &self.home,
+            Anchor::XdgConfig => &self.xdg_config,
+            Anchor::XdgState => &self.xdg_state,
+            Anchor::OwlRoot => &self.owl_root,
+        }
+    }
+
+    /// Express `path` as (anchor, relative path), most specific anchor first
+    /// -- `~/.config/openshell` is XDG config, not "home/.config/openshell",
+    /// because the receiving machine may have moved XDG_CONFIG_HOME.
+    pub fn classify(&self, path: &Path) -> Option<(Anchor, String)> {
+        for anchor in [Anchor::OwlRoot, Anchor::XdgConfig, Anchor::XdgState, Anchor::Home] {
+            if let Ok(rel) = path.strip_prefix(self.base(anchor)) {
+                let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+                return Some((anchor, parts.join("/")));
+            }
+        }
+        None
+    }
+
+    /// The inverse, for the receiving machine. `rel` must already have been
+    /// through [`safe_rel`].
+    pub fn resolve(&self, anchor: Anchor, rel: &str) -> PathBuf {
+        let mut p = self.base(anchor).to_path_buf();
+        p.extend(rel.split('/').filter(|c| !c.is_empty()));
+        p
+    }
+}
+
+/// Accept a relative path from a bundle only if it cannot leave its anchor.
+/// A bundle is a file somebody handed you: its paths are input, not trust.
+pub fn safe_rel(rel: &str) -> Result<()> {
+    if rel.is_empty() {
+        return Ok(());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
+        bail!("unsafe path in bundle: {rel:?}");
+    }
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            bail!("unsafe path in bundle: {rel:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Refuse to write credentials to `path` if it is inside a git work tree.
+/// The same rule as the store, applied to an exported bundle.
+pub fn refuse_inside_git(path: &Path, what: &str) -> Result<()> {
+    if let Some(repo) = find_git_root(path) {
+        bail!(
+            "refusing to write {what} at {} -- it is inside the git work tree at {}.\n  \
+             It holds live credentials. Choose a path outside any repository.",
+            path.display(),
+            repo.display()
+        );
+    }
+    Ok(())
+}
+
 /// Where slots are kept.
 ///
 /// Under the user's config directory, never inside the repository. Every
@@ -469,7 +571,7 @@ pub fn resolve_store(override_: Option<PathBuf>, home: &Path) -> Result<PathBuf>
 
 /// Walk up looking for a `.git`, including through parents that do not
 /// exist yet (the store is usually created on first use).
-fn find_git_root(start: &Path) -> Option<PathBuf> {
+pub fn find_git_root(start: &Path) -> Option<PathBuf> {
     let mut cursor: Option<&Path> = Some(start);
     while let Some(dir) = cursor {
         if dir.join(".git").exists() {
