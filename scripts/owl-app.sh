@@ -56,7 +56,8 @@
 #     See AgentSettings::otel_environment in apps/owl-app-core.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-owl.sh"
 
-need cargo
+# cargo is needed only to build, and checked where it is: a machine running
+# the release binaries has none.
 
 # Routes mcp::call -- the manual tool-call panel (list_fire_requests,
 # sign_order, ...) -- through the shared MCP Gateway instead of the six
@@ -88,6 +89,10 @@ MANIFEST="${OWL_ROOT}/apps/Cargo.toml"
 RELEASE_DIR="${OWL_ROOT}/apps/target/release"
 
 run_app() {
+  local what="$1"; shift
+  command -v cargo >/dev/null 2>&1 || die "no ${what} on PATH and no cargo to build one. \
+Install the binaries from the GitHub Release (docs/RUN-THE-DEMO.md, 'Running the demo from a release'), \
+or install a Rust toolchain."
   exec cargo run --quiet --manifest-path "${MANIFEST}" "$@"
 }
 
@@ -120,14 +125,27 @@ stale() {
 # minutes, and a script that silently does that when somebody expected
 # a window is worse than one that is slow. So `build` is a command, and
 # everything else uses the result only if it is there and current.
+#
+# A binary on PATH is the other fast path, and the only one a machine
+# without a Rust toolchain has: the release tarball's binaries are put
+# on PATH and there is no apps/target/release. It is used when there is
+# no repo build, or when the repo build is stale and there is no cargo to
+# rebuild it. It is NOT checked for staleness -- install the release that
+# matches your checkout.
 prefer_built() {
-  local binary="${RELEASE_DIR}/$1"; shift
+  local name="$1" binary="${RELEASE_DIR}/$1"; shift
   if [[ -x "${binary}" ]]; then
     if stale "${binary}"; then
-      warn "${binary##*/} was built before the last edit -- using cargo. Re-run: $0 build"
+      command -v cargo >/dev/null 2>&1 \
+        && warn "${binary##*/} was built before the last edit -- using cargo. Re-run: $0 build"
     else
       exec "${binary}" "$@"
     fi
+  fi
+  local installed
+  installed="$(command -v "${name}" 2>/dev/null || true)"
+  if [[ -n "${installed}" ]] && { [[ ! -x "${binary}" ]] || ! command -v cargo >/dev/null 2>&1; }; then
+    exec "${installed}" "$@"
   fi
 }
 
@@ -135,6 +153,7 @@ case "${1:-}" in
   build)
     shift
     [[ $# -eq 0 ]] || usage
+    need cargo
     say "building all three in release. The first one is slow; after that a window opens at once."
     exec cargo build --release --manifest-path "${MANIFEST}" \
       -p owl-app-shell -p owl-app-router -p owl-app-probe
@@ -143,7 +162,7 @@ case "${1:-}" in
     shift
     [[ $# -eq 1 ]] || usage
     prefer_built owl-app-serve "$1"
-    run_app -p owl-app-router --bin owl-app-serve -- "$1"
+    run_app owl-app-serve -p owl-app-router --bin owl-app-serve -- "$1"
     ;;
   window)
     shift
@@ -152,13 +171,13 @@ case "${1:-}" in
     # it, so there is nothing to start first and nothing left running
     # after the window closes.
     prefer_built owl-app-shell "$1"
-    run_app -p owl-app-shell -- "$1"
+    run_app owl-app-shell -p owl-app-shell -- "$1"
     ;;
   -*)
     usage
     ;;
   *)
     prefer_built owl-app-probe "$@"
-    run_app -p owl-app-probe -- "$@"
+    run_app owl-app-probe -p owl-app-probe -- "$@"
     ;;
 esac
