@@ -1,0 +1,146 @@
+# Build the binaries a colleague needs, for exactly two targets, and publish
+# them as a GitHub Release when a v* tag is pushed.
+#
+#   x86_64-unknown-linux-gnu   Fedora x86_64 -- the reference platform
+#   aarch64-apple-darwin       macOS on Apple Silicon
+#
+# Nothing else is built on purpose: Intel macOS, Debian/Ubuntu and Linux
+# aarch64 are out of scope (docs/RUN-THE-DEMO.md points at build-from-source).
+# openshell is not built here either; the docs link its upstream release.
+#
+# WHY gnu ON ubuntu-22.04 AND NOT musl
+#   owl-app-shell is Tauri, which links webkit2gtk and GTK dynamically. A
+#   musl binary cannot load glibc shared libraries, so musl is not an option
+#   for the app, and one target per platform keeps the tarballs uniform.
+#   glibc symbols are versioned: a binary needs at least the glibc it was
+#   built against. ubuntu-22.04 has glibc 2.35, older than every supported
+#   Fedora (Fedora 40 has 2.39), so the result runs on all of them. Do NOT
+#   move this to ubuntu-latest to "keep up": a newer runner silently raises
+#   the floor. The "glibc floor" step fails the build if that happens.
+#   The app also needs these at RUNTIME on Fedora (see RUN-THE-DEMO.md):
+#   webkit2gtk4.1, gtk3 and libsoup3.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Highest glibc symbol version the Linux binaries may require.
+  GLIBC_FLOOR: "2.35"
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-apple-darwin
+            os: macos-14
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps -> target
+          key: ${{ matrix.target }}
+
+      # The Debian/Ubuntu equivalents of the Fedora list in AGENTS.md.
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libatk1.0-dev \
+            libpango1.0-dev libgdk-pixbuf-2.0-dev libglib2.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+
+      # A new crate needs a line in Containerfile and scripts/build-images.sh.
+      # Fail before the slow part, not after it.
+      - name: Packaging invariants
+        run: cargo test --locked -p owl-core --test packaging
+
+      - name: Build owl-env and owl-console
+        run: cargo build --locked --release --target ${{ matrix.target }} -p owl-env -p owl-console
+
+      # apps/ is its own workspace. owl-app-router and owl-app-probe are
+      # what scripts/owl-app.sh runs alongside the window.
+      - name: Build owl-app (shell, serve, probe)
+        working-directory: apps
+        run: >
+          cargo build --locked --release --target ${{ matrix.target }}
+          -p owl-app-shell -p owl-app-router -p owl-app-probe
+
+      - name: glibc floor
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          for b in target/${{ matrix.target }}/release/{owl-env,owl-console} \
+                   apps/target/${{ matrix.target }}/release/{owl-app-shell,owl-app-serve,owl-app-probe}; do
+            max=$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            echo "$b needs glibc <= ${max:-none}"
+            top=$(printf '%s\n%s\n' "${max:-0}" "$GLIBC_FLOOR" | sort -V | tail -1)
+            [ "$top" = "$GLIBC_FLOOR" ] || { echo "::error::$b needs glibc $max, floor is $GLIBC_FLOOR"; exit 1; }
+          done
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="owl-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          for b in owl-env owl-console; do
+            cp "target/${{ matrix.target }}/release/$b" "dist/$name/"
+          done
+          for b in owl-app-shell owl-app-serve owl-app-probe; do
+            cp "apps/target/${{ matrix.target }}/release/$b" "dist/$name/"
+          done
+          cp LICENSE "dist/$name/"
+          # COPYFILE_DISABLE: no AppleDouble ._ files from macOS tar.
+          COPYFILE_DISABLE=1 tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
