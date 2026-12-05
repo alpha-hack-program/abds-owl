@@ -1,0 +1,89 @@
+# The pre-commit checklist from AGENTS.md, run on every push and PR.
+#
+# Two runners for the Rust jobs on purpose: owl-env's slot layout differs
+# per OS (see DECISIONS.md), and the export/import portability tests have
+# to pass on both a Linux and a macOS arm64 filesystem.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14] # macos-14 = Apple Silicon (aarch64)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps -> target
+
+      # AGENTS.md: "No test may read or write process environment."
+      # Tests run under `env -i`, so one that quietly depends on a variable
+      # (an OWL_*, XDG_*, KUBECONFIG, a sourced .env) fails here instead of
+      # passing on a machine that happens to have it set. Build first with
+      # the full environment, then run the test binaries with a scrubbed one.
+      - name: Build tests
+        run: |
+          cargo test --workspace --no-run
+          (cd apps && cargo test -p owl-app-core -p owl-app-router -p owl-app-probe --no-run)
+
+      - name: cargo test --workspace (scrubbed environment)
+        run: |
+          env -i HOME="$RUNNER_TEMP/home" PATH="$PATH" \
+            CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            TMPDIR="$RUNNER_TEMP" \
+            cargo test --workspace
+
+      # apps/ is its own workspace. Naming the three crates avoids needing
+      # the Tauri system libraries (only owl-app-shell, the window, does).
+      - name: apps tests (core, router, probe; scrubbed environment)
+        working-directory: apps
+        run: |
+          env -i HOME="$RUNNER_TEMP/home" PATH="$PATH" \
+            CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            TMPDIR="$RUNNER_TEMP" \
+            cargo test -p owl-app-core -p owl-app-router -p owl-app-probe
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  scripts-and-charts:
+    name: scripts and charts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash -n scripts/*.sh
+        run: |
+          for s in scripts/*.sh; do bash -n "$s"; done
+
+      - uses: azure/setup-helm@v4
+
+      # helm/openshell is a values overlay, not a chart: linting it fails
+      # correctly, so it is not in this list.
+      - name: helm lint
+        run: |
+          for c in helm/audit-collector helm/audit-dashboard helm/audit-tempo \
+                   helm/owl helm/garak-envoy policies; do
+            helm lint "$c"
+          done
