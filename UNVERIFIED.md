@@ -73,15 +73,38 @@ means restoring that snapshot.
 - All seven provider profiles, rendered, pass `openshell provider profile
   lint` against the 0.1.8 gateway.
 
+**Then every sandbox was recreated from scratch** (same day): sandbox,
+providers and custom profiles deleted per workspace, then `05` (amaya,
+bruno), `09` (amaya, audited image), `10` (admin), `08` + `07` (sentinel).
+All four now run **0.1.8 supervisors** and each worked:
+
+- amaya and bruno: an agent turn calling an MCP tool through the shared
+  MCP Gateway; amaya's auditor produced a verdict and the collector
+  received spans.
+- admin: the demo scripts run from inside the new sandbox with no `oc`
+  (`clock.sh state`).
+- sentinel: the SPIFFE token grant works on the 0.1.8 supervisor (the
+  runner polls `mcp-fusion` and evaluates CCIRs).
+
+What starting from scratch turned up, none of it a 0.1.8 defect:
+
+- **Deleting a sandbox deletes its PVC.** Nothing in a sandbox survives.
+- **Deleting a provider or profile needs the workspace `admin` role**,
+  which the human personas (role `user`) do not have: do it as the admin
+  persona.
+- **`07` must follow `08`.** Without it the sentinel fails with 502 from
+  the proxy and Keycloak `client_not_found` for the generic
+  `sa/openshell-sandbox` identity. This was already in `docs/SPIFFE.md`;
+  `08` now says so when it finishes.
+
 **Not verified:**
 
 - **The `x-api-key` placement** (`session-auditor-anthropic-profile.yaml`),
   which is what 0.1.8's "placement metadata" change is about. It lints, and
   it declares `auth_style: header`; no sandbox using it was created, and
   that profile is not imported on the cluster at all.
-- **The four long-running sandboxes were not recreated**, so none of them
-  has run a 0.1.8 supervisor. Recreate one to test that on real state.
-- **The SENTINEL watch loop and the six switches** were not run on 0.1.8.
+- **The six switches** and a sentinel *alert* (the loop runs; nothing
+  has been injected) were not run on 0.1.8.
 - **The OCSF changes** (0.1.5-0.1.8: `.jsonl` log names, the schema and the
   sandbox attribution fields) against `helm/audit-*`; the audit collector
   and dashboard were not looked at.

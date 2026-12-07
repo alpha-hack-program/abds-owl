@@ -245,3 +245,12 @@ say "Runner log: ${RUNNER_LOG} (inside the sandbox)"
 printf '    follow it: scripts/persona.sh sentinel -- openshell sandbox exec \\\n'
 printf '                 -n %s --workspace %s -- tail -f %s\n' \
   "${SANDBOX}" "${WORKSPACE}" "${RUNNER_LOG}"
+
+# A recreated sandbox is a new pod with a new uid and none of the label the
+# ClusterSPIFFEID selects on, so under SPIFFE auth it is attested as the
+# generic service account until 07 labels it again. Until then the runner's
+# polls fail with 502 and Keycloak logs client_not_found for
+# spiffe://.../sa/openshell-sandbox. docs/SPIFFE.md, "why must it be re-run".
+if [[ "${SENTINEL_AUTH:-spiffe}" == "spiffe" ]]; then
+  warn "SPIFFE auth: run scripts/07-register-spire-entries.sh NOW. This sandbox is new, so until it is re-labelled its token grant fails (502 / client_not_found)."
+fi
