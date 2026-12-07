@@ -122,8 +122,15 @@ What starting from scratch turned up, none of it a 0.1.8 defect:
 
 **Not verified:**
 
-- **The six switches** and a sentinel *alert* (the loop runs; nothing
-  has been injected) were not run on 0.1.8.
+- **The six switches**, individually, were not run on 0.1.8.
+
+**Reported by the operator, not observed in the session that wrote this
+page (2026-12-07):** the scene's main flow ran end to end on 0.1.8 on the
+rebuilt sandboxes: SENTINEL detected an alert, it was assessed, a fire
+request was raised and it was approved. That covers the detection and
+approval path that the sentinel's polling loop and the console's approvers
+depend on; which personas drove each step was not recorded.
+
 - `owl-env status` reports sentinel's login as "the wrong persona"
   (`openshell-admin`). That was the case before the upgrade and is not
   caused by it; whether it is by design is not established here.
