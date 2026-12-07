@@ -37,12 +37,57 @@ exercised on its real target. In the order to attack it:
    token) is reported as renewable, which may be wrong. Nothing checks
    the **kubeconfig** token's expiry, and `headless-login.sh` needs a
    working `oc`.
-7. **The upstream asset names** were checked against the v0.1.4 release
+7. **The upstream asset names** were checked against the v0.1.8 release
    (rpm, musl tarball, darwin tarball and the checksum file, whose
-   digests matched). A later release may rename them.
+   digests matched the tarballs). A later release may rename them.
 
 The bundle carries live tokens **by decision**, for the demo only; see
 [`DECISIONS.md`](DECISIONS.md) section 9.
+
+## Verified on 0.1.8, in place on `owl` (sandbox341, 2026-12-07)
+
+`owl` was upgraded **in place** from 0.1.4 to 0.1.8, not blue/green: the
+sibling `keycloak-oidc-demo` was already on 0.1.8 on this cluster. A
+snapshot of the gateway's PVC was taken first (`VolumeSnapshot
+owl/openshell-data-pre-0-1-8`) and the 0.1.4 values and manifest were kept
+under `~/.local/state/abds-owl-upgrade-0.1.8/`. **Rollback is not
+`helm rollback`**: the gateway's SQLite migrates forward, so going back
+means restoring that snapshot.
+
+**Verified, on 0.1.8:**
+
+- A server-side `helm upgrade --dry-run` first: the credential encryption
+  key is unchanged (`resource-policy: keep`), and the diff was the image
+  tags, `supervisor_image`, a `seccompProfile` and a writable
+  `XDG_STATE_HOME`.
+- The gateway came up on the migrated database, OIDC and all four existing
+  sandboxes reconciled, and the existing sandboxes kept working on their
+  **0.1.4 supervisors**.
+- A new sandbox (`canary-v8`, amaya's providers, the rendered staff
+  policy, the staff image) reached `Ready` on a **0.1.8 supervisor**; the
+  bearer credential was injected and the model endpoint answered 200.
+- An agent turn in `amaya-tf1` called an MCP tool through the shared MCP
+  Gateway and returned real data.
+- `owl-app-probe` built on SDK **v0.1.2** connects, lists the sandbox and
+  execs against the 0.1.8 gateway, so the SDK pin was left alone.
+- All seven provider profiles, rendered, pass `openshell provider profile
+  lint` against the 0.1.8 gateway.
+
+**Not verified:**
+
+- **The `x-api-key` placement** (`session-auditor-anthropic-profile.yaml`),
+  which is what 0.1.8's "placement metadata" change is about. It lints, and
+  it declares `auth_style: header`; no sandbox using it was created, and
+  that profile is not imported on the cluster at all.
+- **The four long-running sandboxes were not recreated**, so none of them
+  has run a 0.1.8 supervisor. Recreate one to test that on real state.
+- **The SENTINEL watch loop and the six switches** were not run on 0.1.8.
+- **The OCSF changes** (0.1.5-0.1.8: `.jsonl` log names, the schema and the
+  sandbox attribution fields) against `helm/audit-*`; the audit collector
+  and dashboard were not looked at.
+- `owl-env status` reports sentinel's login as "the wrong persona"
+  (`openshell-admin`). That was the case before the upgrade and is not
+  caused by it; whether it is by design is not established here.
 
 ## Verified on 0.1.4, blue/green (sandbox341, 2026-10-14)
 

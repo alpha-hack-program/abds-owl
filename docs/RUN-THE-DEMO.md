@@ -288,14 +288,14 @@ sudo dnf install -y webkit2gtk4.1 gtk3 libsoup3
 
 ### 2. Install `openshell`
 
-Use the version in `OPENSHELL_CHART_VERSION` in `.env.example` (0.1.4 at the
+Use the version in `OPENSHELL_CHART_VERSION` in `.env.example` (0.1.8 at the
 time of writing); the CLI and the gateway must match.
-Release assets for 0.1.4 were checked: the three below exist, and each
+Release assets for 0.1.8 were checked (checksums verified): the three below exist, and each
 tarball holds one file, `openshell`. (The upstream repository has since
 moved to `ai-openshell/openshell`; the old `NVIDIA/OpenShell` URLs redirect.)
 
 ```bash
-OPENSHELL_VERSION=0.1.4
+OPENSHELL_VERSION=0.1.8
 U=https://github.com/NVIDIA/OpenShell/releases/download/v$OPENSHELL_VERSION
 cd ~/owl-release
 curl -fLO "$U/openshell-checksums-sha256.txt"
@@ -324,7 +324,7 @@ tar xzf openshell-aarch64-apple-darwin.tar.gz -C ~/.local/bin openshell
 ```
 
 ```bash
-openshell --version        # openshell 0.1.4
+openshell --version        # openshell 0.1.8
 ```
 
 ### 3. Other tools the scripts use
@@ -414,7 +414,7 @@ Delete it, and `owl-env rm <slot>`, when you are done.
 |---|---|
 | An OpenShift cluster, `oc` logged in | cluster-admin, for SCCs and operators |
 | `helm`, `jq`, `curl` | |
-| `openshell` CLI **0.1.2** | the guide is written against 0.1.2 — see below if you are on an Intel Mac |
+| `openshell` CLI **0.1.8** | the version `OPENSHELL_CHART_VERSION` names; CLI and gateway must match — see below if you are on an Intel Mac |
 | **Agent Sandbox** controller + CRDs | OpenShell will not run without it |
 | `podman` or `docker` | to build **12 images** (10 OWL services + 2 sandbox bases); 15 if you want Codex and the auditor too — see [the inventory](#what-this-deploys) |
 | cert-manager Operator | **required** for `SENTINEL_AUTH=spiffe` — step 06 issues the bundle endpoint's certificate with it. Otherwise optional (`CERT_MANAGER=true`, a better TLS path for the gateway) |
@@ -434,7 +434,7 @@ On Fedora/RHEL x86_64, or macOS on **Apple Silicon**, take the published
 build:
 
 ```bash
-OPENSHELL_VERSION=0.1.4        # matches OPENSHELL_CHART_VERSION in .env
+OPENSHELL_VERSION=0.1.8        # matches OPENSHELL_CHART_VERSION in .env
 
 # Fedora / RHEL
 sudo dnf install -y \
