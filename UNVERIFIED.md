@@ -97,17 +97,33 @@ What starting from scratch turned up, none of it a 0.1.8 defect:
   `sa/openshell-sandbox` identity. This was already in `docs/SPIFFE.md`;
   `08` now says so when it finishes.
 
+**Also verified on 0.1.8 (same day, after the rebuild):**
+
+- **`x-api-key` placement, the case 0.1.8's credential change is about.**
+  A throwaway sandbox with the Anthropic auditor profile, a *fake*
+  credential, and an echo service rendered into the profile as its host.
+  With the placeholder only in `x-api-key` (the declared placement) the
+  echo received the substituted key. With it in `Authorization` or in an
+  undeclared `x-other` the supervisor refused the request outright
+  (`credential_placement_mismatch`). Both gateway and supervisor were
+  0.1.8, which is the stated precondition. A first attempt against an
+  undeclared host failed with `credential_endpoint_mismatch`: a credential
+  is also bound to the hosts its profile lists. Caveat: the model endpoint
+  here (MaaS) takes only `Bearer` (`x-api-key` gets 401 even with the real
+  key), so that profile cannot work against it regardless; the real
+  auditor uses the OpenAI-style profile. Everything created for the test
+  was deleted.
+- **The audit stack and the OCSF changes.** Nothing in this repository
+  parses OCSF: the collector's only receiver is OTLP and no script reads
+  the supervisor's OCSF log files or the attribution fields that moved in
+  0.1.8. The settings 0.1.7 deprecated (`ocsf_schema_version`) are not
+  set by any script. Checked by reading the repo, not by a dashboard
+  walk-through.
+
 **Not verified:**
 
-- **The `x-api-key` placement** (`session-auditor-anthropic-profile.yaml`),
-  which is what 0.1.8's "placement metadata" change is about. It lints, and
-  it declares `auth_style: header`; no sandbox using it was created, and
-  that profile is not imported on the cluster at all.
 - **The six switches** and a sentinel *alert* (the loop runs; nothing
   has been injected) were not run on 0.1.8.
-- **The OCSF changes** (0.1.5-0.1.8: `.jsonl` log names, the schema and the
-  sandbox attribution fields) against `helm/audit-*`; the audit collector
-  and dashboard were not looked at.
 - `owl-env status` reports sentinel's login as "the wrong persona"
   (`openshell-admin`). That was the case before the upgrade and is not
   caused by it; whether it is by design is not established here.

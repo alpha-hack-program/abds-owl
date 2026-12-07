@@ -58,7 +58,12 @@ repository = "https://github.com/alpha-hack-program/abds-owl"
 [workspace.dependencies]
 # The SDK, not the CLI: the app drives sandboxes over gRPC with the
 # operator's own OIDC token, so a laptop needs no cluster credentials.
-# Pinned to the same tag as OPENSHELL_CHART_VERSION in .env (0.1.2).
+# Pinned at v0.1.2, which is NOT the gateway's version any more: the
+# gateway (OPENSHELL_CHART_VERSION in .env) is 0.1.8. The lag is
+# deliberate and has been checked, not assumed: on 2026-12-07 this SDK
+# connected to the 0.1.8 gateway, listed sandboxes and ran a streaming
+# exec (`scripts/owl-app.sh amaya -- echo ...`). Move it when something
+# needs a newer API, and re-run that check when you do.
 # Neither crate is published, so both come from the tag and both move
 # together.
 openshell-sdk = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.2" }
@@ -82,7 +87,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
-# Versions chosen by openshell-sdk v0.1.2: the streaming exec path builds
+# Versions chosen by openshell-sdk v0.1.2 (the pin above): the streaming exec path builds
 # `tonic` requests and `prost_types::Duration` by hand, so a mismatch is
 # a type error rather than a runtime surprise.
 tonic = "0.14"
