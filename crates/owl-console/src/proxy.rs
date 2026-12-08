@@ -82,6 +82,10 @@ fn capabilities(claims: &Claims) -> serde_json::Value {
 }
 
 /// Relay fusion's SSE feed, carrying the browser's token upstream.
+// The Err is a finished axum `Response`, returned once and straight to the
+// client, so its size costs nothing here. Boxing it would not compile:
+// axum implements `IntoResponse` for `Response`, not for `Box<Response>`.
+#[allow(clippy::result_large_err)]
 pub async fn events(
     State(console): State<Console>,
     headers: HeaderMap,
