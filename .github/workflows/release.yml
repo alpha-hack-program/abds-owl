@@ -43,7 +43,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15 # arm64; macos-14 is no longer schedulable
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
