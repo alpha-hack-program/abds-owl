@@ -1,5 +1,6 @@
 # TODO list
 
+- [] Add github actions to build images of mcp servers, owl consoles and the desktop app which should be explained how to download and installed
 - [] If fire is executed then UAV is sent and new sigthings should come and a new ALERT could be triggered (random damage on the enemies a bit of rnadomness in the bearing, still moving to the target or retreating)
 - [] If tracks are STALE we could send UAVs to refresh hence triggering new ALERT or if tracks are the same refresh the alert...
 - [~] Define a new set of security risk scenarios (the order of these activities is the order of deploy):
@@ -78,7 +79,7 @@
 - [] Diagram that explains how SPIFFE works, step by step in Sentinel. Fix docs/SPIFFE.md to match reality
 - OWL App
   - [x] At Compare Target Areas => TAI-1 + TAI-2 it's too long. To make it look coherent put TAI-X in one line and the verdict [GO], [NOT IN TIME], etc. in the next one.
-  - [] In the Your agent" area  
+  - [x] In the Your agent" area  
     - [x] "Run turn" sounds a bit strange => Send. 
     - [x] MD in answer is not rendered and looks odd.
     - [x] It doesn't stream the response although it claims so. 
